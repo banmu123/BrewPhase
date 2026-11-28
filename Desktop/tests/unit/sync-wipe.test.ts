@@ -26,7 +26,9 @@ describe('wipeSyncedData', () => {
     return Number((db.prepare(`select count(*) as n from ${table}`).get() as { n: number }).n)
   }
 
-  beforeEach(() => {
+  // Windows CI runner 偶发磁盘慢：beforeEach 建 SQLite + 跑迁移可超过默认
+  // 10s hook 超时（desktop-v0.2.4 首跑失败），给两个 hook 显式放宽。
+  beforeEach(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'bp-wipe-'))
     // mediaDir() 优先读这个变量，避免在测试里碰 electron 的 app.getPath
     process.env.BREWPHASE_USER_DATA_DIR = tempDir
@@ -84,13 +86,13 @@ describe('wipeSyncedData', () => {
     // 媒体文件：主文件 + 缩略图
     writeFileSync(join(tempDir, 'media', MEDIA_NAME), Buffer.from([1, 2, 3]))
     writeFileSync(join(tempDir, 'media', 'wipetest-1111-4111-8111-000000000001_thumb.jpg'), Buffer.from([4]))
-  })
+  }, 30_000)
 
   afterEach(() => {
     db.close()
     rmSync(tempDir, { recursive: true, force: true })
     delete process.env.BREWPHASE_USER_DATA_DIR
-  })
+  }, 30_000)
 
   it('清掉同步内容与咖啡数据，只留阶段规则', async () => {
     // 阶段规则是全局配置：清空不该碰

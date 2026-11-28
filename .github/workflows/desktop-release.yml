@@ -6,6 +6,8 @@
 #   人工签名 + 公证过的 macOS 正式包。这条路径**不改**目标 Release 的
 #   正文与草稿 / Prerelease 状态。
 # - 推送 desktop-v* tag：构建后创建「草稿」GitHub Release（需人工核对再公开）。
+#   草稿只带 Windows 资产：macOS 包由维护者本机签名/公证后另行构建发布，
+#   CI 的未签名 mac 构建只留 artifacts，不进 Release。
 #   草稿**不再默认打 Prerelease 标记**：审核通过后直接 Publish 即为 Stable。
 #   客户端只认非 draft、非 prerelease 的 Release（见
 #   Desktop/src/shared/contracts/update.ts 的 isPublishedStable）。
@@ -238,6 +240,9 @@ jobs:
       # **不要**加 --prerelease：草稿只是「还没公开」，不是预发布；审核通过
       # 直接 Publish 就该是 Stable。标成 Prerelease 会让客户端（Stable 渠道）
       # 永远看不到这个版本。
+      # tag 推送**只上传 Windows 资产**：macOS 包由维护者在本机签名/公证后
+      # 另行构建发布，CI 产出的未签名 mac 包不进 Release（mac job 仍会构建，
+      # 产物只作为 artifacts 留档）。手动补发路径不受影响（见下方 manual 步骤）。
       # tag 也可能由 GitHub Release 页/API 先行创建（那样发布 Release 本身
       # 就触发了本工作流），此时 `gh release create` 会因已存在而失败——
       # 回退为把安装包上传到现有 Release（--clobber 覆盖同名资产），不碰其状态。
@@ -246,10 +251,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$RELEASE_TAG" dist/* \
+          set -euo pipefail
+          files=()
+          while IFS= read -r f; do files+=("$f"); done \
+            < <(find dist -maxdepth 1 -type f \( -name '*.exe' -o -name '*.exe.sha256' -o -name '*.exe.blockmap' -o -name 'latest.yml' \) -print)
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::No Windows assets in dist/"; exit 1; }
+          printf 'Uploading: %s\n' "${files[@]}"
+          gh release create "$RELEASE_TAG" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --draft --generate-notes \
-          || gh release upload "$RELEASE_TAG" dist/* \
+          || gh release upload "$RELEASE_TAG" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" --clobber
 
       # 手动补发：目标 Release 必须已存在（例如只有 macOS 资产的
