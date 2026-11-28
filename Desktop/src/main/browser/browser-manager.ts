@@ -1015,6 +1015,15 @@ export class BrowserManager {
     this.emit()
   }
 
+  /**
+   * 托盘隐藏主窗口（窗口不销毁、标签不动）：只把透明采集宿主收起来，
+   * 避免宿主窗口在主窗口消失后仍留在桌面上（opacity=0 看不见，但
+   * WS_VISIBLE 状态与绘制表面都还挂着）。恢复显示时 ensure() 会重新 show。
+   */
+  hideCaptureHost(): void {
+    this.captureHost.hide()
+  }
+
   dispose(): void {
     // 退出/迁移前的最后一次快照：防抖 timer 里可能还压着没落库的变化。
     if (this.sessionTimer) {

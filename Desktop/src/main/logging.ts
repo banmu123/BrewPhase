@@ -33,9 +33,13 @@ function rotateIfNeeded(): void {
   }
 }
 
-export function startFileLogging(): void {
+/**
+ * 启动文件日志。`dir` 由调用方显式传入（**必须在 `app.setPath('userData')`
+ * 之后**——否则日志会写到 Electron 默认的 brewphase-desktop 目录而不是
+ * 打包版的 BrewPhase 目录，发布前第一版就踩过这个坑）。
+ */
+export function startFileLogging(dir: string): void {
   try {
-    const dir = join(app.getPath('userData'), 'logs')
     mkdirSync(dir, { recursive: true })
     logFile = join(dir, 'main.log')
     rotateIfNeeded()

@@ -1,6 +1,5 @@
-import { Menu, nativeImage, Tray, type BrowserWindow } from 'electron'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { app, Menu, nativeImage, Tray, type BrowserWindow, type NativeImage } from 'electron'
+import { existsSync, readFileSync } from 'node:fs'
 
 /**
  * 系统托盘（Windows 常驻）：关闭主窗口 = **隐藏到托盘**，应用继续在后台运行
@@ -29,15 +28,47 @@ export class TrayService {
     }
   ) {}
 
-  start(): void {
-    if (this.tray) return
+  /**
+   * 托盘图标来源（按优先级）：
+   * 1. `windowIconPath()` 的 build/icon.* —— dev/preview 下在磁盘上真实存在；
+   *    用 readFileSync + createFromBuffer 读，asar 内的路径也能走通；
+   * 2. 打包版的 exe 自身图标 —— electron-builder 的 files 白名单不带 build/，
+   *    asar 里没有 icon 文件（2026-11-28 实测 packaged 下 iconPath=null，
+   *    托盘被整块禁用，关窗到托盘失效）；getFileIcon 直接取 shell 图标。
+   */
+  private async resolveIcon(): Promise<NativeImage | null> {
     const iconPath = this.params.iconPath
-    if (!iconPath || !existsSync(iconPath)) {
-      console.error('[tray] icon not found, tray disabled:', iconPath)
+    // .ico 若解码不出（nativeImage 对 ICO 支持不稳），再试同名 .png。
+    const candidates = iconPath
+      ? [iconPath, ...(iconPath.endsWith('.ico') ? [iconPath.replace(/\.ico$/, '.png')] : [])]
+      : []
+    for (const candidate of candidates) {
+      if (!existsSync(candidate)) continue
+      try {
+        const image = nativeImage.createFromBuffer(readFileSync(candidate))
+        if (!image.isEmpty()) return image
+      } catch (error) {
+        console.error('[tray] icon read failed:', candidate, error)
+      }
+    }
+    // macOS 不走托盘（Dock 恢复即可），保持原行为。
+    if (process.platform === 'darwin') return null
+    try {
+      const fromExe = await app.getFileIcon(process.execPath)
+      if (!fromExe.isEmpty()) return fromExe
+    } catch (error) {
+      console.error('[tray] getFileIcon failed:', error)
+    }
+    return null
+  }
+
+  async start(): Promise<void> {
+    if (this.tray) return
+    const icon = await this.resolveIcon()
+    if (!icon) {
+      console.error('[tray] no icon available, tray disabled')
       return
     }
-    // Windows 托盘用小图；macOS 菜单栏会自动做模板化处理（无需 resize 也可）。
-    const icon = nativeImage.createFromPath(iconPath)
     this.tray = new Tray(icon)
     this.tray.setToolTip(this.params.label)
     this.tray.setContextMenu(

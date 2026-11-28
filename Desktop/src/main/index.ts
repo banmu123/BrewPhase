@@ -4,11 +4,6 @@ import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, net, powerMonitor, protocol, safeStorage, screen, session, shell } from 'electron'
 import { windowIconPath } from './appearance'
 
-// 文件日志最早启动：launch 卡死可能发生在 app ready 之前（单实例锁、
-// 数据目录解析、数据库打开），必须在最早期留下打点。
-startFileLogging()
-teeConsole()
-logWrite('[boot] main module loaded')
 import { installApplicationMenu } from './app-menu'
 import { openDatabase, type DatabaseHandle } from './database/client'
 import { registerIpc } from './ipc/register'
@@ -192,7 +187,13 @@ const userDataDir = resolveUserDataDir(
   app.isPackaged,
   process.env.BREWPHASE_USER_DATA_DIR
 )
+const explicitUserData = userDataDir ?? join(app.getPath('appData'), 'brewphase-desktop')
 if (userDataDir) app.setPath('userData', userDataDir)
+// 文件日志：紧跟 userData 解析（打包版与 dev 各自正确落盘）。launch 卡死
+// 可能发生在 app ready 之前（单实例锁、数据库打开），打点要趁最早。
+startFileLogging(join(explicitUserData, 'logs'))
+teeConsole()
+logWrite(`[boot] main module loaded (userData=${explicitUserData}, packaged=${app.isPackaged})`)
 
 // 业务数据目录（db + media）默认等于 userData，可在设置里改到任意空目录。
 // 这个解析必须在打开数据库之前完成；配置损坏时回退默认，不阻塞启动。
@@ -265,7 +266,9 @@ function bootstrap(): void {
     },
     label: 'BrewPhase'
   })
-  tray.start()
+  tray.start().catch((error) => {
+    logWrite(`[tray] start failed: ${(error as Error).message}`)
+  })
 
   embedHost = new EmbedHost()
   // fire-and-forget：包装页晚几百毫秒可用没有影响，不阻塞 bootstrap。
@@ -798,6 +801,8 @@ function bootstrap(): void {
   mainWindow.on('close', (event) => {
     if (tray?.interceptClose(mainWindow)) {
       logWrite('[tray] close intercepted -> hide to tray')
+      // 透明采集宿主是独立顶层窗口，不跟着主窗口自动藏；收起它。
+      browserManager?.hideCaptureHost()
       event.preventDefault()
     }
   })
