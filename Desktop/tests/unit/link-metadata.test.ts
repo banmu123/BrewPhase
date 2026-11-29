@@ -104,9 +104,9 @@ describe('归一化：HTML 元数据', () => {
     expect(stripHtml('<p>第一段</p><p>第二段 &amp; 尾巴</p>')).toBe('第一段\n第二段 & 尾巴')
   })
 
-  it('缩略图只接受 https', () => {
+  it('缩略图：https 原样、http 升级为 https，data: 拒绝', () => {
     expect(normalizeThumbnail('https://x.com/a.jpg')).toBe('https://x.com/a.jpg')
-    expect(normalizeThumbnail('http://x.com/a.jpg')).toBeNull()
+    expect(normalizeThumbnail('http://x.com/a.jpg')).toBe('https://x.com/a.jpg')
     expect(normalizeThumbnail('data:image/png;base64,AA')).toBeNull()
     expect(normalizeThumbnail(null)).toBeNull()
   })
@@ -547,8 +547,8 @@ describe('相对 OG 图片（§第三轮 4）', () => {
     )
   })
 
-  it('base 是 http 时相对图仍是 http → 拒绝；data: 拒绝', () => {
-    expect(normalizeThumbnail('/a.jpg', 'http://blog.example.com/post/1')).toBeNull()
+  it('base 是 http 时相对图升级为 https；data: 拒绝', () => {
+    expect(normalizeThumbnail('/a.jpg', 'http://blog.example.com/post/1')).toBe('https://blog.example.com/a.jpg')
     expect(normalizeThumbnail('data:image/png;base64,AA', 'https://blog.example.com/')).toBeNull()
   })
 

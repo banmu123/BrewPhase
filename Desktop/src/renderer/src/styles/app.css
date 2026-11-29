@@ -1227,6 +1227,17 @@ textarea {
   position: relative;
 }
 
+/* 链接与视频：og 图/封面多为 16:9，按 16:9 裁切避免横向切掉约 1/4 画面 */
+.record-tile__media--platform {
+  aspect-ratio: 16 / 9;
+}
+
+/* GitHub / X / 文字这类内容型预览（preview-media--auto）随内容生长：
+   固定比例会把 min-height 132px 的内容卡裁掉。:has 特异度高于上面的修饰类。 */
+.record-tile__media:has(.preview-media--auto) {
+  aspect-ratio: auto;
+}
+
 /* ===== 平台差异化预览（Records）：同一卡片系统，平台各自的内容结构 ===== */
 
 .preview-media {
@@ -1327,6 +1338,56 @@ textarea {
   font-size: var(--fs-micro);
   letter-spacing: 0.08em;
   color: var(--ink-faint);
+}
+
+/* 通用站点卡：网页平台无图/图加载失败时的 fallback——favicon（失败退字标）+ 站点名 */
+.preview-site {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  padding: 0 16px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.preview-site__icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.preview-site__icon img {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  display: block;
+}
+
+.preview-site__monogram {
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ink-soft);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.preview-site__label {
+  font-size: var(--fs-micro);
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* GitHub 仓库信息卡：代码工具的气质，mono 标识 + 统计行 */
@@ -1571,6 +1632,7 @@ textarea {
 }
 
 .record-tile__media--text {
+  aspect-ratio: auto;
   background: var(--cream);
   padding: 14px 16px;
   align-items: flex-start;

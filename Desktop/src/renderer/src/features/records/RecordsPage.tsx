@@ -598,7 +598,16 @@ function RecordTile(props: {
       onClick={props.onClick}
       aria-label={previewTitle || t.records.carrier[item.carrier]}
     >
-      <span className={`record-tile__media${item.carrier === 'text' ? ' record-tile__media--text' : ' record-tile__media--platform'}`}>
+      {/* 载体决定媒体区形状：文字自然生长、图片 4:3、链接与视频 16:9 */}
+      <span
+        className={`record-tile__media${
+          item.carrier === 'text'
+            ? ' record-tile__media--text'
+            : item.carrier === 'image'
+              ? ''
+              : ' record-tile__media--platform'
+        }`}
+      >
         <RecordTilePreview item={item} mediaUrl={props.mediaUrl} />
       </span>
       <span className="record-tile__body">
@@ -753,6 +762,8 @@ function NewRecordForm(props: {
 function PreviewInfo(props: { preview: RecordPreview }) {
   const { t } = useI18n()
   const { preview } = props
+  // 缩略图加载失败（http 升级后站点不支持 https 等）时隐藏，不显示破图。
+  const [thumbFailed, setThumbFailed] = useState(false)
   const stats: string[] = []
   if (preview.language) stats.push(preview.language)
   if (preview.stars != null) stats.push(`★ ${formatCount(preview.stars)}`)
@@ -783,8 +794,15 @@ function PreviewInfo(props: { preview: RecordPreview }) {
       )}
       {stats.length > 0 && <InfoRow label={t.records.preview.stats} value={stats.join(' · ')} />}
       {preview.description && <p className="preview-info__desc">{preview.description}</p>}
-      {preview.remoteImage && (
-        <img className="preview-info__thumb" src={preview.remoteImage} alt="" loading="lazy" referrerPolicy="no-referrer" />
+      {preview.remoteImage && !thumbFailed && (
+        <img
+          className="preview-info__thumb"
+          src={preview.remoteImage}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setThumbFailed(true)}
+        />
       )}
     </div>
   )

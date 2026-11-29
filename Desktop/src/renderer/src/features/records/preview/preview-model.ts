@@ -8,7 +8,7 @@ import { detectPlatform, type PlatformView } from './platform'
  * 原则（§统一预览数据模型）：
  * - 原始记录是权威数据，这里只是**展示视图**，不回写、不缓存；
  * - 缺什么就缺什么——绝不伪造 stars/时长/作者/正文；
- * - 远程图一律过 `isSafeRemoteImage`（只放 https，防 data:/file: 注入）；
+ * - 远程图一律过 `isSafeRemoteImage`（http 升级为 https，data:/file: 一律拒绝）；
  *   加载失败由组件落到平台 fallback，不影响记录本身。
  */
 
@@ -36,6 +36,10 @@ export type RecordPreview = {
   body: string | null
   /** 元信息行（域名等） */
   meta: string | null
+  /** 站点名（og:site_name / sourceName）：无图时站点卡的主标签 */
+  siteName: string | null
+  /** 站点图标（按 detailUrl 推导的 favicon，已升级 https）：无图时站点卡的图形 */
+  siteIcon: string | null
   /** 摘要：记录 summary 优先，本地派生 description 补空 */
   description: string | null
   detailUrl: string | null
@@ -50,13 +54,34 @@ export function recordDisplayTitle(item: RecordItem): string {
   return pick(item.title, local?.title) || pick(item.summary, local?.description).split('\n')[0] || ''
 }
 
-/** 只接受 https 的远程图片地址；其余（data:/file:/http:）一律拒绝。 */
+/**
+ * 远程图片地址归一：http 升级为 https（CSP img-src 只放 https，升级后
+ * 有图可用；站点不支持 https 时加载失败自然落 fallback），
+ * 其余协议（data:/file:/javascript:）一律拒绝。
+ */
 export function isSafeRemoteImage(raw: string | null | undefined): string | null {
   const text = (raw ?? '').trim()
   if (!text) return null
   try {
     const url = new URL(text)
+    if (url.protocol === 'http:') url.protocol = 'https:'
     if (url.protocol !== 'https:') return null
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+/** 按记录地址推导站点 favicon（根路径 /favicon.ico，http 升级 https）；推不出返回 null。 */
+function faviconOf(raw: string | null): string | null {
+  if (!raw) return null
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    url.protocol = 'https:'
+    url.pathname = '/favicon.ico'
+    url.search = ''
+    url.hash = ''
     return url.toString()
   } catch {
     return null
@@ -127,6 +152,8 @@ export function buildPreview(
   const title = pick(item.title, local?.title) || summary.split('\n')[0] || platform.label
   const author = pick(item.authorName, local?.authorName) || null
   const detailUrl = pick(item.canonicalURL, local?.canonicalUrl, item.urlString) || null
+  // 站点身份：记录字段优先，本地派生补空（与 Records 详情头同优先级）。
+  const siteName = pick(item.sourceName, local?.sourceName) || null
 
   // 本地媒体与文字：不需要平台识别。
   if (item.carrier === 'image' || item.carrier === 'video') {
@@ -146,6 +173,8 @@ export function buildPreview(
       author,
       body: null,
       meta: null,
+      siteName,
+      siteIcon: null,
       description: summary || null,
       detailUrl: null
     }
@@ -166,6 +195,8 @@ export function buildPreview(
       author,
       body: item.note || null,
       meta: null,
+      siteName,
+      siteIcon: null,
       description: null,
       detailUrl: null
     }
@@ -187,6 +218,8 @@ export function buildPreview(
     author,
     body: null,
     meta: platform.label,
+    siteName,
+    siteIcon: faviconOf(detailUrl),
     description: summary || null,
     detailUrl,
     kind: 'platform-card'
