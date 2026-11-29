@@ -56,6 +56,13 @@ describe('isEmbedFrameURL', () => {
     expect(isEmbedFrameURL('https://player.bilibili.com/player.html?bvid=BV1xx411c7mD')).toBe(true)
   })
 
+  it('包装页内层播放器（youtube-nocookie）也放行——漏了它包装页能开、播放器被守卫拦下', () => {
+    expect(isEmbedFrameURL('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ')).toBe(true)
+    expect(isEmbedFrameURL('https://youtube-nocookie.com/embed/dQw4w9WgXcQ')).toBe(true)
+    expect(isEmbedFrameURL('https://www.youtube-nocookie.com.evil.test/')).toBe(false)
+    expect(isEmbedFrameURL('https://notyoutube-nocookie.com/embed/x')).toBe(false)
+  })
+
   it('相似域名、非 https、脚本协议一律拒绝', () => {
     expect(isEmbedFrameURL('https://notyoutube.com/embed/x')).toBe(false)
     expect(isEmbedFrameURL('https://youtube.com.evil.test/')).toBe(false)

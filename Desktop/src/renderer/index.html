@@ -7,10 +7,13 @@
       开发期由主进程下发更宽的 CSP；这里的 meta 是打包后的兜底。
       两处必须保持同一份 frame-src 白名单：响应头与 meta 同时存在时取交集，
       少写一处就会把播放器拦死在「default-src 'self'」上。
+      回环包装页（YouTube 错误 153 修复）的端口是主进程随机分配的，meta 静态
+      写不死具体端口，用 http://127.0.0.1:* 通配；响应头里钉的是真实 origin，
+      两者取交集后仍然只放行当次启动的那个端口。
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' bpmedia: data: https:; media-src 'self' bpmedia:; font-src 'self' data:; frame-src https://www.youtube.com https://player.bilibili.com; connect-src 'self' ws: http://localhost:*"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' bpmedia: data: https:; media-src 'self' bpmedia:; font-src 'self' data:; frame-src https://www.youtube.com https://player.bilibili.com http://127.0.0.1:*; connect-src 'self' ws: http://localhost:*"
     />
     <title>BrewPhase</title>
   </head>

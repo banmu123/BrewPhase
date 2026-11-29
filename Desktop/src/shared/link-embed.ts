@@ -23,8 +23,12 @@ export const EMBED_FRAME_ORIGINS = [
  * 导航白名单按**注册域**匹配（裸域与任意子域），比 CSP 的精确 origin 宽一档：
  * CSP 只管第一次加载，之后播放器自己内部的跳转由主进程判断，多放行
  * `youtube.com` 自己的子域是合理的，`notyoutube.com` 这类依赖后缀仍会被拒。
+ *
+ * `youtube-nocookie.com` 是包装页内层播放器的实际地址（隐私增强嵌入域）：
+ * 它是包装页这张 iframe 的**子框架**，同样会过主窗口的 will-frame-navigate
+ * 守卫——白名单漏了它，包装页能加载、播放器却被守卫拦下，灰屏照旧。
  */
-const EMBED_FRAME_HOSTS = ['youtube.com', 'player.bilibili.com'] as const
+const EMBED_FRAME_HOSTS = ['youtube.com', 'youtube-nocookie.com', 'player.bilibili.com'] as const
 
 /** YouTube 视频 ID 恒为 11 位 base64url，与 iOS `YouTubeAdapter.isVideoID` 一致。 */
 export const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/

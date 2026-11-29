@@ -986,27 +986,32 @@ function applyCsp(target: Electron.Session, dev: string | null): void {
   // 失败由组件落平台 fallback，不放宽 connect-src/script-src 等其他指令。
   // media-src bpmedia: 是画布节点内嵌视频（<video>）的加载通道——没有它
   // media 请求会回退 default-src 被拦，video 只会静默 onError。
-  const policy = dev
-    ? [
-        "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
-        "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' bpmedia: data: https: blob:",
-        "media-src 'self' bpmedia:",
-        "font-src 'self' data:",
-        frameSrc(),
-        "connect-src 'self' ws: http://localhost:* http://127.0.0.1:*"
-      ].join('; ')
-    : [
-        "default-src 'self'",
-        "script-src 'self'",
-        "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' bpmedia: data: https:",
-        "media-src 'self' bpmedia:",
-        "font-src 'self' data:",
-        frameSrc(),
-        "connect-src 'self'"
-      ].join('; ')
+  // 注意：这里必须是**函数**、在 onHeadersReceived 里调用——policy 若在注册时
+  // 拼成死字符串，frame-src 就成了启动快照；embed host 是异步启动的随机端口，
+  // 快照固化成 :0 就是 0.2.4 之前打包版 YouTube 灰屏的根因。
+  const policy = (): string =>
+    (dev
+      ? [
+          "default-src 'self'",
+          "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' bpmedia: data: https: blob:",
+          "media-src 'self' bpmedia:",
+          "font-src 'self' data:",
+          frameSrc(),
+          "connect-src 'self' ws: http://localhost:* http://127.0.0.1:*"
+        ]
+      : [
+          "default-src 'self'",
+          "script-src 'self'",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' bpmedia: data: https:",
+          "media-src 'self' bpmedia:",
+          "font-src 'self' data:",
+          frameSrc(),
+          "connect-src 'self'"
+        ]
+    ).join('; ')
 
   target.webRequest.onHeadersReceived((details, callback) => {
     // 只给**应用自己的顶层文档**下发 CSP。iframe 里加载的是平台的播放器页面，
@@ -1019,7 +1024,7 @@ function applyCsp(target: Electron.Session, dev: string | null): void {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
-        'Content-Security-Policy': [policy]
+        'Content-Security-Policy': [policy()]
       }
     })
   })
