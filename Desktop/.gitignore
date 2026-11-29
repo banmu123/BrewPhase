@@ -13,3 +13,11 @@ playwright-report
 
 # Native Messaging Host 构建产物（pnpm host:build 生成）
 resources/native-host
+
+# 本地 dev 构建产物 / 隔离测试 userData（打包版冒烟用）
+dist-dev/
+.test-userdata-*/
+
+# 一次性排查脚本（可复用的 E2E 工具已单独提交）
+diag-*.cjs
+elec-probe.cjs
