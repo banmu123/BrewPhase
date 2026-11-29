@@ -43,7 +43,7 @@ export class EmbedHost {
 
   /** 启动（幂等）：绑定 127.0.0.1:0（内核分配端口），返回包装页 origin。 */
   start(): Promise<string> {
-    if (this.server && this.port) return Promise.resolve(this.origin())
+    if (this.server && this.port) return Promise.resolve(`http://127.0.0.1:${this.port}`)
     return new Promise((resolve, reject) => {
       const server = createServer((request, response) => {
         void this.handle(request, response)
@@ -64,7 +64,7 @@ export class EmbedHost {
         }
         this.server = server
         this.port = port
-        resolve(this.origin())
+        resolve(`http://127.0.0.1:${port}`)
       })
     })
   }
@@ -75,8 +75,15 @@ export class EmbedHost {
     this.port = null
   }
 
-  origin(): string {
-    return `http://127.0.0.1:${this.port ?? 0}`
+  /**
+   * 当前可用的包装页 origin；**未就绪（start 未完成或已 stop）返回 null**。
+   * 返回伪 origin（如 `127.0.0.1:0`）会让渲染端把它固化进 iframe src、
+   * CSP 白名单永远对不上号（desktop-v0.2.4 之前 YouTube 内嵌灰屏的根因
+   * 就是启动快照拿到了 `:0`）——宁可 null 让调用方走「未运行」回退。
+   */
+  origin(): string | null {
+    if (this.port === null || this.server === null) return null
+    return `http://127.0.0.1:${this.port}`
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -89,7 +96,10 @@ export class EmbedHost {
       response.end(body)
     }
     try {
-      const url = new URL(request.url ?? '/', this.origin())
+      // server 活着才有请求；stop 之后 origin 为 null，直接断开即可。
+      const currentOrigin = this.origin()
+      if (!currentOrigin) return
+      const url = new URL(request.url ?? '/', currentOrigin)
       // DNS rebinding 防御：只认自己的 Host。
       const host = (request.headers.host ?? '').toLowerCase()
       if (host !== `127.0.0.1:${this.port}`) {
@@ -113,7 +123,7 @@ export class EmbedHost {
       // 只透传数值型 start（断点续播；非数字一律丢弃）。
       const startRaw = url.searchParams.get('start') ?? ''
       const start = /^\d{1,6}$/.test(startRaw) ? `&start=${startRaw}` : ''
-      const selfOrigin = this.origin()
+      const selfOrigin = currentOrigin
       const playerUrl =
         `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&playsinline=1` +
         `&origin=${encodeURIComponent(selfOrigin)}${start}`

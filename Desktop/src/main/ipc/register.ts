@@ -96,8 +96,12 @@ export function registerIpc(params: {
   db: DatabaseHandle
   devServerUrl: string | null
   sync: SyncService
-  /** 回环包装页 origin（YouTube 错误 153 修复）；null = embed host 未运行。 */
-  embedHostOrigin: string | null
+  /**
+   * 回环包装页 origin（YouTube 错误 153 修复）；null = embed host 未运行。
+   * 支持 getter：embed host 的端口是启动后异步分配的，传值快照会把
+   * 未就绪的坏 origin 固化住（0.2.4 灰屏根因）；传函数则每次 IPC 实时求值。
+   */
+  embedHostOrigin: string | null | (() => string | null)
   /** Cloud Account：登录 / 恢复 / 退出的唯一入口（无凭据快照）。 */
   account: AccountService
   /** Remote MCP：远程访问状态与启停（**不含任何凭据**）。 */
@@ -209,7 +213,9 @@ export function registerIpc(params: {
     dataDir,
     onboardingEligible: app.isPackaged || process.env.BREWPHASE_FORCE_ONBOARDING === 'yes',
     // YouTube 错误 153 修复：回环包装页 origin（YouTube 内嵌播放器用它）。
-    embedHostOrigin: params.embedHostOrigin
+    // getter 在每次调用时求值，永远反映 embed host 的当前状态。
+    embedHostOrigin:
+      typeof params.embedHostOrigin === 'function' ? params.embedHostOrigin() : params.embedHostOrigin
   }))
 
   // 应用更新：状态只由主进程的 UpdateService 产生；打开下载页的地址也从它

@@ -47,6 +47,18 @@ function getHttp(
 }
 
 describe('embed host（YouTube 错误 153 的回环包装页）', () => {
+  it('start 之前与 stop 之后 origin() 返回 null（绝不吐伪 origin）', async () => {
+    const host = newHost()
+    // 未就绪：port 还没分配。0.2.4 之前这里返回 `127.0.0.1:0`，被启动快照
+    // 固化进 IPC/CSP，打包版 YouTube 内嵌 100% 灰屏（ERR_BLOCKED_BY_CSP）。
+    expect(host.origin()).toBeNull()
+    const origin = await host.start()
+    expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    expect(host.origin()).toBe(origin)
+    host.stop()
+    expect(host.origin()).toBeNull()
+  })
+
   it('启动后返回 http origin（127.0.0.1 + 随机端口），且每次启动端口不同', async () => {
     const first = await newHost().start()
     expect(first).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)

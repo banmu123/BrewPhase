@@ -210,7 +210,7 @@ if (!gotLock) {
   })
 }
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
   logWrite('[boot] bootstrap begin')
   // Windows 的任务栏分组与系统通知身份：必须与 electron-builder 的 appId
   // 一致，否则任务栏、通知、系统弹窗都会显示「Electron」的默认原子图标。
@@ -271,8 +271,12 @@ function bootstrap(): void {
   })
 
   embedHost = new EmbedHost()
-  // fire-and-forget：包装页晚几百毫秒可用没有影响，不阻塞 bootstrap。
-  void embedHost.start().catch((error) => {
+  // 必须等端口就绪再继续：listen(0) 的回调要等事件循环 tick，而下面
+  // registerIpc / applyCsp 都会同步读 origin——0.2.4 之前这里 fire-and-forget，
+  // 启动快照固化成 `127.0.0.1:0`，打包版 YouTube 内嵌 100% 被 CSP 拦成灰屏。
+  // 回环绑定是毫秒级操作，await 不拖慢启动；失败容忍语义不变（未运行时
+  // 播放器回退直链）。
+  await embedHost.start().catch((error) => {
     console.error('[embed-host] start failed', error)
     embedHost = null
   })
@@ -753,7 +757,9 @@ function bootstrap(): void {
   registerIpc({
     db,
     devServerUrl,
-    embedHostOrigin: embedHost?.origin() ?? null,
+    // 传 getter 而不是快照：embed host 若将来被重建/重启，渲染端每次
+    // getEmbedInfo 都能拿到当前真实 origin（0.2.4 的 :0 灰屏就是快照固化）。
+    embedHostOrigin: () => embedHost?.origin() ?? null,
     sync: syncService,
     account,
     remote: remoteService,
