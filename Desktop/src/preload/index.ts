@@ -246,6 +246,7 @@ const api: RendererApi = {
     create: (name, note = '') => invoke(IPC.canvasCreate, { name, note }),
     remove: (id) => invoke(IPC.canvasDelete, { id }),
     nodes: (canvasId) => invoke(IPC.canvasNodes, { canvasId }),
+    edges: (canvasId) => invoke(IPC.canvasEdges, { canvasId }),
     addNode: (canvasId, recordId) => invoke(IPC.canvasNodeAdd, { canvasId, recordId }),
     moveNode: (id, positionX, positionY) => invoke(IPC.canvasNodeMove, { id, positionX, positionY }),
     resizeNode: (id, width, height) => invoke(IPC.canvasNodeResize, { id, width, height }),

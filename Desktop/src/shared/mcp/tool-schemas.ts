@@ -316,6 +316,55 @@ export const TOOL_DEFINITIONS = {
     })
   },
 
+  link_canvas_nodes: {
+    scope: 'canvas:write',
+    write: true,
+    description:
+      'Connect two record nodes on a canvas with a labeled relationship edge (e.g. "same-source", ' +
+      '"references", "same-topic"). Analyze which records are related and draw these when organizing. ' +
+      'Idempotent: linking the same pair again returns the existing edge.',
+    input: z.object({
+      canvas_id: uuid,
+      from_node_id: uuid,
+      to_node_id: uuid,
+      relationship_type: z.string().trim().min(1).max(64).optional()
+    })
+  },
+
+  unlink_canvas_nodes: {
+    scope: 'canvas:write',
+    write: true,
+    description:
+      'Remove the relationship edge between two record nodes. Idempotent: returns removed=false ' +
+      'when there is no edge.',
+    input: z.object({
+      canvas_id: uuid,
+      from_node_id: uuid,
+      to_node_id: uuid
+    })
+  },
+
+  arrange_canvas_nodes: {
+    scope: 'canvas:write',
+    write: true,
+    description:
+      'Re-lay out record nodes into visual clusters. Provide groups of record_ids (BrewPhase computes ' +
+      'all coordinates): each group becomes a compact grid band, bands stack vertically, and nodes not ' +
+      'listed stay in place. Use this to turn a long row of links into themed clusters when organizing.',
+    input: z.object({
+      canvas_id: uuid,
+      groups: z
+        .array(
+          z.object({
+            label: z.string().trim().max(120).optional(),
+            record_ids: z.array(uuid).min(1).max(200)
+          })
+        )
+        .min(1)
+        .max(50)
+    })
+  },
+
   // MARK: - Personal Direction
   //
   // 只有 read 与 propose：Agent 能读全部上下文、能写「提议」，但**没有**

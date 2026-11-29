@@ -29,10 +29,16 @@ Rules you must follow:
    When creating several records, use stable idempotency_key values so retries do not duplicate.
 6. Respect scope errors. PERMISSION_DENIED means the user did not grant that capability to this
    client; report it instead of trying alternative routes.
+7. When organizing a canvas: add the record nodes first (BrewPhase lays them out in a grid), then
+   call arrange_canvas_nodes with your own grouping (which records belong together — never
+   coordinates), and finally link related nodes with link_canvas_nodes using a short
+   relationship_type (e.g. "same-source", "references", "same-topic"). Create sticky notes for
+   section headings.
 
 Typical workflows:
 - "Find what I saved about espresso grinders" → search_records(search: "espresso grinder").
 - "Save this article for later" → create_record(carrier: "link", url, title?).
 - "Tag this note" → list_record_tags, then update_record(patch: { tag_ids }).
 - "Organize these into a board" → create_canvas, add_record_to_canvas for each record,
+  arrange_canvas_nodes to cluster them by theme, link_canvas_nodes for relationships,
   create_canvas_note for section headings.`

@@ -37,7 +37,7 @@ import type {
   StageGoalInput,
   StageGoalPatch
 } from './personal-direction'
-import type { Canvas, CanvasNode, CanvasNodeWithRecord, CanvasNote, CanvasStroke } from './entities/canvas'
+import type { Canvas, CanvasEdge, CanvasNode, CanvasNodeWithRecord, CanvasNote, CanvasStroke } from './entities/canvas'
 import type {
   CanvasJourney,
   CanvasJourneyPlacement,
@@ -301,6 +301,8 @@ export interface RendererApi {
     create: (name: string, note?: string) => Promise<Canvas>
     remove: (id: string) => Promise<void>
     nodes: (canvasId: string) => Promise<CanvasNodeWithRecord[]>
+    /** 节点间的关联边（Desktop-only）。 */
+    edges: (canvasId: string) => Promise<CanvasEdge[]>
     addNode: (canvasId: string, recordId: string) => Promise<CanvasNode>
     moveNode: (id: string, positionX: number, positionY: number) => Promise<void>
     resizeNode: (id: string, width: number, height: number) => Promise<void>

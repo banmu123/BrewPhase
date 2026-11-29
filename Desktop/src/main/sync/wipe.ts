@@ -32,10 +32,11 @@ const SYNC_ENTITY_TYPES = [
   'recordTagLink',
   'canvas',
   'canvasNode',
-  // 便签/笔迹只在 Desktop 本地创作，但它们会经 recordChange 写 change_log /
+  // 便签/笔迹/节点边只在 Desktop 本地创作，但它们会经 recordChange 写 change_log /
   // sync_meta；清空范围既然包含画布，这些指向已删实体的流水也必须一起清掉。
   'canvasNote',
   'canvasStroke',
+  'canvasEdge',
   'bean',
   'brew',
   'tasting',
@@ -78,6 +79,7 @@ export async function wipeSyncedData(sqlite: Database): Promise<WipeResult> {
     sqlite.prepare('delete from record_metadata').run()
     sqlite.prepare('delete from record_tag_links').run()
     sqlite.prepare('delete from record_tags').run()
+    sqlite.prepare('delete from canvas_edges').run()
     sqlite.prepare('delete from canvas_nodes').run()
     sqlite.prepare('delete from canvas_notes').run()
     sqlite.prepare('delete from canvas_strokes').run()

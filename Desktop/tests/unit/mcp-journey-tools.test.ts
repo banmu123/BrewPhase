@@ -72,8 +72,8 @@ function unwrapObject(schema: unknown): Record<string, z.ZodTypeAny> {
 }
 
 describe('工具定义（B 组）', () => {
-  it('8/9: 六个工具的名称、scope 与 write 属性正确，总数 27 → 33', () => {
-    expect(TOOL_NAMES).toHaveLength(33)
+  it('8/9: 六个工具的名称、scope 与 write 属性正确，总数 27 → 33 → 36', () => {
+    expect(TOOL_NAMES).toHaveLength(36)
     for (const tool of JOURNEY_TOOLS) {
       expect(TOOL_NAMES, `${tool} 未注册`).toContain(tool)
     }

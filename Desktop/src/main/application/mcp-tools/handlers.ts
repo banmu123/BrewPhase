@@ -23,7 +23,7 @@ import {
 import type { ToolServices } from './tool-services'
 
 /**
- * 33 个工具的实现。**从 `mcp-bridge/request-router.ts` 原样搬移**
+ * 36 个工具的实现。**从 `mcp-bridge/request-router.ts` 原样搬移**
  * （Phase 1.1A）：每一行仍是 `services.x.y(...)`，没有业务逻辑改动。
  *
  * 边界：这里只有「参数 → Service 调用 → 结果形状」。认证、scope、Zod、
@@ -207,6 +207,37 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       annotation: params.annotation as string
     })
     return { data: node, entityType: 'canvasNode', entityId: node.id }
+  },
+
+  link_canvas_nodes: (services, params) => {
+    const edge = services.canvas.linkNodesForMcp({
+      canvasId: params.canvas_id as string,
+      fromNodeId: params.from_node_id as string,
+      toNodeId: params.to_node_id as string,
+      relationshipType: params.relationship_type as string | undefined
+    })
+    return { data: edge, entityType: 'canvasEdge', entityId: edge.id }
+  },
+
+  unlink_canvas_nodes: (services, params) => {
+    const result = services.canvas.unlinkNodesForMcp({
+      canvasId: params.canvas_id as string,
+      fromNodeId: params.from_node_id as string,
+      toNodeId: params.to_node_id as string
+    })
+    return { data: result }
+  },
+
+  arrange_canvas_nodes: (services, params) => {
+    const groups = (params.groups as Array<{ label?: string; record_ids: string[] }>).map((group) => ({
+      label: group.label,
+      recordIds: group.record_ids
+    }))
+    const result = services.canvas.arrangeNodesForMcp({
+      canvasId: params.canvas_id as string,
+      groups
+    })
+    return { data: result }
   },
 
   // MARK: - Work Context

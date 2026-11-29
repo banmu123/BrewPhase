@@ -20,15 +20,18 @@ export function nextNodeOrigin(params: {
   /** 从当前视口的左上角开始找，新卡片会出现在用户正在看的地方。 */
   startX?: number
   startY?: number
+  /** 一行最多放几个就换行；默认沿用 PLACEMENT.maxColumns（几乎横着排到底）。 */
+  maxColumns?: number
 }): { x: number; y: number } {
   const { occupied, width, height } = params
   const startX = params.startX ?? 0
   const startY = params.startY ?? 0
   if (occupied.length === 0) return { x: startX, y: startY }
 
-  const { step, gap, maxColumns, maxRows } = PLACEMENT
+  const { step, gap, maxRows } = PLACEMENT
+  const columns = Math.max(1, params.maxColumns ?? PLACEMENT.maxColumns)
   for (let row = 0; row < maxRows; row += 1) {
-    for (let column = 0; column < maxColumns; column += 1) {
+    for (let column = 0; column < columns; column += 1) {
       const candidate = {
         x: startX + column * (width + gap),
         y: startY + row * (height + gap)

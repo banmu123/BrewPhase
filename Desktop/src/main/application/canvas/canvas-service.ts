@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 import type { Canvas, CanvasNode, CanvasNodeWithRecord, CanvasNote } from '../../../shared/contracts'
 import { nextNodeOrigin, type Rect } from '../../../shared/domain/placement'
+import { arrangeGroups, type ArrangeGroup } from '../../../shared/domain/canvas-arrange'
 import {
   JOURNEY_GROUP_INSET,
   journeyGroupRect,
@@ -15,9 +16,11 @@ import {
   listNodes,
   listNotes,
   listStrokes,
+  moveNodes,
   setAnnotation,
   updateNote
 } from '../../database/repositories/canvas'
+import { linkNodes, listEdges, unlinkNodes } from '../../database/repositories/canvas-edge'
 import {
   getGroupPlacement,
   listPlacements,
@@ -84,6 +87,7 @@ export class CanvasService {
       canvas: canvasDto(canvas),
       nodes: nodes.map(nodeDto),
       notes: notes.map(noteDto),
+      edges: listEdges(this.db, canvasId).map(edgeDto),
       strokes
     }
   }
@@ -183,6 +187,97 @@ export class CanvasService {
     const latest = this.db.select().from(canvasNodes).where(eq(canvasNodes.id, input.nodeId)).get()!
     this.events.emit('canvas')
     return nodeDto(nodeFromRow(latest))
+  }
+
+  /** 两个节点间建边（幂等：同一对节点重复建只返回首条）。 */
+  linkNodesForMcp(input: {
+    canvasId: string
+    fromNodeId: string
+    toNodeId: string
+    relationshipType?: string
+  }) {
+    requireCanvas(this.db, input.canvasId)
+    try {
+      const result = linkNodes(
+        this.db,
+        this.deviceId,
+        input.canvasId,
+        input.fromNodeId,
+        input.toNodeId,
+        input.relationshipType ?? 'related'
+      )
+      if (result.created) this.events.emit('canvas')
+      return { ...edgeDto(result.edge), created: result.created }
+    } catch (cause) {
+      throw new ApplicationError('VALIDATION_ERROR', (cause as Error).message)
+    }
+  }
+
+  /** 解边（幂等：不存在也返回 removed=false）。 */
+  unlinkNodesForMcp(input: { canvasId: string; fromNodeId: string; toNodeId: string }) {
+    requireCanvas(this.db, input.canvasId)
+    try {
+      const result = unlinkNodes(
+        this.db,
+        this.deviceId,
+        input.canvasId,
+        input.fromNodeId,
+        input.toNodeId
+      )
+      if (result.removed) this.events.emit('canvas')
+      return result
+    } catch (cause) {
+      throw new ApplicationError('VALIDATION_ERROR', (cause as Error).message)
+    }
+  }
+
+  /**
+   * 按分组方案重排画布上的普通节点：组内聚簇网格、组间垂直成带。
+   * AI 只给「哪些记录是一组」，坐标由 `arrangeGroups` 纯函数计算。
+   * 未入组的节点与便签保持原位（布局会避让它们）。
+   */
+  arrangeNodesForMcp(input: { canvasId: string; groups: ArrangeGroup[] }) {
+    requireCanvas(this.db, input.canvasId)
+    const nodes = listNodes(this.db, input.canvasId)
+    const occupied: Rect[] = [
+      ...listNotes(this.db, input.canvasId).map((note) => ({
+        x: note.positionX,
+        y: note.positionY,
+        width: note.width,
+        height: note.height
+      })),
+      ...listPlacements(this.db, input.canvasId)
+        .filter((item) => item.eventId === null)
+        .map((item) => ({
+          x: item.positionX,
+          y: item.positionY,
+          width: item.width,
+          height: item.height
+        }))
+    ]
+    const results = arrangeGroups({
+      nodes: nodes.map((node) => ({
+        id: node.id,
+        recordId: node.recordID,
+        width: node.width,
+        height: node.height,
+        positionX: node.positionX,
+        positionY: node.positionY
+      })),
+      groups: input.groups,
+      occupied
+    })
+    moveNodes(
+      this.db,
+      this.deviceId,
+      input.canvasId,
+      results.map((item) => ({ id: item.id, positionX: item.x, positionY: item.y }))
+    )
+    if (results.length > 0) this.events.emit('canvas')
+    return {
+      moved: results.length,
+      nodes: results.map((item) => ({ node_id: item.id, position_x: item.x, position_y: item.y }))
+    }
   }
 
   /** 幂等重放用：只读单个实体（不存在时 NOT_FOUND）。 */
@@ -513,6 +608,26 @@ function noteDto(note: CanvasNote) {
     height: note.height,
     created_at: note.createdAt,
     updated_at: note.updatedAt
+  }
+}
+
+function edgeDto(edge: {
+  id: string
+  canvasID: string
+  fromNodeID: string
+  toNodeID: string
+  relationshipType: string
+  createdAt: number
+  updatedAt: number
+}) {
+  return {
+    id: edge.id,
+    canvas_id: edge.canvasID,
+    from_node_id: edge.fromNodeID,
+    to_node_id: edge.toNodeID,
+    relationship_type: edge.relationshipType,
+    created_at: edge.createdAt,
+    updated_at: edge.updatedAt
   }
 }
 

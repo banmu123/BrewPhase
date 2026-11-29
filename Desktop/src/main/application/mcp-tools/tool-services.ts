@@ -10,7 +10,7 @@ import type { WorkContextService } from '../work-context/work-context-service'
  *
  * 这份类型是「共享执行层」与「调用方」之间的全部耦合面，因此**刻意不含**：
  *
- * - `db`：工具 Handler 从不直接碰 SQLite。33 个 Handler 逐条核对过，
+ * - `db`：工具 Handler 从不直接碰 SQLite。36 个 Handler 逐条核对过，
  *   全部只调下面六个 Service 的 `*ForMcp`/领域方法；
  *   唯一的直接 SQL 在幂等重放（`recordRouter.replayIdempotent`），
  *   那属于 Local 的幂等机制，不随 Handler 搬进共享层。

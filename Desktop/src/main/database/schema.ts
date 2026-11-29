@@ -293,6 +293,34 @@ export const canvasNotes = sqliteTable(
   (table) => [index('notes_canvas_idx').on(table.canvasId)]
 )
 
+/**
+ * 画布节点之间的关联边（Desktop-only，同 canvasNote 模式）。
+ * 两端由应用层规范化成字典序（from < to），保证同一对节点只有一条边；
+ * 关系类型是短标签（related / same-source / references …），由 AI 或后续 UI 给。
+ */
+export const canvasEdges = sqliteTable(
+  'canvas_edges',
+  {
+    id: text('id').primaryKey(),
+    canvasId: text('canvas_id')
+      .notNull()
+      .references(() => canvases.id, { onDelete: 'cascade' }),
+    fromNodeId: text('from_node_id')
+      .notNull()
+      .references(() => canvasNodes.id, { onDelete: 'cascade' }),
+    toNodeId: text('to_node_id')
+      .notNull()
+      .references(() => canvasNodes.id, { onDelete: 'cascade' }),
+    relationshipType: text('relationship_type').notNull().default('related'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull()
+  },
+  (table) => [
+    index('edges_canvas_idx').on(table.canvasId),
+    uniqueIndex('edges_pair_idx').on(table.canvasId, table.fromNodeId, table.toNodeId)
+  ]
+)
+
 /** 同步元数据：每条可同步实体一行。 */
 export const syncMeta = sqliteTable(
   'sync_meta',

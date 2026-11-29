@@ -127,17 +127,18 @@ describe('routeBridgeRequest 的契约与调用关系', () => {
     const source = stripComments(readFileSync(ROUTER, 'utf8'))
     expect(source).toMatch(/import\s+\{[^}]*executeTool[^}]*\}\s+from\s+'\.\.\/application\/mcp-tools\/tool-executor'/)
     expect(source).toMatch(/executeTool\(/)
-    // 33 个 Handler 只在 handlers.ts 定义一次。
+    // 36 个 Handler 只在 handlers.ts 定义一次。
     expect(source).not.toMatch(/const HANDLERS\b/)
     expect(source).not.toMatch(/TOOL_HANDLERS\[/)
   })
 })
 
 describe('工具清单不被改动', () => {
-  it('TOOL_DEFINITIONS 恰好 33 项，且 Handler 与定义一一对应', () => {
-    expect(Object.keys(TOOL_DEFINITIONS)).toHaveLength(33)
+  it('TOOL_DEFINITIONS 恰好 36 项，且 Handler 与定义一一对应', () => {
+    // 33 → 36：画布关联边三件套（link/unlink/arrange_canvas_nodes）。
+    expect(Object.keys(TOOL_DEFINITIONS)).toHaveLength(36)
     expect(Object.keys(TOOL_HANDLERS).sort()).toEqual([...TOOL_NAMES].sort())
-    expect(TOOL_NAMES).toHaveLength(33)
+    expect(TOOL_NAMES).toHaveLength(36)
   })
 })
 

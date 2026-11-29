@@ -853,6 +853,29 @@ const JOURNEY_FILE_OBSERVATION_SQL = `
 alter table journey_snapshot_files add column observation_status text;
 `
 
+/**
+ * Migration 19：画布节点之间的关联边（普通 Record Node ↔ Record Node）。
+ *
+ * 与 `agent_journey_edges`（Journey 事件之间）是两套东西：这里连的是
+ * 画布上用户/AI 摆放的记录卡。Desktop-only 本地创作（同 canvasNote 模式）：
+ * 写 change_log 仅为 wipe 一致性，iOS 无对应模型不消费。
+ * 同一画布同一对节点只允许一条边——应用层把两端规范化成字典序后写入。
+ */
+const CANVAS_EDGES_SQL = `
+create table if not exists canvas_edges (
+  id text primary key not null,
+  canvas_id text not null references canvases(id) on delete cascade,
+  from_node_id text not null references canvas_nodes(id) on delete cascade,
+  to_node_id text not null references canvas_nodes(id) on delete cascade,
+  relationship_type text not null default 'related',
+  created_at integer not null,
+  updated_at integer not null
+);
+create index if not exists edges_canvas_idx on canvas_edges (canvas_id);
+create unique index if not exists edges_pair_idx
+  on canvas_edges (canvas_id, from_node_id, to_node_id);
+`
+
 export const migrations: Migration[] = [
   { version: 1, name: 'init', sql: INIT_SQL },
   { version: 2, name: 'sync-align-ios', sql: SYNC_ALIGN_SQL },
@@ -871,7 +894,8 @@ export const migrations: Migration[] = [
   { version: 15, name: 'canvas-journey-fusion', sql: CANVAS_JOURNEY_SQL },
   { version: 16, name: 'journey-workspace-binding', sql: JOURNEY_WORKSPACE_SQL },
   { version: 17, name: 'journey-workspace-evidence', sql: JOURNEY_EVIDENCE_SQL },
-  { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL }
+  { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL },
+  { version: 19, name: 'canvas-edges', sql: CANVAS_EDGES_SQL }
 ]
 
 /**

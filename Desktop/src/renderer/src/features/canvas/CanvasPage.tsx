@@ -5,6 +5,7 @@ import type { KonvaEventObject } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
 import type {
   Canvas,
+  CanvasEdge,
   CanvasJourney,
   CanvasJourneyPlacement,
   CanvasNote,
@@ -158,6 +159,7 @@ export function CanvasPage() {
 
   // ===== Workspace =====
   const [nodes, setNodes] = useState<CanvasNodeWithRecord[]>([])
+  const [edges, setEdges] = useState<CanvasEdge[]>([])
   const [notes, setNotes] = useState<CanvasNote[]>([])
   const [strokes, setStrokes] = useState<CanvasStroke[]>([])
   /**
@@ -290,17 +292,19 @@ export function CanvasPage() {
     const seq = ++loadSeq.current
     if (!silent) setLoadState('loading')
     try {
-      const [nextNodes, nextNotes, nextStrokes, nextJourneys] = await Promise.all([
+      const [nextNodes, nextNotes, nextStrokes, nextJourneys, nextEdges] = await Promise.all([
         api.canvas.nodes(canvasId),
         api.canvas.notes(canvasId),
         api.canvas.strokes(canvasId),
-        api.canvas.journeys(canvasId)
+        api.canvas.journeys(canvasId),
+        api.canvas.edges(canvasId)
       ])
       if (seq !== loadSeq.current) return // 过期响应：丢弃
       setNodes(nextNodes)
       setNotes(nextNotes)
       setStrokes(nextStrokes)
       setJourneys(nextJourneys)
+      setEdges(nextEdges)
       // 注意：这里**不清** Journey 选中——loadContent 在每次写入后也会
       // silent 重取（保存笔记、建连、挪分组都会走到），清了会把刚打开的
       // Inspector 关掉。换画布时的清态由 [activeId] 的 effect 负责。
@@ -348,6 +352,7 @@ export function CanvasPage() {
     setViewport({ scale: 1, offsetX: 0, offsetY: 0 })
     if (!activeId) {
       setNodes([])
+      setEdges([])
       setNotes([])
       setStrokes([])
       setJourneys([])
@@ -355,6 +360,7 @@ export function CanvasPage() {
       return
     }
     setNodes([])
+    setEdges([])
     setNotes([])
     setStrokes([])
     setJourneys([])
@@ -1083,6 +1089,9 @@ export function CanvasPage() {
                   />
                 )}
               </Layer>
+              {/* 节点关联边画在节点层**之下**：线从卡片中心连出、被卡片盖住，
+                  视觉上就是从卡片边缘出发；拖动节点时随 nodes state 整层重算。 */}
+              <CanvasEdgesLayer edges={edges} nodes={nodes} />
               <Layer>
                 {nodes.map((node) => (
                   <CanvasNodeShape
@@ -2964,6 +2973,82 @@ function DotGrid(props: { width: number; height: number; viewport: CanvasViewpor
         }
       }}
     />
+  )
+}
+
+/**
+ * 节点关联边层（`canvas_edges`）：二次贝塞尔弧 + 关系标签。
+ * 两端取节点**中心**——线层在节点层之下，中心到中心的线段被卡片盖住两端，
+ * 视觉上就是从卡片边缘连出。纯展示（listening=false）：解链走 MCP unlink，
+ * 点击交互留待后续。nodes 拖动时父级 state 变化 → 整层重算，线跟着走。
+ */
+function CanvasEdgesLayer(props: { edges: CanvasEdge[]; nodes: CanvasNodeWithRecord[] }) {
+  const colors = themeColors()
+  const byId = new Map(props.nodes.map((node) => [node.id, node]))
+  return (
+    <Layer listening={false}>
+      {props.edges.map((edge) => {
+        const from = byId.get(edge.fromNodeID)
+        const to = byId.get(edge.toNodeID)
+        if (!from || !to) return null // 节点已不在画布：跳过，线不悬空
+        const x1 = from.positionX + from.width / 2
+        const y1 = from.positionY + from.height / 2
+        const x2 = to.positionX + to.width / 2
+        const y2 = to.positionY + to.height / 2
+        const dx = x2 - x1
+        const dy = y2 - y1
+        const len = Math.hypot(dx, dy)
+        if (len < 1) return null // 端点重合（异常数据）：不画
+        // 控制点：中点沿法线抬升——弧度随距离增长但封顶，短连线几乎直、长连线明显弓起
+        const bow = Math.min(48, len * 0.18)
+        const cx = (x1 + x2) / 2 + (-dy / len) * bow
+        const cy = (y1 + y2) / 2 + (dx / len) * bow
+        // 二次贝塞尔 t=0.5 处 = 标签锚点（0.25·起点 + 0.5·控制点 + 0.25·终点）
+        const lx = 0.25 * x1 + 0.5 * cx + 0.25 * x2
+        const ly = 0.25 * y1 + 0.5 * cy + 0.25 * y2
+        const label = edge.relationshipType
+        // 宽度粗估（fontSize 10）：宁宽勿窄，标签不截断
+        const labelWidth = Math.max(40, label.length * 9 + 16)
+        return (
+          <Group key={edge.id}>
+            <Shape
+              sceneFunc={(context) => {
+                context.beginPath()
+                context.moveTo(x1, y1)
+                context.quadraticCurveTo(cx, cy, x2, y2)
+                context.stroke()
+              }}
+              stroke={colors.roast}
+              strokeWidth={1.5}
+              opacity={0.6}
+              lineCap="round"
+            />
+            <Rect
+              x={lx - labelWidth / 2}
+              y={ly - 9}
+              width={labelWidth}
+              height={18}
+              cornerRadius={9}
+              fill={colors.canvasNode}
+              stroke={colors.hairline}
+              strokeWidth={1}
+              opacity={0.96}
+            />
+            <Text
+              x={lx - labelWidth / 2}
+              y={ly - 9}
+              width={labelWidth}
+              height={18}
+              text={label}
+              fontSize={10}
+              fill={colors.roast}
+              align="center"
+              verticalAlign="middle"
+            />
+          </Group>
+        )
+      })}
+    </Layer>
   )
 }
 

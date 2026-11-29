@@ -335,8 +335,8 @@ describe('Migration 17：journey-workspace-evidence', () => {
 
     migrate(sqlite)
 
-    // 升到最新（含 R6-4.3.4.2 的 18）
-    expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
+    // 升到最新（最新版由 `migrations` 数组自己说了算，追加迁移不用改这里）
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(migrations[migrations.length - 1].version)
     expect(tableExists(sqlite, 'journey_workspace_snapshots')).toBe(true)
     expect(tableExists(sqlite, 'journey_snapshot_files')).toBe(true)
     const kept = sqlite.prepare('select id from agent_journeys where id = ?').get(legacyId)
@@ -344,7 +344,7 @@ describe('Migration 17：journey-workspace-evidence', () => {
 
     // 重复执行 migrate 幂等（已到最新 → 直接返回）
     migrate(sqlite)
-    expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(migrations[migrations.length - 1].version)
     sqlite.close()
   })
 
@@ -416,7 +416,7 @@ describe('Migration 18：journey-file-observation', () => {
 
     migrate(sqlite)
 
-    expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(migrations[migrations.length - 1].version)
     // 数据不丢（Journey / Snapshot / File 都在）
     expect(sqlite.prepare('select id from agent_journeys where id = ?').get(journeyId)).toBeTruthy()
     expect(
@@ -465,7 +465,7 @@ describe('Migration 18：journey-file-observation', () => {
 
     // 重复 migrate 幂等（已到最新 → 直接返回）
     migrate(sqlite)
-    expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(migrations[migrations.length - 1].version)
     sqlite.close()
   })
 
