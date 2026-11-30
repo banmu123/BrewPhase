@@ -212,6 +212,7 @@ export const canvas = {
     videoTitle: '视频播放',
     loadFailed: '视频加载失败。',
     openInBrowser: '在浏览器打开',
+    fallbackWarning: '内嵌播放器未就绪，可能无法播放；可改用浏览器打开。',
     stop: '停止播放',
     stopTitle: '停止播放 (Esc)'
   },

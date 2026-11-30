@@ -11,6 +11,17 @@ import { pointOnQuadratic, type CanvasEdgePoint } from '@shared/domain/canvas-ed
  * - 调度：全局单个 RAF ticker，动画到期即停；组件卸载 clearAll。
  * - prefers-reduced-motion：不跑 RAF 运动，降级为「静态强调」——事件仍
  *   会在既有边上短暂高亮（由 reducedMotion 返回的静态时长控制）。
+ *
+ * ## 两条互不干扰的订阅通道（逐帧刷新的关键）
+ *
+ * | 通道 | 订阅者 | 通知时机 | 用途 |
+ * |---|---|---|---|
+ * | 页面级 `subscribe` / `getSnapshot` | CanvasPage | 仅脉冲**开始 / 结束** | `data-activity-pulse`、活动计数 |
+ * | 帧级 `subscribeFrame` / `getFrameSnapshot` | CanvasEdgesLayer | 脉冲期间**每一帧** | 光点位置推进 |
+ *
+ * 早期实现只有一个通道，ticker 只在「有脉冲过期」时 notify——中间帧不通知
+ * 渲染层，`pulsePhase(pulse, Date.now())` 算出来了却没有重渲染，光点静止不动。
+ * 现在帧级通道独立，页面级永远不因动画逐帧 setState。
  */
 
 /** 单次脉冲：从收到事件那一刻起算。 */
@@ -35,11 +46,16 @@ declare const window:
 
 class EdgePulseStore {
   private pulses = new Map<string, EdgePulse>()
+  /** 页面级订阅者：只在脉冲开始 / 结束时通知（绝不逐帧）。 */
   private listeners = new Set<Listener>()
+  /** 帧级订阅者：脉冲期间每帧通知（只有连线层订阅）。 */
+  private frameListeners = new Set<Listener>()
   private frame: number | null = null
 
-  /** useSyncExternalStore 快照：版本号，每次增删脉冲 +1。 */
+  /** useSyncExternalStore 快照：版本号，每次增删脉冲 +1（页面级）。 */
   private version = 0
+  /** 帧版本号：ticker 每推进一帧 +1（连线层专用快照）。 */
+  private frameVersion = 0
 
   start(edgeId: string, now = Date.now()): void {
     if (prefersReducedMotion()) {
@@ -53,7 +69,18 @@ class EdgePulseStore {
     }
     this.version += 1
     this.notify()
+    // 第一帧不等 rAF：脉冲刚开始时光点就该出现在中点。
+    // reduced-motion（span=0）没有运动光点，不发帧通知——只有到期时抹一次。
+    if (this.hasMovingPulse()) this.notifyFrame()
     this.schedule()
+  }
+
+  /** 是否存在需要逐帧推进的脉冲（reduced-motion 的静态强调不算）。 */
+  private hasMovingPulse(): boolean {
+    for (const pulse of this.pulses.values()) {
+      if (pulse.span > 0) return true
+    }
+    return false
   }
 
   /** 是否存在有效脉冲（渲染层据此画光点 / 强调标签）。纯读：不清理、不通知
@@ -69,10 +96,15 @@ class EdgePulseStore {
     this.pulses.clear()
     this.version += 1
     this.notify()
+    // 让连线层重渲染一次，把残留光点抹掉
+    this.notifyFrame()
     this.cancel()
   }
 
   getSnapshot = (): number => this.version
+
+  /** 帧版本号快照（连线层用：每帧变化一次，驱动光点重绘）。 */
+  getFrameSnapshot = (): number => this.frameVersion
 
   /** 当前活跃脉冲数（纯读；Canvas 页用它挂 `data-activity-pulse` 供 E2E/样式用）。 */
   activeCount(now = Date.now()): number {
@@ -88,28 +120,47 @@ class EdgePulseStore {
     return () => this.listeners.delete(listener)
   }
 
+  /**
+   * 帧级订阅（只有 CanvasEdgesLayer 用）：脉冲期间每帧一次。
+   * 与页面级 `subscribe` 完全分离——整页不会因为动画逐帧重渲染。
+   */
+  subscribeFrame = (listener: Listener): (() => void) => {
+    this.frameListeners.add(listener)
+    return () => this.frameListeners.delete(listener)
+  }
+
   private schedule(): void {
     if (this.frame !== null || this.pulses.size === 0) return
-    const tick = (): void => {
-      this.frame = null
-      const now = Date.now()
-      let expired = false
-      for (const [edgeId, pulse] of this.pulses) {
-        if (now - pulse.startedAt > pulse.duration) {
-          this.pulses.delete(edgeId)
-          expired = true
-        }
-      }
-      if (expired) {
-        this.version += 1
-        this.notify()
-      }
-      if (this.pulses.size > 0) {
-        // 脉冲存在期间每帧推进；到齐后 ticker 自行停止
-        this.frame = requestAnimationFrame(tick)
-      }
+    this.frame = requestAnimationFrame(this.tick)
+  }
+
+  /**
+   * 每帧：回收过期脉冲 → 通知帧订阅者。
+   *
+   * 光点位置不在这里算：渲染层用 `pulsePhase(pulse, Date.now())` 现算，
+   * 保证与「本帧实际时间」一致。这里只负责把「该重绘了」这件事说出去。
+   */
+  private tick = (): void => {
+    this.frame = null
+    const now = Date.now()
+    const expired: string[] = []
+    for (const [edgeId, pulse] of this.pulses) {
+      if (now - pulse.startedAt > pulse.duration) expired.push(edgeId)
     }
-    this.frame = requestAnimationFrame(tick)
+    for (const edgeId of expired) this.pulses.delete(edgeId)
+
+    if (expired.length > 0) {
+      // 页面级：只有结束这一下，不逐帧
+      this.version += 1
+      this.notify()
+    }
+
+    // 帧级：有运动脉冲就推进；刚过期的那一帧也要通知一次，把光点抹掉。
+    // reduced-motion（只有静态强调）期间不发帧通知：没有光点要移动。
+    if (this.hasMovingPulse() || expired.length > 0) this.notifyFrame()
+
+    // 全部结束后 ticker 自行停止：没有活动脉冲时完全零 RAF
+    if (this.pulses.size > 0) this.schedule()
   }
 
   private cancel(): void {
@@ -120,6 +171,11 @@ class EdgePulseStore {
 
   private notify(): void {
     for (const listener of this.listeners) listener()
+  }
+
+  private notifyFrame(): void {
+    this.frameVersion += 1
+    for (const listener of this.frameListeners) listener()
   }
 }
 

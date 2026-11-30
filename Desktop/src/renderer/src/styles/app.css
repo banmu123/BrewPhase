@@ -3677,6 +3677,29 @@ textarea {
   font-size: 13px;
 }
 
+/* EmbedHost 不可用（打包版直链）时的明确提示：浮在播放器顶部，
+   绝对定位以免挤压 iframe 的 100% 高度。 */
+.node-play-surface__hint {
+  position: absolute;
+  left: 8px;
+  right: 46px;
+  top: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--media-control);
+  color: var(--media-control-ink);
+  font-size: var(--fs-caption);
+  line-height: 1.35;
+}
+
+.node-play-surface__hint .button {
+  flex: none;
+}
+
 .node-play-surface__error {
   height: 100%;
   display: flex;

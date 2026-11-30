@@ -19,7 +19,12 @@ import type {
   RecordItem
 } from '@shared/contracts'
 import { screenToWorld, zoomAt, CANVAS_LIMITS } from '@shared/contracts'
-import { embedURL } from '@shared/link-embed'
+import {
+  canvasPlaybackSource,
+  resolveCanvasPlayback,
+  type CanvasPlaybackInput,
+  type CanvasPlaybackPlan
+} from '@shared/canvas-playback'
 import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
 import { getCanvasEdgeGeometry } from '@shared/domain/canvas-edge-geometry'
 import { liveDrag } from './canvas-live-drag'
@@ -28,6 +33,7 @@ import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
 import { previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
+import { useEmbedHostOrigin } from '../../shared/use-embed-host-origin'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../app/store'
 import { refreshThemeColors, themeColors } from '../../shared/tokens'
@@ -77,12 +83,27 @@ const PEN_COLORS = ['#30372f', '#849779', '#97765a', '#9a9f97', '#a8503f']
 const NOTE_COLORS = ['#f6f2df', '#e3e9df', '#e8ebe5', '#f7e8df']
 const PICKER_PAGE = 60
 
-/** 某个节点能否播放、走哪条路径（对标 iOS CanvasNodeCard.canPlay）。 */
+/** 节点播放解析的输入（record* 字段 → 纯函数入参的唯一转换点）。 */
+function playbackInputOf(node: CanvasNodeWithRecord): CanvasPlaybackInput {
+  return {
+    carrier: node.recordCarrier,
+    mediaPath: node.recordMediaPath,
+    provider: node.recordProvider,
+    platformContentId: node.recordPlatformContentID,
+    urlString: node.recordURLString
+  }
+}
+
+/**
+ * 某个节点能否播放、走哪条路径（对标 iOS CanvasNodeCard.canPlay）。
+ *
+ * 与播放面共用 `resolveCanvasPlayback`：显示播放入口和真正产出播放地址
+ * 是同一个判定，不会出现「badge 在、点开黑框」。YouTube 的 EmbedHost
+ * 包装页只在生成 src 时介入（`canvasPlaybackSource`），不影响可播判定。
+ */
 function playbackOf(node: CanvasNodeWithRecord): 'local' | 'embed' | null {
-  if (node.recordCarrier === 'video' && node.recordMediaPath) return 'local'
-  const embed = embedURL(node.recordProvider, node.recordPlatformContentID)
-  if ((node.recordCarrier === 'video' || node.recordCarrier === 'link') && embed) return 'embed'
-  return null
+  const plan = resolveCanvasPlayback(playbackInputOf(node))
+  return plan.kind === 'none' ? null : plan.kind
 }
 
 /** 全部内容的世界坐标矩形（节点 + 便签 + 笔迹逐点）：装窗计算的唯一输入。 */
@@ -2187,6 +2208,16 @@ function NodePlaySurface(props: {
   const { node, viewport, wrapElement } = props
   const { t } = useI18n()
   const [, forceTick] = useState(0)
+  // EmbedHost 包装页 origin（异步；与 Records 详情共用同一个 hook / 缓存）。
+  const embedHostOrigin = useEmbedHostOrigin()
+  // 播放器浮在节点上：坐标必须与节点、连线共用同一份临时坐标（liveDrag）——
+  // 手动拖动与 AI 自动布局过渡期间，播放器都不能留在旧位置。
+  const livePosition = useSyncExternalStore(
+    (callback) => liveDrag.subscribeNode(node.id, callback),
+    () => liveDrag.getNodeSnapshot(node.id)
+  )
+  const nodeX = livePosition ? livePosition.x : node.positionX
+  const nodeY = livePosition ? livePosition.y : node.positionY
   // 窗口/容器尺寸变化 → 重取 getBoundingClientRect（fixed 坐标随布局走）。
   // handler 在 effect 内定义一次：add 与 remove 必须是同一个引用。
   useEffect(() => {
@@ -2201,45 +2232,68 @@ function NodePlaySurface(props: {
     }
   }, [wrapElement])
   const rect = wrapElement?.getBoundingClientRect()
-  const left = (rect?.left ?? 0) + node.positionX * viewport.scale + viewport.offsetX
-  const top = (rect?.top ?? 0) + node.positionY * viewport.scale + viewport.offsetY
+  const left = (rect?.left ?? 0) + nodeX * viewport.scale + viewport.offsetX
+  const top = (rect?.top ?? 0) + nodeY * viewport.scale + viewport.offsetY
   const width = node.width * viewport.scale
   const height = node.height * viewport.scale
-  const embed = embedURL(node.recordProvider, node.recordPlatformContentID)
-  const wantsLocal = node.recordCarrier === 'video' && !!node.recordMediaPath
-  // 本地文件加载失败 → 回退 Embed；两者都不可用 → 错误 + 打开来源。
+
+  // 播放计划与 src 走共享纯函数（与 Records 详情同一套 ID 校验 / EmbedHost 规则）。
   const [localFailed, setLocalFailed] = useState(false)
-  const useLocal = wantsLocal && !localFailed
   useEffect(() => {
     setLocalFailed(false)
   }, [node.recordMediaPath])
+  const plan: CanvasPlaybackPlan = resolveCanvasPlayback(playbackInputOf(node), {
+    // 本地视频加载失败 → 跳过本地再解析，允许回退到合法的远程 Embed
+    skipLocal: localFailed
+  })
+  const source = canvasPlaybackSource(plan, embedHostOrigin)
+
+  // 打包版渲染进程是 file://（null origin）：YouTube 直链会被拒播（错误 153）。
+  // 此时必须给明确提示，不能静默留一个黑框。
+  const fileOrigin = typeof window !== 'undefined' && window.location.protocol === 'file:'
+  const needsEmbedHostWarning =
+    plan.kind === 'embed' && plan.provider === 'youtube' && !source?.viaEmbedHost && fileOrigin
 
   let body: React.ReactNode
-  if (useLocal) {
+  if (plan.kind === 'local') {
     body = (
       <video
-        key={node.recordMediaPath ?? 'local'}
-        src={api.records.mediaUrl(node.recordMediaPath!)}
+        key={plan.mediaPath}
+        src={api.records.mediaUrl(plan.mediaPath)}
         controls
         autoPlay
         onError={() => setLocalFailed(true)}
       />
     )
-  } else if (embed) {
+  } else if (source) {
     body = (
-      <iframe
-        src={embed}
-        title={t.canvas.player.videoTitle}
-        allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-        allowFullScreen
-      />
+      <>
+        {needsEmbedHostWarning && (
+          <div className="node-play-surface__hint">
+            <span>{t.canvas.player.fallbackWarning}</span>
+            {plan.kind === 'embed' && node.recordURLString && (
+              <button className="button" onClick={() => window.open(node.recordURLString, '_blank')}>
+                {t.canvas.player.openInBrowser}
+              </button>
+            )}
+          </div>
+        )}
+        <iframe
+          src={source.src}
+          title={t.canvas.player.videoTitle}
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
+        />
+      </>
     )
   } else {
+    const openURL = plan.kind === 'none' ? plan.openURL : node.recordURLString || null
     body = (
       <div className="node-play-surface__error">
         <span>{t.canvas.player.loadFailed}</span>
-        {node.recordURLString && (
-          <button className="button" onClick={() => window.open(node.recordURLString, '_blank')}>
+        {openURL && (
+          <button className="button" onClick={() => window.open(openURL, '_blank')}>
             {t.canvas.player.openInBrowser}
           </button>
         )}
@@ -2251,6 +2305,8 @@ function NodePlaySurface(props: {
     <div
       className="node-play-surface"
       style={{ left, top, width, height }}
+      data-playback={plan.kind}
+      data-via-embed-host={source?.viaEmbedHost ? '1' : '0'}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
@@ -3362,10 +3418,17 @@ function CanvasEdgesLayer(props: {
   // 拖动中的节点实时坐标（rAF 合并的临时快照，见 canvas-live-drag.ts）：
   // 只订阅这一份外部 store，拖动时只有 edges 层重渲染，节点层不动。
   const livePositions = useSyncExternalStore(liveDrag.subscribe, liveDrag.getSnapshot)
-  // 关系流动脉冲（Phase 1）：订阅版本号，脉冲存在期间逐帧重渲染本层，
-  // 结束后 ticker 自动停——空闲连线零开销、永不运动。
-  const pulseVersion = useSyncExternalStore(edgePulses.subscribe, edgePulses.getSnapshot)
+  // 关系流动脉冲：订阅**帧版本号**——脉冲期间每帧 +1，本层随之重渲染，
+  // 光点位置用 `pulsePhase(pulse, Date.now())` 现算（见下方 dots）。
+  // 页面级订阅不含逐帧通知，CanvasPage 不会因为动画而整页 setState；
+  // 没有活动脉冲时 ticker 停止，快照不再变化 → 本层零重渲染。
+  useSyncExternalStore(edgePulses.subscribeFrame, edgePulses.getFrameSnapshot)
   const byId = new Map(props.nodes.map((node) => [node.id, node]))
+  // 光点位置（世界坐标）逐帧写到画布容器上：给 E2E / 调试一个**不读 canvas**
+  // 的观测点。整幅 getImageData 的 readback 会阻塞合成器、把 rAF 掐停（实测踩过）。
+  // 只在脉冲期间存在，普通渲染下只是一次 hasAttribute 检查。
+  const pulseWrap = typeof document !== 'undefined' ? document.querySelector('.canvas-wrap') : null
+  if (pulseWrap?.hasAttribute('data-pulse-dot')) pulseWrap.removeAttribute('data-pulse-dot')
   return (
     <Layer>
       {props.edges.map((edge) => {
@@ -3398,10 +3461,16 @@ function CanvasEdgesLayer(props: {
         const cubic1 = { x: x1 + (2 / 3) * (cx - x1), y: y1 + (2 / 3) * (cy - y1) }
         const cubic2 = { x: x2 + (2 / 3) * (cx - x2), y: y2 + (2 / 3) * (cy - y2) }
         // 脉冲（Phase 1）：只在真实 edge_created 后短暂存在；span=0 = reduced-motion 静态强调
-        const pulse = pulseVersion >= 0 ? edgePulses.get(edge.id) : null
+        const pulse = edgePulses.get(edge.id)
         const emphasized = pulse !== null
         const phase = pulse ? pulsePhase(pulse, Date.now()) : null
         const dots = phase !== null ? pulseDots(geometry, phase) : []
+        if (dots.length > 0) {
+          pulseWrap?.setAttribute(
+            'data-pulse-dot',
+            `${Math.round(dots[0].x)},${Math.round(dots[0].y)}`
+          )
+        }
         return (
           <Group key={edge.id}>
             <Line

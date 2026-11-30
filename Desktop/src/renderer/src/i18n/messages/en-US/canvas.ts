@@ -209,6 +209,7 @@ export const canvas = {
     videoTitle: 'Video playback',
     loadFailed: 'Video failed to load.',
     openInBrowser: 'Open in browser',
+    fallbackWarning: 'The embedded player is unavailable and may not play. Open in browser instead.',
     stop: 'Stop playback',
     stopTitle: 'Stop playback (Esc)'
   },

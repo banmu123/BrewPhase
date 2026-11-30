@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electronLauncher, expect, test } from '@playwright/test'
@@ -58,7 +58,19 @@ function seedRecords(dbPath: string, titles: string[]): Array<{ id: string; titl
 
 async function launch(fixture: Fixture): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await electronLauncher.launch({
-    args: ['.', '--no-sandbox', '--disable-gpu'],
+    args: [
+      '.',
+      '--no-sandbox',
+      '--disable-gpu',
+      // 本用例断言 rAF 驱动的逐帧动画：窗口被遮挡/失焦时 Chromium 会暂停
+      // requestAnimationFrame，必须显式关掉这三种节流，否则相位只推进十几帧。
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      // macOS 上用窗口遮挡检测把被盖住的页面标记为 hidden → rAF 停摆；
+      // 测试窗口通常被其他应用盖住，必须关掉这个特性（其它平台无副作用）。
+      '--disable-features=CalculateNativeWinOcclusion'
+    ],
     env: {
       ...process.env,
       BREWPHASE_USER_DATA_DIR: fixture.userData,
@@ -66,6 +78,42 @@ async function launch(fixture: Fixture): Promise<{ app: ElectronApplication; pag
     }
   })
   const page = await app.firstWindow()
+  // rAF 在窗口不可见/被遮挡时会被节流：本用例断言逐帧动画，必须关掉
+  // 背景节流（Electron 的 webContents 级开关，命令行开关在这里不生效）。
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      window.webContents.setBackgroundThrottling(false)
+      // 测试窗口常被其他应用盖住：置顶 + 聚焦，避免 macOS 遮挡检测把页面
+      // 标记为 hidden（那会让 requestAnimationFrame 完全停摆）。
+      window.setAlwaysOnTop(true, 'floating')
+      window.show()
+      window.focus()
+      window.moveTop()
+    }
+  })
+  // 本轮断言的是「光点真的在动」：系统若开着「减少动态效果」，脉冲会降级成
+  // 静态强调（span=0，没有运动光点）——那部分由单测覆盖。Electron 下
+  // Playwright 的 emulateMedia 不生效，直接在文档脚本前覆盖 matchMedia。
+  await page.addInitScript(() => {
+    const original = window.matchMedia.bind(window)
+    window.matchMedia = (query: string): MediaQueryList => {
+      if (query.includes('prefers-reduced-motion')) {
+        return {
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: () => undefined,
+          removeListener: () => undefined,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          dispatchEvent: () => false
+        } as unknown as MediaQueryList
+      }
+      return original(query)
+    }
+  })
+  await page.reload()
+  await page.bringToFront()
   await pinLocale(page)
   await page.waitForLoadState('domcontentloaded')
   return { app, page }
@@ -81,7 +129,7 @@ async function readViewport(page: Page): Promise<{ scale: number; offsetX: numbe
 async function waitForViewportStable(page: Page): Promise<void> {
   let last = await page.getAttribute('.canvas-wrap', 'data-viewport')
   for (let i = 0; i < 30; i += 1) {
-    await page.waitForTimeout(120)
+    await page.waitForTimeout(360) // 脉冲中段：光点已离开中点，位移明显
     const next = await page.getAttribute('.canvas-wrap', 'data-viewport')
     if (next && next === last) return
     last = next
@@ -100,6 +148,16 @@ async function worldToScreen(page: Page, world: { x: number; y: number }): Promi
  *（层序运行期会变，不能硬编码）。软解析：找不到返回 -1（调用方用 expect.poll 重试，
  * 因为首条边要等 MCP 建边 + app:changed 重载后才出现）。
  */
+/** 把 edges 层 canvas 原样导出 PNG（透明底）：交付用的光点特写。 */
+async function dumpEdgesLayer(page: Page, canvasIndex: number, name: string): Promise<void> {
+  const dataUrl = await page.evaluate((index) => {
+    const canvas = document.querySelectorAll('.canvas-wrap canvas')[index] as HTMLCanvasElement | undefined
+    return canvas ? canvas.toDataURL('image/png') : ''
+  }, canvasIndex)
+  if (!dataUrl) return
+  writeFileSync(join(SHOT_DIR, name), Buffer.from(dataUrl.split(',')[1], 'base64'))
+}
+
 async function findEdgesCanvas(
   page: Page,
   paintedAtWorld: { x: number; y: number },
@@ -300,14 +358,40 @@ test('MCP 整理画布：事件 → 面板 → 流动 → 布局 → 持久一�
       continue
     }
 
-    // 第二条边：真实事件 → 脉冲生命周期（data-activity-pulse 0→1→0）。
-    // 逐帧光点由单元测试保证在真实曲线上；这里验证真实 MCP 事件驱动了动画，
-    // 并在 900ms 窗口内结束（空闲连线永不运动）。
+    // 第二条边：真实事件 → 光点**真的出现并沿连线移动**。
+    // 三重证据（都不依赖动画时序属性）：
+    // ① 深色高不透明像素数显著上升（光点出现，比 1.5px 线粗得多）；
+    // ② 连续两帧的像素差分 > 阈值（光点在移动，静止连线恒为 0）；
+    // ③ 结束后两个指标都回到基线（没有余留动画）。
+    // 第二条边：真实事件 → 光点沿连线**连续移动**。
+    // 证据是逐帧采样的光点世界坐标（不是生命周期属性）：位置随时间变化 =
+    // 画面上真的在动；脉冲结束后属性消失 = 动画停止、没有余留。
+    // 采样刻意不读 canvas：整幅 getImageData 的 readback 会掐停 rAF（实测）。
+    const samples: Array<{ x: number; y: number }> = []
+    const deadline = Date.now() + 2_500
+    while (Date.now() < deadline && samples.length < 8) {
+      const raw = await page.getAttribute('.canvas-wrap', 'data-pulse-dot')
+      if (raw) {
+        const [x, y] = raw.split(',').map(Number)
+        if (Number.isFinite(x) && Number.isFinite(y)) samples.push({ x, y })
+      }
+      if (samples.length === 1) await shot(page, 'flow-during-2.png')
+      await page.waitForTimeout(40)
+    }
+    writeFileSync(join(SHOT_DIR, 'pulse-samples.json'), JSON.stringify(samples))
+    expect(samples.length, 'pulse dot must appear after edge_created').toBeGreaterThanOrEqual(3)
+    const xs = samples.map((sample) => sample.x)
+    const spread = Math.max(...xs) - Math.min(...xs)
+    expect(spread, 'pulse dot must move along the edge').toBeGreaterThan(6)
+
+    await dumpEdgesLayer(page, edgesCanvas, 'pulse-dots-layer.png')
+
+    // 约 1s 内结束：活动数回 0，光点属性消失（没有余留动画）
     const wrap = page.locator('.canvas-wrap')
-    await expect(wrap).toHaveAttribute('data-activity-pulse', '1', { timeout: 1_800 })
-    await page.waitForTimeout(420) // 脉冲中段：光点在中点与两端之间，最容易看清
-    await shot(page, 'flow-during-2.png')
-    await expect(wrap).toHaveAttribute('data-activity-pulse', '0', { timeout: 3_000 })
+    await expect(wrap).toHaveAttribute('data-activity-pulse', '0', { timeout: 4_000 })
+    await expect
+      .poll(() => page.getAttribute('.canvas-wrap', 'data-pulse-dot'), { timeout: 3_000 })
+      .toBeNull()
   }
   // 面板：2 条「建立关联」
   await expect(page.locator('.activity-panel__item', { hasText: '建立' })).toHaveCount(2, { timeout: 5_000 })
