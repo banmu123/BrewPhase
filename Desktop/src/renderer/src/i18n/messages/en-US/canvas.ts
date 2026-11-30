@@ -176,6 +176,16 @@ export const canvas = {
     openSource: 'Open original source'
   },
 
+  link: {
+    dragHint: 'Drag from a dot on the node edge to another node to link them',
+    dropHint: 'Release over another node to create the link',
+    edgeHint: 'Edge selected: click the ✕ next to the label or press Delete to remove it',
+    labelTitle: 'What is the relationship between these two records?',
+    labelHint: 'The label appears on the edge and states why the two records are related (max 64 characters).',
+    labelPlaceholder: 'e.g. same-source',
+    defaultLabel: 'related'
+  },
+
   player: {
     videoTitle: 'Video playback',
     loadFailed: 'Video failed to load.',

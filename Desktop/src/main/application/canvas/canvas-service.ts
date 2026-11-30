@@ -587,6 +587,7 @@ function nodeDto(
           carrier: withRecord.recordCarrier,
           source_name: withRecord.recordSourceName,
           summary: withRecord.recordSummary,
+          url: withRecord.recordURLString ?? null,
           has_media: Boolean(withRecord.recordMediaPath || withRecord.recordPreviewPath)
         }
       : null,

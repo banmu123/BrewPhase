@@ -303,6 +303,15 @@ export interface RendererApi {
     nodes: (canvasId: string) => Promise<CanvasNodeWithRecord[]>
     /** 节点间的关联边（Desktop-only）。 */
     edges: (canvasId: string) => Promise<CanvasEdge[]>
+    /** 手动建边。同一对节点幂等地只保留一条，返回是否本次新建。 */
+    createEdge: (
+      canvasId: string,
+      fromNodeId: string,
+      toNodeId: string,
+      relationshipType?: string
+    ) => Promise<{ edge: CanvasEdge; created: boolean }>
+    /** 手动删边。幂等，返回是否真的删掉了。 */
+    removeEdge: (canvasId: string, fromNodeId: string, toNodeId: string) => Promise<{ removed: boolean }>
     addNode: (canvasId: string, recordId: string) => Promise<CanvasNode>
     moveNode: (id: string, positionX: number, positionY: number) => Promise<void>
     resizeNode: (id: string, width: number, height: number) => Promise<void>

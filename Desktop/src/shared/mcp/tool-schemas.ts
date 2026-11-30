@@ -247,8 +247,9 @@ export const TOOL_DEFINITIONS = {
     scope: 'canvas:read',
     write: false,
     description:
-      'Read one canvas: record nodes (with record summaries and positions), notes, and stroke metadata ' +
-      '(no point data, no file paths).',
+      'Read one canvas: record nodes (with record title, summary, carrier, source and url, plus positions), ' +
+      'notes, relationship edges, and stroke metadata (no point data, no file paths). This is the input for ' +
+      'understanding the board before you rearrange it — read the record content, not just the ids.',
     input: z.object({ canvas_id: uuid })
   },
 
@@ -320,9 +321,11 @@ export const TOOL_DEFINITIONS = {
     scope: 'canvas:write',
     write: true,
     description:
-      'Connect two record nodes on a canvas with a labeled relationship edge (e.g. "same-source", ' +
-      '"references", "same-topic"). Analyze which records are related and draw these when organizing. ' +
-      'Idempotent: linking the same pair again returns the existing edge.',
+      'Connect two record nodes on a canvas with a labeled relationship edge. Only link when the record ' +
+      'content justifies it (same source/url host, one cites the other, same theme or project), and make ' +
+      'relationship_type state that reason (e.g. "same-source", "references", "same-topic"). Never link ' +
+      'records just to make the board look connected. Idempotent: linking the same pair again returns the ' +
+      'existing edge.',
     input: z.object({
       canvas_id: uuid,
       from_node_id: uuid,
@@ -348,9 +351,11 @@ export const TOOL_DEFINITIONS = {
     scope: 'canvas:write',
     write: true,
     description:
-      'Re-lay out record nodes into visual clusters. Provide groups of record_ids (BrewPhase computes ' +
-      'all coordinates): each group becomes a compact grid band, bands stack vertically, and nodes not ' +
-      'listed stay in place. Use this to turn a long row of links into themed clusters when organizing.',
+      'Re-lay out record nodes into semantic clusters. First read the record content (get_canvas) and group ' +
+      'by what the records are actually about — theme, project, source, question — never by id order or ' +
+      'insertion time. Provide groups of record_ids with a label naming the theme (BrewPhase computes all ' +
+      'coordinates): each group becomes a compact grid band, bands stack vertically, and nodes not listed ' +
+      'stay in place. Records you cannot classify go into an explicit "Unsorted" group.',
     input: z.object({
       canvas_id: uuid,
       groups: z

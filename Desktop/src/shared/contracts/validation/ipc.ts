@@ -116,6 +116,8 @@ export const IPC = {
   canvasDelete: 'canvas:delete',
   canvasNodes: 'canvas:nodes',
   canvasEdges: 'canvas:edges',
+  canvasEdgeCreate: 'canvas:edge:create',
+  canvasEdgeRemove: 'canvas:edge:remove',
   canvasNodeAdd: 'canvas:node:add',
   canvasNodeMove: 'canvas:node:move',
   canvasNodeResize: 'canvas:node:resize',
@@ -374,6 +376,17 @@ export const ipcRequestSchemas = {
   [IPC.canvasDelete]: z.object({ id: z.string().uuid() }),
   [IPC.canvasNodes]: z.object({ canvasId: z.string().uuid() }),
   [IPC.canvasEdges]: z.object({ canvasId: z.string().uuid() }),
+  [IPC.canvasEdgeCreate]: z.object({
+    canvasId: z.string().uuid(),
+    fromNodeId: z.string().uuid(),
+    toNodeId: z.string().uuid(),
+    relationshipType: z.string().max(64).default('related')
+  }),
+  [IPC.canvasEdgeRemove]: z.object({
+    canvasId: z.string().uuid(),
+    fromNodeId: z.string().uuid(),
+    toNodeId: z.string().uuid()
+  }),
   [IPC.canvasNodeAdd]: z.object({ canvasId: z.string().uuid(), recordId: z.string().uuid() }),
   [IPC.canvasNodeMove]: canvasNodeMoveSchema,
   [IPC.canvasNodeResize]: canvasNodeResizeSchema,

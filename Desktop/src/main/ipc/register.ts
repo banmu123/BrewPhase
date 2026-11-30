@@ -42,7 +42,7 @@ import {
   saveStroke,
   updateNote
 } from '../database/repositories/canvas'
-import { listEdges } from '../database/repositories/canvas-edge'
+import { linkNodes, listEdges, unlinkNodes } from '../database/repositories/canvas-edge'
 import { importImageFromDialog } from '../media/store'
 import { resolveRecordMetadata } from '../metadata'
 import type { SyncService } from '../sync/sync-service'
@@ -329,6 +329,14 @@ export function registerIpc(params: {
   })
   handle(IPC.canvasNodes, (input) => listNodes(db.db, (input as { canvasId: string }).canvasId))
   handle(IPC.canvasEdges, (input) => listEdges(db.db, (input as { canvasId: string }).canvasId))
+  handle(IPC.canvasEdgeCreate, (input) => {
+    const value = input as { canvasId: string; fromNodeId: string; toNodeId: string; relationshipType: string }
+    return linkNodes(db.db, db.deviceId, value.canvasId, value.fromNodeId, value.toNodeId, value.relationshipType)
+  })
+  handle(IPC.canvasEdgeRemove, (input) => {
+    const value = input as { canvasId: string; fromNodeId: string; toNodeId: string }
+    return unlinkNodes(db.db, db.deviceId, value.canvasId, value.fromNodeId, value.toNodeId)
+  })
   handle(IPC.canvasNodeAdd, (input) => {
     const value = input as { canvasId: string; recordId: string }
     return addNode(db.db, db.deviceId, value.canvasId, value.recordId)

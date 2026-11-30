@@ -179,6 +179,16 @@ export const canvas = {
     openSource: '打开原始来源'
   },
 
+  link: {
+    dragHint: '按住节点边缘的圆点，拖到另一个节点即可连线',
+    dropHint: '松手放到目标节点上，建立这条连线',
+    edgeHint: '已选中连线：点标签旁的 ✕ 或按 Delete 删除',
+    labelTitle: '这两个记录是什么关系？',
+    labelHint: '标签会显示在连线上，说明两个记录为什么相关（最多 64 字符）。',
+    labelPlaceholder: '例如 same-source',
+    defaultLabel: 'related'
+  },
+
   player: {
     videoTitle: '视频播放',
     loadFailed: '视频加载失败。',

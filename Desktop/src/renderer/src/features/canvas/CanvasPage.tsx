@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type React from 'react'
-import { Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Text } from 'react-konva'
+import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Text } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
 import type {
@@ -193,6 +193,24 @@ export function CanvasPage() {
   const [playingNodeId, setPlayingNodeId] = useState<string | null>(null)
   /** 右键菜单（DOM，fixed 定位）。 */
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null)
+  /** 手动连线：从节点锚点拖出的进行中连线（起点与当前指针都是世界坐标）。 */
+  const [linkDrag, setLinkDrag] = useState<{
+    fromNodeId: string
+    fromX: number
+    fromY: number
+    x: number
+    y: number
+  } | null>(null)
+  /** 拖到目标节点后、建边前待确认的关系标签。 */
+  const [linkLabelDraft, setLinkLabelDraft] = useState<{
+    fromNodeId: string
+    toNodeId: string
+    value: string
+  } | null>(null)
+  /** 选中的连线：高亮 + Delete / ✕ 删除。 */
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
+  /** 悬停中的节点（连线锚点的显示条件）。 */
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   /** 画布备注编辑态（node-panel 内）。 */
   const [annotationDraft, setAnnotationDraft] = useState<{ id: string; value: string } | null>(null)
   /** 内容加载状态：失败不是空画布——保留上一份内容 + 横幅重试。 */
@@ -222,6 +240,8 @@ export function CanvasPage() {
   const [wrapElement, setWrapElement] = useState<HTMLDivElement | null>(null)
   const panRef = useRef<{ pointerX: number; pointerY: number; offsetX: number; offsetY: number } | null>(null)
   const spaceRef = useRef(false)
+  /** 悬停清除定时器：锚点长在节点边界上，指针离开卡片时要延迟卸载才够得着。 */
+  const hoverTimer = useRef(0)
   const saveTimer = useRef(0)
   const pickerSeq = useRef(0)
   /** 内容加载请求序号：只有最新一次请求可以更新页面（防跨画布竞态）。 */
@@ -238,6 +258,56 @@ export function CanvasPage() {
   const selectedJourney =
     journeys.find((item) => item.placement.journey_id === selectedJourneyId) ?? null
   const addedRecordIds = useMemo(() => new Set(nodes.map((node) => node.recordID)), [nodes])
+
+  /** 悬停节点：立即显示、延迟清除——锚点在节点边界上，指针离开卡片时不能立刻卸载。 */
+  const hoverNode = useCallback((id: string | null) => {
+    window.clearTimeout(hoverTimer.current)
+    if (id) {
+      setHoveredNodeId(id)
+      return
+    }
+    hoverTimer.current = window.setTimeout(() => setHoveredNodeId(null), 220)
+  }, [])
+
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
+
+  /** 世界坐标命中的节点（从最上层往下找；excludeId 排除拖拽起点自身）。 */
+  const nodeAtWorld = (x: number, y: number, excludeId?: string): CanvasNodeWithRecord | null => {
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      const node = nodes[index]
+      if (node.id === excludeId) continue
+      if (
+        x >= node.positionX &&
+        x <= node.positionX + node.width &&
+        y >= node.positionY &&
+        y <= node.positionY + node.height
+      ) {
+        return node
+      }
+    }
+    return null
+  }
+
+  /** 收线：落在另一个节点上就建边（已有连线则改为选中），落在空白处取消。 */
+  const finishLinkDrag = (pointer: { x: number; y: number } | null) => {
+    const drag = linkDrag
+    setLinkDrag(null)
+    if (!drag || !pointer || !active) return
+    const fromNodeId = drag.fromNodeId
+    const world = screenToWorld(pointer, viewport)
+    const target = nodeAtWorld(world.x, world.y, fromNodeId)
+    if (!target) return
+    const existing = edges.find(
+      (edge) =>
+        (edge.fromNodeID === fromNodeId && edge.toNodeID === target.id) ||
+        (edge.fromNodeID === target.id && edge.toNodeID === fromNodeId)
+    )
+    if (existing) {
+      setSelectedEdgeId(existing.id) // 已经连过：选中这条边，不重复建
+      return
+    }
+    setLinkLabelDraft({ fromNodeId, toNodeId: target.id, value: t.canvas.link.defaultLabel })
+  }
 
   const openRecord = useAppStore((state) => state.openRecord)
   const openRecordId = useAppStore((state) => state.openRecordId)
@@ -315,6 +385,40 @@ export function CanvasPage() {
       setLoadState('error')
     }
   }, [])
+
+  /** 删除一条手动连线（removeEdge 幂等；失败以数据库为准回读）。 */
+  const removeEdgeById = useCallback(
+    async (edgeId: string): Promise<void> => {
+      if (!active) return
+      const edge = edges.find((item) => item.id === edgeId)
+      if (!edge) return
+      try {
+        await withSave(() => api.canvas.removeEdge(active.id, edge.fromNodeID, edge.toNodeID))
+        setEdges((current) => current.filter((item) => item.id !== edgeId))
+        setSelectedEdgeId(null)
+      } catch {
+        await loadContent(active.id, true)
+      }
+    },
+    [active, edges, withSave, loadContent]
+  )
+
+  /** 关系标签确认后建边：同一对节点幂等，只在真新建时把边补进 state。 */
+  const confirmLinkLabel = useCallback(async (): Promise<void> => {
+    const draft = linkLabelDraft
+    if (!draft || !active) return
+    const relationshipType = draft.value.trim() || t.canvas.link.defaultLabel
+    setLinkLabelDraft(null)
+    try {
+      const result = await withSave(() =>
+        api.canvas.createEdge(active.id, draft.fromNodeId, draft.toNodeId, relationshipType)
+      )
+      if (result.created) setEdges((current) => [...current, result.edge])
+      setSelectedEdgeId(result.edge.id)
+    } catch {
+      await loadContent(active.id, true)
+    }
+  }, [linkLabelDraft, active, t, withSave, loadContent])
 
   useEffect(() => {
     void loadCanvases()
@@ -509,6 +613,11 @@ export function CanvasPage() {
       if (event.code === 'Space') spaceRef.current = true
       if (isTyping(event.target)) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') return
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedEdgeId) {
+        event.preventDefault()
+        void removeEdgeById(selectedEdgeId)
+        return
+      }
       switch (event.key.toLowerCase()) {
         case 'v': setTool('select'); break
         case 'h': setTool('hand'); break
@@ -518,13 +627,15 @@ export function CanvasPage() {
         case '0': fitAll(); break
         case '1': markUserAdjusted(); setViewport((current) => zoomAt(current, 1, { x: size.width / 2, y: size.height / 2 })); break
         case 'escape':
-          if (contextMenu) setContextMenu(null)
+          if (linkLabelDraft) setLinkLabelDraft(null)
+          else if (linkDrag) setLinkDrag(null)
+          else if (contextMenu) setContextMenu(null)
           else if (playingNodeId) setPlayingNodeId(null)
           else if (editingNoteId) setEditingNoteId(null)
           else if (dialog) setDialog(null)
           else if (switcherOpen) setSwitcherOpen(false)
           else if (sidePanel) setSidePanel(null)
-          else { setSelectedNodeId(null); setSelectedNoteId(null); setTool('select') }
+          else { setSelectedNodeId(null); setSelectedNoteId(null); setSelectedEdgeId(null); setTool('select') }
           break
       }
     }
@@ -538,7 +649,7 @@ export function CanvasPage() {
       window.removeEventListener('keyup', onKeyUp)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitAll, size, sidePanel, editingNoteId, dialog, switcherOpen, contextMenu, playingNodeId])
+  }, [fitAll, size, sidePanel, editingNoteId, dialog, switcherOpen, contextMenu, playingNodeId, linkLabelDraft, linkDrag, selectedEdgeId, removeEdgeById])
 
   // MARK: - 写操作
 
@@ -997,12 +1108,17 @@ export function CanvasPage() {
                 const pointer = stage.getPointerPosition()
                 if (!pointer) return
                 const onBlank = event.target === stage
+                if (linkDrag) {
+                  setLinkDrag(null) // 连线拖到一半又按下：取消，不进平移/画笔分支
+                  return
+                }
                 const wantPan =
                   spaceRef.current || tool === 'hand' || event.evt.button === 1 || (onBlank && tool === 'select')
                 if (wantPan) {
                   if (onBlank) {
                     setSelectedNodeId(null)
                     setSelectedNoteId(null)
+                    setSelectedEdgeId(null)
                   }
                   markUserAdjusted()
                   panRef.current = {
@@ -1032,6 +1148,7 @@ export function CanvasPage() {
                 if (onBlank) {
                   setSelectedNodeId(null)
                   setSelectedNoteId(null)
+                  setSelectedEdgeId(null)
                 }
               }}
               onMouseMove={(event) => {
@@ -1047,15 +1164,22 @@ export function CanvasPage() {
                   }))
                   return
                 }
+                if (linkDrag) {
+                  const world = screenToWorld(pointer, viewport)
+                  setLinkDrag((current) => (current ? { ...current, x: world.x, y: world.y } : current))
+                  return
+                }
                 if (draft) extendStroke(pointer)
               }}
-              onMouseUp={() => {
+              onMouseUp={(event) => {
                 panRef.current = null
                 void endStroke()
+                if (linkDrag) finishLinkDrag(event.target.getStage()?.getPointerPosition() ?? null)
               }}
               onMouseLeave={() => {
                 panRef.current = null
                 void endStroke()
+                setLinkDrag(null) // 指针离开画布：放弃这次拖拽
               }}
             >
               <Layer listening={false}>
@@ -1090,8 +1214,15 @@ export function CanvasPage() {
                 )}
               </Layer>
               {/* 节点关联边画在节点层**之下**：线从卡片中心连出、被卡片盖住，
-                  视觉上就是从卡片边缘出发；拖动节点时随 nodes state 整层重算。 */}
-              <CanvasEdgesLayer edges={edges} nodes={nodes} />
+                  视觉上就是从卡片边缘出发；拖动节点时随 nodes state 整层重算。
+                  点边选中 → Delete / 标签旁 ✕ 删除（手动连线的移除入口）。 */}
+              <CanvasEdgesLayer
+                edges={edges}
+                nodes={nodes}
+                selectedEdgeId={selectedEdgeId}
+                onSelect={setSelectedEdgeId}
+                onRemove={(edge) => void removeEdgeById(edge.id)}
+              />
               <Layer>
                 {nodes.map((node) => (
                   <CanvasNodeShape
@@ -1102,9 +1233,11 @@ export function CanvasPage() {
                     isPlaying={playingNodeId === node.id}
                     onSelect={() => {
                       setSelectedNodeId(node.id)
+                      setSelectedEdgeId(null)
                       setSidePanel('inspector')
                       setAnnotationDraft(null)
                     }}
+                    onHoverChange={(hovered) => hoverNode(hovered ? node.id : null)}
                     onOpenRecord={() => {
                       if (playingNodeId === node.id) return // 播放中点击让给播放器
                       openRecord(node.recordID)
@@ -1334,6 +1467,22 @@ export function CanvasPage() {
                   />
                 ))}
               </Layer>
+              {/* 手动连线：节点边缘锚点 + 拖拽预览，画在最上层。
+                  锚点是独立 Layer 里的独立命中区，不挂在节点 Group 下——
+                  节点本身 draggable，锚点若做成子元素拖动会连带整张卡一起走。 */}
+              <CanvasLinkLayer
+                nodes={nodes}
+                anchorNodeId={hoveredNodeId ?? selectedNodeId}
+                linkDrag={linkDrag}
+                targetNodeId={
+                  linkDrag ? (nodeAtWorld(linkDrag.x, linkDrag.y, linkDrag.fromNodeId)?.id ?? null) : null
+                }
+                active={tool === 'select' && playingNodeId === null}
+                onHoverNode={hoverNode}
+                onLinkStart={(nodeId, x, y) =>
+                  setLinkDrag({ fromNodeId: nodeId, fromX: x, fromY: y, x, y })
+                }
+              />
             </Stage>
           ) : (
             <div className="canvas-empty">{t.canvas.workspace.noCanvas}</div>
@@ -1361,7 +1510,20 @@ export function CanvasPage() {
             />
           )}
 
-          {active && tool === 'note' && <div className="canvas-hint">{t.canvas.workspace.noteHint}</div>}
+          {active &&
+            (() => {
+              const hint =
+                tool === 'note'
+                  ? t.canvas.workspace.noteHint
+                  : linkDrag
+                    ? t.canvas.link.dropHint
+                    : selectedEdgeId
+                      ? t.canvas.link.edgeHint
+                      : tool === 'select' && hoveredNodeId && !linkLabelDraft
+                        ? t.canvas.link.dragHint
+                        : null
+              return hint ? <div className="canvas-hint">{hint}</div> : null
+            })()}
 
           <StudioToolbar
             tool={tool}
@@ -1813,6 +1975,16 @@ export function CanvasPage() {
               onChange={(value) => setDialog((current) => (current ? { ...current, value } : current))}
               onCancel={() => setDialog(null)}
               onConfirm={() => void confirmDialog()}
+            />
+          )}
+
+          {/* 手动建边的关系标签：拖到目标节点松手后弹出，Enter 确认 */}
+          {linkLabelDraft && (
+            <LinkLabelDialog
+              value={linkLabelDraft.value}
+              onChange={(value) => setLinkLabelDraft((current) => (current ? { ...current, value } : current))}
+              onCancel={() => setLinkLabelDraft(null)}
+              onConfirm={() => void confirmLinkLabel()}
             />
           )}
         </div>
@@ -2273,6 +2445,8 @@ function CanvasNodeShape(props: {
   onOpenRecord: () => void
   onTogglePlay: () => void
   onContextMenu: (screenX: number, screenY: number) => void
+  /** 悬停进出（连线锚点的显示条件）；不传则不订阅。 */
+  onHoverChange?: (hovered: boolean) => void
   onMoved: (x: number, y: number) => void | Promise<void>
   onLiveResize?: (width: number, height: number) => void
   onResized?: (width: number, height: number) => void | Promise<void>
@@ -2306,6 +2480,8 @@ function CanvasNodeShape(props: {
         event.cancelBubble = true
         props.onContextMenu(event.evt.clientX, event.evt.clientY)
       }}
+      onMouseEnter={() => props.onHoverChange?.(true)}
+      onMouseLeave={() => props.onHoverChange?.(false)}
       onDragEnd={(event) => {
         void props.onMoved(event.target.x(), event.target.y())
       }}
@@ -2979,14 +3155,20 @@ function DotGrid(props: { width: number; height: number; viewport: CanvasViewpor
 /**
  * 节点关联边层（`canvas_edges`）：二次贝塞尔弧 + 关系标签。
  * 两端取节点**中心**——线层在节点层之下，中心到中心的线段被卡片盖住两端，
- * 视觉上就是从卡片边缘连出。纯展示（listening=false）：解链走 MCP unlink，
- * 点击交互留待后续。nodes 拖动时父级 state 变化 → 整层重算，线跟着走。
+ * 视觉上就是从卡片边缘连出。可交互：点线或标签选中（hitStrokeWidth 放宽命中），
+ * 选中后点标签旁的 ✕ 或按 Delete 删除。nodes 拖动时父级 state 变化 → 整层重算。
  */
-function CanvasEdgesLayer(props: { edges: CanvasEdge[]; nodes: CanvasNodeWithRecord[] }) {
+function CanvasEdgesLayer(props: {
+  edges: CanvasEdge[]
+  nodes: CanvasNodeWithRecord[]
+  selectedEdgeId: string | null
+  onSelect: (edgeId: string | null) => void
+  onRemove: (edge: CanvasEdge) => void
+}) {
   const colors = themeColors()
   const byId = new Map(props.nodes.map((node) => [node.id, node]))
   return (
-    <Layer listening={false}>
+    <Layer>
       {props.edges.map((edge) => {
         const from = byId.get(edge.fromNodeID)
         const to = byId.get(edge.toNodeID)
@@ -3009,6 +3191,7 @@ function CanvasEdgesLayer(props: { edges: CanvasEdge[]; nodes: CanvasNodeWithRec
         const label = edge.relationshipType
         // 宽度粗估（fontSize 10）：宁宽勿窄，标签不截断
         const labelWidth = Math.max(40, label.length * 9 + 16)
+        const selected = edge.id === props.selectedEdgeId
         return (
           <Group key={edge.id}>
             <Shape
@@ -3018,39 +3201,217 @@ function CanvasEdgesLayer(props: { edges: CanvasEdge[]; nodes: CanvasNodeWithRec
                 context.quadraticCurveTo(cx, cy, x2, y2)
                 context.stroke()
               }}
-              stroke={colors.roast}
-              strokeWidth={1.5}
-              opacity={0.6}
+              stroke={selected ? colors.espresso : colors.roast}
+              strokeWidth={selected ? 2.5 : 1.5}
+              opacity={selected ? 0.95 : 0.6}
               lineCap="round"
+              // 1.5px 的线点不中：命中带放宽到 14px（世界坐标，随缩放变）
+              hitStrokeWidth={14}
+              onClick={() => props.onSelect(selected ? null : edge.id)}
+              onTap={() => props.onSelect(selected ? null : edge.id)}
             />
-            <Rect
-              x={lx - labelWidth / 2}
-              y={ly - 9}
-              width={labelWidth}
-              height={18}
-              cornerRadius={9}
-              fill={colors.canvasNode}
-              stroke={colors.hairline}
-              strokeWidth={1}
-              opacity={0.96}
-            />
-            <Text
-              x={lx - labelWidth / 2}
-              y={ly - 9}
-              width={labelWidth}
-              height={18}
-              text={label}
-              fontSize={10}
-              fill={colors.roast}
-              align="center"
-              verticalAlign="middle"
-            />
+            <Group
+              onClick={(event) => {
+                event.cancelBubble = true
+                props.onSelect(edge.id)
+              }}
+              onTap={(event) => {
+                event.cancelBubble = true
+                props.onSelect(edge.id)
+              }}
+            >
+              <Rect
+                x={lx - labelWidth / 2}
+                y={ly - 9}
+                width={labelWidth}
+                height={18}
+                cornerRadius={9}
+                fill={colors.canvasNode}
+                stroke={selected ? colors.espresso : colors.hairline}
+                strokeWidth={1}
+                opacity={0.96}
+              />
+              <Text
+                x={lx - labelWidth / 2}
+                y={ly - 9}
+                width={labelWidth}
+                height={18}
+                text={label}
+                fontSize={10}
+                fill={selected ? colors.espresso : colors.roast}
+                align="center"
+                verticalAlign="middle"
+                listening={false}
+              />
+            </Group>
+            {selected && (
+              <Group
+                x={lx + labelWidth / 2 + 7}
+                y={ly}
+                onClick={(event) => {
+                  event.cancelBubble = true
+                  props.onRemove(edge)
+                }}
+                onTap={(event) => {
+                  event.cancelBubble = true
+                  props.onRemove(edge)
+                }}
+              >
+                <Circle radius={8} fill={colors.espresso} />
+                <Text
+                  x={-8}
+                  y={-8}
+                  width={16}
+                  height={16}
+                  text="✕"
+                  fontSize={9}
+                  fill="#ffffff"
+                  align="center"
+                  verticalAlign="middle"
+                  listening={false}
+                />
+              </Group>
+            )}
           </Group>
         )
       })}
     </Layer>
   )
 }
+
+/**
+ * 手动连线层（画在节点之上）：悬停 / 选中节点的四边锚点，从锚点拖出虚线预览，
+ * 松手落在另一个节点上就弹出关系标签确认。锚点只在 select 工具且未播放时出现。
+ */
+function CanvasLinkLayer(props: {
+  nodes: CanvasNodeWithRecord[]
+  /** 显示锚点的节点（悬停优先；拖拽中固定为起点）。 */
+  anchorNodeId: string | null
+  linkDrag: { fromNodeId: string; fromX: number; fromY: number; x: number; y: number } | null
+  /** 拖拽指针下的目标节点（高亮提示可落点）。 */
+  targetNodeId: string | null
+  active: boolean
+  onHoverNode: (nodeId: string | null) => void
+  onLinkStart: (nodeId: string, x: number, y: number) => void
+}) {
+  const colors = themeColors()
+  const drag = props.linkDrag
+  const anchorNode =
+    props.active && !drag && props.anchorNodeId
+      ? (props.nodes.find((node) => node.id === props.anchorNodeId) ?? null)
+      : null
+  const target = drag && props.targetNodeId ? (props.nodes.find((node) => node.id === props.targetNodeId) ?? null) : null
+  const anchors: Array<[number, number]> = anchorNode
+    ? [
+        [anchorNode.positionX + anchorNode.width / 2, anchorNode.positionY],
+        [anchorNode.positionX + anchorNode.width, anchorNode.positionY + anchorNode.height / 2],
+        [anchorNode.positionX + anchorNode.width / 2, anchorNode.positionY + anchorNode.height],
+        [anchorNode.positionX, anchorNode.positionY + anchorNode.height / 2]
+      ]
+    : []
+  return (
+    <Layer>
+      {target && (
+        <Rect
+          x={target.positionX - 3}
+          y={target.positionY - 3}
+          width={target.width + 6}
+          height={target.height + 6}
+          cornerRadius={17}
+          stroke={colors.espresso}
+          strokeWidth={2}
+          listening={false}
+        />
+      )}
+      {drag && (
+        <Line
+          points={[drag.fromX, drag.fromY, drag.x, drag.y]}
+          stroke={colors.espresso}
+          strokeWidth={1.5}
+          dash={[6, 5]}
+          lineCap="round"
+          listening={false}
+        />
+      )}
+      {anchorNode &&
+        anchors.map(([x, y]) => (
+          <Group
+            key={`${x}:${y}`}
+            x={x}
+            y={y}
+            onMouseEnter={() => props.onHoverNode(anchorNode.id)}
+            onMouseLeave={() => props.onHoverNode(null)}
+            onMouseDown={() => props.onLinkStart(anchorNode.id, x, y)}
+          >
+            {/* 命中圈 13px 比视觉点大一圈：细线边界上也好抓 */}
+            <Circle radius={13} fill="rgba(255,255,255,0.001)" />
+            <Circle
+              radius={5.5}
+              fill={colors.canvasNode}
+              stroke={colors.espresso}
+              strokeWidth={1.5}
+              listening={false}
+            />
+          </Group>
+        ))}
+    </Layer>
+  )
+}
+
+/** 手动建边前的关系标签确认（Modal + 常用标签快选，Enter 提交）。 */
+function LinkLabelDialog(props: {
+  value: string
+  onChange: (value: string) => void
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const { t } = useI18n()
+  return (
+    <Modal
+      title={t.canvas.link.labelTitle}
+      onClose={props.onCancel}
+      width="sm"
+      footer={
+        <>
+          <button className="button" type="button" onClick={props.onCancel}>
+            {t.common.cancel}
+          </button>
+          <button className="button button--primary" type="button" onClick={props.onConfirm}>
+            {t.common.confirm}
+          </button>
+        </>
+      }
+    >
+      <p className="page-sub">{t.canvas.link.labelHint}</p>
+      <input
+        value={props.value}
+        autoFocus
+        maxLength={64}
+        placeholder={t.canvas.link.labelPlaceholder}
+        onChange={(event) => props.onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') props.onConfirm()
+        }}
+      />
+      <div className="chips" style={{ marginTop: 10 }}>
+        {LINK_PRESETS.map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            className="chip"
+            data-active={props.value === preset}
+            onClick={() => props.onChange(preset)}
+          >
+            {preset}
+          </button>
+        ))}
+      </div>
+    </Modal>
+  )
+}
+
+/** 手动连线的常用关系标签：与 MCP 侧 link_canvas_nodes 的示例保持同一套词。 */
+const LINK_PRESETS = ['same-source', 'references', 'same-topic', 'same-project']
 
 function useLocalImage(fileName: string | null): HTMLImageElement | null {
   const [image, setImage] = useState<HTMLImageElement | null>(null)
