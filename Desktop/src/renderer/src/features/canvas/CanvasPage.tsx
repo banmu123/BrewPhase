@@ -32,7 +32,7 @@ import { liveDrag } from './canvas-live-drag'
 import { edgePulses, prefersReducedMotion, pulseDots, pulsePhase } from './canvas-edge-pulse'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
-import { previewFileFor } from './canvas-thumbnail-model'
+import { pickerCoverURL, previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
 import { useEmbedHostOrigin } from '../../shared/use-embed-host-origin'
 import { recordCoverURL } from '@shared/remote-image'
@@ -1859,24 +1859,16 @@ export function CanvasPage() {
                         })
                       }}
                     >
-                      {record.carrier === 'text' ? (
-                        <span className="add-card__thumb add-card__thumb--text">
-                          {(record.title || record.summary || record.note || t.canvas.carrier[record.carrier]).slice(0, 2)}
-                        </span>
-                      ) : previewFileFor(record.carrier, record.previewPath, record.mediaPath) ? (
-                        <img
-                          className="add-card__thumb"
-                          src={api.records.mediaUrl(
-                            previewFileFor(record.carrier, record.previewPath, record.mediaPath)!
-                          )}
-                          alt=""
-                          loading="lazy"
-                        />
-                      ) : (
-                        <span className="add-card__thumb add-card__thumb--text">
-                          {record.carrier === 'video' ? '▶' : '↗'}
-                        </span>
-                      )}
+                      <PickerThumb
+                        record={record}
+                        fallback={
+                          record.carrier === 'text'
+                            ? (record.title || record.summary || record.note || t.canvas.carrier[record.carrier]).slice(0, 2)
+                            : record.carrier === 'video'
+                              ? '▶'
+                              : '↗'
+                        }
+                      />
                       <span className="add-card__body">
                         <span className="add-card__title">{record.title || t.canvas.untitledRecord}</span>
                         <span className="add-card__meta">
@@ -2395,6 +2387,32 @@ function CanvasDialog(props: {
       />
     </Modal>
   )
+}
+
+/**
+ * 添加记录列表的缩略图：本地预览优先，其次远程封面（og:image / YouTube 官方图）。
+ * 远程图失败时退回文字/箭头占位，不留破图，也不让列表项消失。
+ */
+function PickerThumb(props: { record: RecordItem; fallback: React.ReactNode }) {
+  const [remoteFailed, setRemoteFailed] = useState(false)
+  const localFile = previewFileFor(props.record.carrier, props.record.previewPath, props.record.mediaPath)
+  if (localFile) {
+    return <img className="add-card__thumb" src={api.records.mediaUrl(localFile)} alt="" loading="lazy" />
+  }
+  const remote = remoteFailed ? null : pickerCoverURL(props.record)
+  if (remote) {
+    return (
+      <img
+        className="add-card__thumb"
+        src={remote}
+        alt=""
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setRemoteFailed(true)}
+      />
+    )
+  }
+  return <span className="add-card__thumb add-card__thumb--text">{props.fallback}</span>
 }
 
 // MARK: - 工具栏

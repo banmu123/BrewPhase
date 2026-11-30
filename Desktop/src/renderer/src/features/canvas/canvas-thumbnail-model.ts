@@ -1,4 +1,5 @@
-import type { CanvasNodeWithRecord } from '@shared/contracts'
+import type { CanvasNodeWithRecord, RecordItem } from '@shared/contracts'
+import { recordCoverURL } from '@shared/remote-image'
 
 /**
  * 缩略图选点算法（对标 iOS `CanvasThumbnailData.make`，纯函数、无 DOM 依赖，
@@ -32,6 +33,22 @@ export function previewFileFor(carrier: string, previewPath: string | null, medi
   if (carrier === 'text') return null
   if (carrier === 'image') return previewPath ?? mediaPath
   return previewPath
+}
+
+/**
+ * 添加记录列表的远程封面（与 Records 卡片/画布节点同一判定）：
+ * 记录字段优先，本地抓取的 og:image 补空，YouTube 无字段时用官方缩略图兜底。
+ * 只返回 https 地址，CSP 之外的内容不会进入 `<img>`。
+ */
+export function pickerCoverURL(
+  record: Pick<RecordItem, 'thumbnailURLString' | 'provider' | 'platformContentID' | 'urlString' | 'metadata'>
+): string | null {
+  return recordCoverURL({
+    thumbnailUrl: record.thumbnailURLString ?? record.metadata?.thumbnailUrl ?? null,
+    provider: record.provider,
+    platformContentId: record.platformContentID,
+    urlString: record.urlString
+  })
 }
 
 export type ThumbnailSelection = {
