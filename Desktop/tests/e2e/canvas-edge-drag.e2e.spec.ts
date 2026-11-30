@@ -133,9 +133,11 @@ async function edgePixelAlpha(page: Page, canvasIndex: number, css: { x: number;
       const ratio = canvas.width / canvas.getBoundingClientRect().width
       const cx = Math.round(px * ratio)
       const cy = Math.round(py * ratio)
+      // ±2 设备像素窗：1.5px 描边的抗锯齿落在亚像素位置时，3×3 窗可能整帧
+      // 读不到颜料；5×5 窗对「线在附近」足够宽容，同时与旧位置仍相距 >40px。
       let max = 0
-      for (let dx = -1; dx <= 1; dx += 1) {
-        for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dx = -2; dx <= 2; dx += 1) {
+        for (let dy = -2; dy <= 2; dy += 1) {
           max = Math.max(max, ctx.getImageData(cx + dx, cy + dy, 1, 1).data[3])
         }
       }

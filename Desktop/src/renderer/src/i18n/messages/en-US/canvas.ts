@@ -48,6 +48,25 @@ export const canvas = {
     resetTitle: '100% (1)'
   },
 
+  activity: {
+    title: 'AI Activity',
+    empty: 'No AI actions yet. Ask an AI to organize this canvas via MCP — its steps will show up here.',
+    collapsedHint: (count: number) => `AI actions ×${count}`,
+    summaryAdded: (count: number) => `${count} records added`,
+    summaryLinked: (count: number) => `${count} links created`,
+    summaryMoved: (count: number) => `${count} nodes moved`,
+    summaryRemoved: (count: number) => `${count} links removed`,
+    summaryNotes: (count: number) => `${count} notes created`,
+    nodeAdded: (title: string) => `Added "${title}"`,
+    edgeCreated: (type: string) => `Created "${type}" link`,
+    edgeRemoved: () => 'Removed a link',
+    nodesArranged: (count: number) => `Rearranged ${count} nodes`,
+    noteCreated: (title: string) => `Added note "${title}"`,
+    nodeAnnotated: () => 'Updated a node note',
+    statusOk: 'done',
+    locate: 'Locate'
+  },
+
   carrier: {
     all: 'All',
     image: 'Image',

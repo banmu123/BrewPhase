@@ -38,6 +38,7 @@ import type {
   StageGoalPatch
 } from './personal-direction'
 import type { Canvas, CanvasEdge, CanvasNode, CanvasNodeWithRecord, CanvasNote, CanvasStroke } from './entities/canvas'
+import type { CanvasActivityEvent } from './entities/canvas-activity'
 import type {
   CanvasJourney,
   CanvasJourneyPlacement,
@@ -104,6 +105,7 @@ export * from './version'
 export * from './entities/coffee'
 export * from './entities/records'
 export * from './entities/canvas'
+export * from './entities/canvas-activity'
 export * from './entities/agent-journey'
 export * from './sync'
 export * from './mcp'
@@ -336,6 +338,13 @@ export interface RendererApi {
     collapseJourney: (canvasId: string, journeyId: string, collapsed: boolean) => Promise<void>
     /** 从画布移除：只删摆位，Journey 与事件、笔记、关系全部保留。 */
     removeJourney: (canvasId: string, journeyId: string) => Promise<void>
+    /**
+     * Canvas Activity（Phase 1）：Main 内存缓存的最近 MCP 操作事件（新→旧）。
+     * 页面打开时补拉，避免错过页面未打开期间的操作；只读、不落库。
+     */
+    recentActivity: (canvasId: string) => Promise<CanvasActivityEvent[]>
+    /** 实时推送订阅（推送载荷已在 preload 过 zod）。返回退订函数。 */
+    onActivity: (listener: (event: CanvasActivityEvent) => void) => () => void
   }
   /**
    * Agent Journey（R6-4.1）：Records 页的完整执行记录 + 用户笔记 + 跨记录关系。

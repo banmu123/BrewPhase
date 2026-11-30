@@ -5,6 +5,8 @@ import type { KonvaEventObject } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
 import type {
   Canvas,
+  CanvasActivityEvent,
+  CanvasActivityMove,
   CanvasEdge,
   CanvasJourney,
   CanvasJourneyPlacement,
@@ -21,6 +23,8 @@ import { embedURL } from '@shared/link-embed'
 import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
 import { getCanvasEdgeGeometry } from '@shared/domain/canvas-edge-geometry'
 import { liveDrag } from './canvas-live-drag'
+import { edgePulses, prefersReducedMotion, pulseDots, pulsePhase } from './canvas-edge-pulse'
+import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
 import { previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
@@ -218,6 +222,11 @@ export function CanvasPage() {
   /** 内容加载状态：失败不是空画布——保留上一份内容 + 横幅重试。 */
   const [loadState, setLoadState] = useState<LoadState>('loading')
 
+  // 关系流动脉冲（Phase 1）：只在真实 edge_created 后短暂存在。
+  // activeCount 是纯读快照：脉冲开始/结束各触发一次重渲染，ticker 的逐帧
+  // 版本推进不会改变这个数字，因此不会每帧重渲染整页。
+  const activePulseCount = useSyncExternalStore(edgePulses.subscribe, () => edgePulses.activeCount())
+
   // ===== Picker（分页 + 多选）=====
   const [pickerRecords, setPickerRecords] = useState<RecordItem[]>([])
   const [pickerHasMore, setPickerHasMore] = useState(false)
@@ -263,6 +272,14 @@ export function CanvasPage() {
    */
   const activeDrags = useRef(new Set<string>())
   const dragSeq = useRef(new Map<string, number>())
+  /**
+   * Canvas Activity（Phase 1）：MCP 写操作的事件流（新→旧保序，上限 50）。
+   * 实时推送 + 打开画布时补拉 Main 内存缓存（去重合并）。
+   */
+  const [activityEvents, setActivityEvents] = useState<CanvasActivityEvent[]>([])
+  const [activityOpen, setActivityOpen] = useState(false)
+  /** AI 自动布局过渡：同一时间至多一个在跑，新事件取消旧的。 */
+  const arrangeTween = useRef<{ frame: number; moves: CanvasActivityMove[] } | null>(null)
 
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null
   const selectedNote = notes.find((note) => note.id === selectedNoteId) ?? null
@@ -284,7 +301,93 @@ export function CanvasPage() {
   useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
 
   // 卸载兜底：清掉拖拽临时坐标与 pending RAF（正常路径 dragend 已逐个 clear）。
-  useEffect(() => () => liveDrag.clearAll(), [])
+  useEffect(
+    () => () => {
+      liveDrag.clearAll()
+      edgePulses.clearAll()
+      if (arrangeTween.current) {
+        cancelAnimationFrame(arrangeTween.current.frame)
+        arrangeTween.current = null
+      }
+    },
+    []
+  )
+
+  /**
+   * AI 自动布局过渡（nodes_arranged）：事件里的 from/to 都是数据库真实坐标。
+   * React state 直接落到目标（最终状态永远等于数据库），过渡期间用 liveDrag
+   * 的临时坐标逐帧覆盖——节点（按节点订阅）与关联边（整层订阅）读同一来源，
+   * 全程跟随；结束清除临时态，画面即为目标位置。350~600ms ease-in-out。
+   */
+  const runArrangeTransition = useCallback((moves: CanvasActivityMove[]) => {
+    if (prefersReducedMotion()) return // 减少动效：直接落位（state 已是目标），不做运动
+    if (arrangeTween.current) {
+      cancelAnimationFrame(arrangeTween.current.frame)
+      arrangeTween.current = null
+    }
+    const duration = Math.min(600, 350 + moves.length * 12)
+    const easeInOut = (t: number): number => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2)
+    const startAt = performance.now()
+    const tween = { frame: 0, moves }
+    arrangeTween.current = tween
+    // 起点：该节点当前临时位置（连续两次布局不闪跳），否则事件里的 from
+    const fromPositions = new Map(
+      moves.map((move) => [move.nodeId, liveDrag.getNodeSnapshot(move.nodeId) ?? { x: move.fromX, y: move.fromY }])
+    )
+    const step = (): void => {
+      if (arrangeTween.current !== tween) return // 已被新事件取代
+      const now = performance.now()
+      const t = Math.min(1, (now - startAt) / duration)
+      const eased = easeInOut(t)
+      for (const move of tween.moves) {
+        if (activeDrags.current.has(move.nodeId)) continue // 用户正在手动拖：不打架
+        const from = fromPositions.get(move.nodeId) ?? { x: move.fromX, y: move.fromY }
+        liveDrag.set(
+          move.nodeId,
+          from.x + (move.toX - from.x) * eased,
+          from.y + (move.toY - from.y) * eased
+        )
+      }
+      if (t < 1) {
+        tween.frame = requestAnimationFrame(step)
+      } else {
+        for (const move of tween.moves) {
+          if (!activeDrags.current.has(move.nodeId)) liveDrag.clear(move.nodeId)
+        }
+        arrangeTween.current = null
+      }
+    }
+    tween.frame = requestAnimationFrame(step)
+  }, [])
+
+  /**
+   * Activity 订阅（仅 workspace + 当前画布）：实时推送驱动面板与动画；
+   * 打开时补拉 Main 内存缓存（只读当前画布、去重合并），错过页面没开的事件
+   * 也能在面板里看到，但**不为缓存事件补放动画**——动画只属于刚刚发生的操作。
+   */
+  useEffect(() => {
+    if (view !== 'workspace' || !activeId) return
+    const unsubscribe = api.canvas.onActivity((event) => {
+      if (event.canvasId !== activeId) return
+      setActivityEvents((current) => [...current, event].slice(-50))
+      if (event.operation.kind === 'edge_created') {
+        edgePulses.start(event.operation.edgeId)
+      }
+      if (event.operation.kind === 'nodes_arranged') {
+        runArrangeTransition(event.operation.moves)
+      }
+    })
+    void api.canvas
+      .recentActivity(activeId)
+      .then((recent) => {
+        setActivityEvents((current) => {
+          const seen = new Set(current.map((item) => item.eventId))
+          return [...current, ...recent.filter((item) => !seen.has(item.eventId))].slice(-50)
+        })
+      })
+      .catch(() => undefined)
+    return () => unsubscribe()
+  }, [view, activeId, runArrangeTransition])
 
   /** 世界坐标命中的节点（从最上层往下找；excludeId 排除拖拽起点自身）。 */
   const nodeAtWorld = (x: number, y: number, excludeId?: string): CanvasNodeWithRecord | null => {
@@ -1091,6 +1194,8 @@ export function CanvasPage() {
           className={`canvas-wrap canvas-cursor--${tool}`}
           ref={setWrapElement}
           data-viewport={`${viewport.scale},${viewport.offsetX},${viewport.offsetY}`}
+          // 关系脉冲活跃数（0/1/…）：真实 edge_created 才短暂 >0；供样式与 E2E 观察生命周期
+          data-activity-pulse={String(activePulseCount)}
         >
           {active ? (
             <Stage
@@ -1613,6 +1718,39 @@ export function CanvasPage() {
               1:1
             </button>
           </div>
+
+          {/* AI Activity（Phase 1）：MCP 整理操作的事实流。紧凑浮动面板，
+              默认折叠为计数胶囊，不遮挡画布；只显示操作事实，不含 prompt/路径。 */}
+          {active && (
+            <CanvasActivityPanel
+              events={activityEvents}
+              open={activityOpen}
+              onToggle={() => setActivityOpen((current) => !current)}
+              onLocate={(event) => {
+                const operation = event.operation
+                if (operation.kind === 'edge_created' || operation.kind === 'edge_removed') {
+                  setSelectedEdgeId(operation.edgeId)
+                  setSelectedNodeId(null)
+                  setSidePanel(null)
+                } else if (operation.kind === 'node_added' || operation.kind === 'node_annotated') {
+                  setSelectedNodeId(operation.nodeId)
+                  setSelectedEdgeId(null)
+                  setSidePanel('inspector')
+                } else if (operation.kind === 'nodes_arranged') {
+                  const first = operation.moves[0]
+                  if (first) {
+                    setSelectedNodeId(first.nodeId)
+                    setSelectedEdgeId(null)
+                    setSidePanel('inspector')
+                  }
+                } else if (operation.kind === 'note_created') {
+                  setSelectedNoteId(operation.noteId)
+                  setSelectedNodeId(null)
+                  setSelectedEdgeId(null)
+                }
+              }}
+            />
+          )}
 
           {/* 添加记录：独立 Picker（搜索走 records.list 数据库谓词 + 分页 + 多选） */}
           {sidePanel === 'picker' && active && (
@@ -2495,6 +2633,14 @@ function CanvasNodeShape(props: {
   const { node, isPlaying } = props
   const { t } = useI18n()
   const playback = playbackOf(node)
+  // 按节点订阅实时坐标：手动拖动 = Konva 原生拖拽（值相同，重渲染无害）；
+  // AI 自动布局过渡 = 程序化写入（只有移动中的节点逐帧重渲染）。
+  const livePosition = useSyncExternalStore(
+    (callback) => liveDrag.subscribeNode(node.id, callback),
+    () => liveDrag.getNodeSnapshot(node.id)
+  )
+  const nodeX = livePosition ? livePosition.x : node.positionX
+  const nodeY = livePosition ? livePosition.y : node.positionY
   // 按载体选预览文件（视频本体绝不当图片）；播放中封面不需要再加载。
   const image = useLocalImage(
     isPlaying && playback
@@ -2506,8 +2652,8 @@ function CanvasNodeShape(props: {
 
   return (
     <Group
-      x={node.positionX}
-      y={node.positionY}
+      x={nodeX}
+      y={nodeY}
       draggable={props.draggable}
       onClick={props.onSelect}
       onTap={props.onSelect}
@@ -3216,6 +3362,9 @@ function CanvasEdgesLayer(props: {
   // 拖动中的节点实时坐标（rAF 合并的临时快照，见 canvas-live-drag.ts）：
   // 只订阅这一份外部 store，拖动时只有 edges 层重渲染，节点层不动。
   const livePositions = useSyncExternalStore(liveDrag.subscribe, liveDrag.getSnapshot)
+  // 关系流动脉冲（Phase 1）：订阅版本号，脉冲存在期间逐帧重渲染本层，
+  // 结束后 ticker 自动停——空闲连线零开销、永不运动。
+  const pulseVersion = useSyncExternalStore(edgePulses.subscribe, edgePulses.getSnapshot)
   const byId = new Map(props.nodes.map((node) => [node.id, node]))
   return (
     <Layer>
@@ -3244,15 +3393,20 @@ function CanvasEdgesLayer(props: {
         // 宽度粗估（fontSize 10）：宁宽勿窄，标签不截断
         const labelWidth = Math.max(40, label.length * 9 + 16)
         const selected = edge.id === props.selectedEdgeId
+        // 二次贝塞尔 → 三次等值转换（C1 = P0 + 2/3(C-P0)，C2 = P2 + 2/3(C-P2)）：
+        // 用 Konva Line 的声明式 bezier，几何与 getCanvasEdgeGeometry 完全一致。
+        const cubic1 = { x: x1 + (2 / 3) * (cx - x1), y: y1 + (2 / 3) * (cy - y1) }
+        const cubic2 = { x: x2 + (2 / 3) * (cx - x2), y: y2 + (2 / 3) * (cy - y2) }
+        // 脉冲（Phase 1）：只在真实 edge_created 后短暂存在；span=0 = reduced-motion 静态强调
+        const pulse = pulseVersion >= 0 ? edgePulses.get(edge.id) : null
+        const emphasized = pulse !== null
+        const phase = pulse ? pulsePhase(pulse, Date.now()) : null
+        const dots = phase !== null ? pulseDots(geometry, phase) : []
         return (
           <Group key={edge.id}>
-            <Shape
-              sceneFunc={(context) => {
-                context.beginPath()
-                context.moveTo(x1, y1)
-                context.quadraticCurveTo(cx, cy, x2, y2)
-                context.stroke()
-              }}
+            <Line
+              points={[x1, y1, cubic1.x, cubic1.y, cubic2.x, cubic2.y, x2, y2]}
+              bezier
               stroke={selected ? colors.espresso : colors.roast}
               strokeWidth={selected ? 2.5 : 1.5}
               opacity={selected ? 0.95 : 0.6}
@@ -3279,7 +3433,7 @@ function CanvasEdgesLayer(props: {
                 height={18}
                 cornerRadius={9}
                 fill={colors.canvasNode}
-                stroke={selected ? colors.espresso : colors.hairline}
+                stroke={selected || emphasized ? colors.espresso : colors.hairline}
                 strokeWidth={1}
                 opacity={0.96}
               />
@@ -3290,12 +3444,39 @@ function CanvasEdgesLayer(props: {
                 height={18}
                 text={label}
                 fontSize={10}
-                fill={selected ? colors.espresso : colors.roast}
+                fill={selected || emphasized ? colors.espresso : colors.roast}
                 align="center"
                 verticalAlign="middle"
                 listening={false}
               />
             </Group>
+            {/*
+              流动脉冲（Phase 1）：双向光点沿真实曲线从中点向两端扩散、淡出。
+              位置由 pulseDots 用共享几何公式计算——缩放/平移/节点移动中始终贴线。
+              listening={false}：纯装饰，绝不挡住节点拖拽或边命中。
+            */}
+            {dots.length > 0 && (
+              <Group listening={false}>
+                {dots.map((dot, dotIndex) => (
+                  <Group key={dotIndex}>
+                    <Circle
+                      x={dot.x}
+                      y={dot.y}
+                      radius={dot.radius}
+                      fill={colors.espresso}
+                      opacity={0.22 * dot.opacity}
+                    />
+                    <Circle
+                      x={dot.x}
+                      y={dot.y}
+                      radius={dot.radius * 0.55}
+                      fill={colors.espresso}
+                      opacity={0.65 * dot.opacity}
+                    />
+                  </Group>
+                ))}
+              </Group>
+            )}
             {selected && (
               <Group
                 x={lx + labelWidth / 2 + 7}

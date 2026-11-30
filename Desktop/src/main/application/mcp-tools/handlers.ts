@@ -168,7 +168,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       canvasId: params.canvas_id as string,
       recordId: params.record_id as string,
       annotation: params.annotation as string | undefined
-    })
+    }, { source: 'mcp' as const })
     return {
       data: { node: result.node, created: result.created },
       entityType: 'canvasNode',
@@ -182,7 +182,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       title: params.title as string,
       body: params.body as string,
       color: params.color as string | undefined
-    })
+    }, { source: 'mcp' as const })
     return {
       data: createShape('create_canvas_note', note),
       entityType: 'canvasNote',
@@ -205,7 +205,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
     const node = services.canvas.annotateNodeForMcp({
       nodeId: params.node_id as string,
       annotation: params.annotation as string
-    })
+    }, { source: 'mcp' as const })
     return { data: node, entityType: 'canvasNode', entityId: node.id }
   },
 
@@ -215,7 +215,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       fromNodeId: params.from_node_id as string,
       toNodeId: params.to_node_id as string,
       relationshipType: params.relationship_type as string | undefined
-    })
+    }, { source: 'mcp' as const })
     return { data: edge, entityType: 'canvasEdge', entityId: edge.id }
   },
 
@@ -224,7 +224,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       canvasId: params.canvas_id as string,
       fromNodeId: params.from_node_id as string,
       toNodeId: params.to_node_id as string
-    })
+    }, { source: 'mcp' as const })
     return { data: result }
   },
 
@@ -236,7 +236,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
     const result = services.canvas.arrangeNodesForMcp({
       canvasId: params.canvas_id as string,
       groups
-    })
+    }, { source: 'mcp' as const })
     return { data: result }
   },
 

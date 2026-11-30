@@ -20,6 +20,7 @@ import type { McpClientService } from '../application/authorization/permission-s
 import type { RecordService } from '../application/records/record-service'
 import type { WorkContextService } from '../application/work-context/work-context-service'
 import type { CanvasService } from '../application/canvas/canvas-service'
+import type { CanvasActivityHub } from '../application/events/canvas-activity-hub'
 import type { AgentJourneyService } from '../application/agent-journey/agent-journey-service'
 import type { WorkspaceEvidenceService } from '../application/agent-journey/workspace-evidence-service'
 import type { McpBridgeStatus } from '../../shared/contracts/mcp'
@@ -140,6 +141,8 @@ export function registerIpc(params: {
   chrome: ChromeService
   /** 当前业务数据目录（db + media），可能与 userData 不同。 */
   dataDir: string
+  /** Canvas Activity（Phase 1）：Main 内存缓存，Renderer 打开画布时补拉。 */
+  canvasActivity: CanvasActivityHub
   /** 数据目录选择/迁移；成功后需要重启。 */
   dataLocation: DataLocationService
   /** 版本感知：主进程唯一的检查结果与下载页白名单。 */
@@ -172,6 +175,7 @@ export function registerIpc(params: {
     bookmarks,
     chrome,
     dataDir,
+    canvasActivity,
     dataLocation,
     updates,
     localWorkspaces,
@@ -439,6 +443,10 @@ export function registerIpc(params: {
     const value = input as { journeyId: string; snapshotId: string; fileId: string }
     return evidence.readArtifact(value.journeyId, value.snapshotId, value.fileId)
   })
+
+  handle(IPC.canvasActivityRecent, (input) =>
+    canvasActivity.recent((input as { canvasId: string }).canvasId)
+  )
 
   handle(IPC.canvasJourneys, (input) =>
     services.canvas.journeysForCanvas((input as { canvasId: string }).canvasId)
