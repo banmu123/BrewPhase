@@ -3708,29 +3708,37 @@ function LinkLabelDialog(props: {
         </>
       }
     >
-      <p className="page-sub">{t.canvas.link.labelHint}</p>
-      <input
-        value={props.value}
-        autoFocus
-        maxLength={64}
-        placeholder={t.canvas.link.labelPlaceholder}
-        onChange={(event) => props.onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') props.onConfirm()
-        }}
-      />
-      <div className="chips" style={{ marginTop: 10 }}>
-        {LINK_PRESETS.map((preset) => (
-          <button
-            key={preset}
-            type="button"
-            className="chip"
-            data-active={props.value === preset}
-            onClick={() => props.onChange(preset)}
-          >
-            {preset}
-          </button>
-        ))}
+      {/*
+        说明文字 → 输入框 → 常用标签：统一用 .stack 的 10px 节奏。
+        此前是裸的 <p className="page-sub"> + <input>：page-sub 的 margin 为 0，
+        说明文字的下沿直接贴着输入框上边框，聚焦光环再往外扩 3px，把最后一行
+        压掉一截（截图里「（最多 64 字符）」被框线穿过）。
+      */}
+      <div className="stack">
+        <p className="page-sub">{t.canvas.link.labelHint}</p>
+        <input
+          value={props.value}
+          autoFocus
+          maxLength={64}
+          placeholder={t.canvas.link.labelPlaceholder}
+          onChange={(event) => props.onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') props.onConfirm()
+          }}
+        />
+        <div className="chips">
+          {LINK_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className="chip"
+              data-active={props.value === preset}
+              onClick={() => props.onChange(preset)}
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
       </div>
     </Modal>
   )
