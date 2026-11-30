@@ -248,8 +248,21 @@ test('Canvas 视频节点：EmbedHost / B站官方 / URL 兜底 / 本地视频 /
   fixture.dbPath = join(fixture.userData, 'brewphase.db')
   const seeded = seedCanvas(fixture.dbPath, fixture.userData)
   const { app, page } = await launch(fixture)
+  // Canvas 卡片此前只读本地预览文件：YouTube/链接节点是空占位。现在没有本地
+  // 预览时用记录自带的远程封面（YouTube 走官方缩略图兜底）——这里验证请求真的发出。
+  const coverRequests: string[] = []
+  page.on('request', (request) => {
+    if (request.url().includes('i.ytimg.com')) coverRequests.push(request.url())
+  })
 
   await enterCanvas(page)
+  expect(
+    coverRequests.some((url) => url.includes('/vi/dQw4w9WgXcQ/')),
+    'canvas must load the remote cover for a YouTube node without local preview'
+  ).toBe(true)
+  // 等远程封面加载完成后截图（交付用视觉确认）
+  await page.waitForTimeout(1_800)
+  await page.screenshot({ path: join(SHOT_DIR, 'covers.png') })
 
   // EmbedHost 是本轮修复的核心：必须真的在跑
   const info = await page.evaluate(() => window.brewphase.app.info())

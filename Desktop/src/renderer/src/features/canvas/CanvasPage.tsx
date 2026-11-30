@@ -34,6 +34,7 @@ import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
 import { previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
 import { useEmbedHostOrigin } from '../../shared/use-embed-host-origin'
+import { recordCoverURL } from '@shared/remote-image'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../app/store'
 import { refreshThemeColors, themeColors } from '../../shared/tokens'
@@ -92,6 +93,19 @@ function playbackInputOf(node: CanvasNodeWithRecord): CanvasPlaybackInput {
     platformContentId: node.recordPlatformContentID,
     urlString: node.recordURLString
   }
+}
+
+/**
+ * 节点可用的远程封面（与 Records 列表同一个函数：记录字段优先，YouTube
+ * 用官方缩略图兜底）。没有本地预览文件时卡片用它，避免只剩一块空占位。
+ */
+function coverURLOf(node: CanvasNodeWithRecord): string | null {
+  return recordCoverURL({
+    thumbnailUrl: node.recordThumbnailURL,
+    provider: node.recordProvider,
+    platformContentId: node.recordPlatformContentID,
+    urlString: node.recordURLString
+  })
 }
 
 /**
@@ -2698,11 +2712,14 @@ function CanvasNodeShape(props: {
   const nodeX = livePosition ? livePosition.x : node.positionX
   const nodeY = livePosition ? livePosition.y : node.positionY
   // 按载体选预览文件（视频本体绝不当图片）；播放中封面不需要再加载。
-  const image = useLocalImage(
-    isPlaying && playback
-      ? null
-      : previewFileFor(node.recordCarrier, node.recordPreviewPath, node.recordMediaPath)
+  const coverDisabled = isPlaying && playback !== null
+  const localImage = useLocalImage(
+    coverDisabled ? null : previewFileFor(node.recordCarrier, node.recordPreviewPath, node.recordMediaPath)
   )
+  // 没有本地预览（同步来的链接、尚未生成缩略图的视频）→ 用记录自带的远程封面。
+  // Records 列表一直这么显示；Canvas 卡片此前只读本地文件，所以只剩空占位。
+  const remoteImage = useRemoteImage(coverDisabled || localImage ? null : coverURLOf(node))
+  const image = localImage ?? remoteImage
   const colors = themeColors()
   const radius = 14
 
@@ -3731,5 +3748,31 @@ function useLocalImage(fileName: string | null): HTMLImageElement | null {
       element.onerror = null
     }
   }, [fileName])
+  return image
+}
+
+/**
+ * 远程封面（https，已过 `recordCoverURL` 校验）：加载成功才交给 Konva 绘制，
+ * 失败/离线自然回落平台占位，不影响卡片其它内容。
+ *
+ * 不设 crossOrigin：i.ytimg.com 等 CDN 不保证给 CORS 头，设了反而会被拒；
+ * 画布只把这张图画到屏幕上，不做 toDataURL（画廊缩略图是 DOM 渲染）。
+ */
+function useRemoteImage(url: string | null): HTMLImageElement | null {
+  const [image, setImage] = useState<HTMLImageElement | null>(null)
+  useEffect(() => {
+    if (!url) {
+      setImage(null)
+      return
+    }
+    const element = new window.Image()
+    element.src = url
+    element.onload = () => setImage(element)
+    element.onerror = () => setImage(null)
+    return () => {
+      element.onload = null
+      element.onerror = null
+    }
+  }, [url])
   return image
 }

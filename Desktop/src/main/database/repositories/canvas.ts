@@ -55,6 +55,8 @@ export function listNodes(db: Db, canvasId: string): CanvasNodeWithRecord[] {
       summary: records.summary,
       provider: records.provider,
       platformContentID: records.platformContentId,
+      /** 远程封面（抓元数据时写入的官方缩略图）：Canvas 卡片没本地预览时用它。 */
+      thumbnailURLString: records.thumbnailUrlString,
       urlString: records.urlString,
       recordUpdatedAt: records.updatedAt
     })
@@ -75,6 +77,7 @@ export function listNodes(db: Db, canvasId: string): CanvasNodeWithRecord[] {
     recordSummary: row.summary,
     recordProvider: row.provider,
     recordPlatformContentID: row.platformContentID,
+    recordThumbnailURL: row.thumbnailURLString,
     recordURLString: row.urlString,
     recordUpdatedAt: row.recordUpdatedAt
   }))
