@@ -79,13 +79,13 @@ d1a8f81b36a225524a69e588db7047e7adae8dd74db02d98df0238e2ccfa9437  BrewPhase-0.1.
 
 ### 2.4 First launch and Gatekeeper
 
-`desktop-v0.1.1`, `desktop-v0.1.3` and `desktop-v0.1.4` are **Developer ID signed, notarized by
-Apple and stapled**. Double-click opens them normally: no right-click, no `xattr` removal, no
+`desktop-v0.2.5`, `desktop-v0.1.1`, `desktop-v0.1.3` and `desktop-v0.1.4` are **Developer ID signed,
+notarized by Apple and stapled**. Double-click opens them normally: no right-click, no `xattr` removal, no
 "Open Anyway" trip through System Settings.
 
 | Build | Signing state | First launch |
 |---|---|---|
-| 0.1.4 / 0.1.3 / 0.1.1 | Signed + notarized + stapled | Double-click |
+| 0.2.5 / 0.1.4 / 0.1.3 / 0.1.1 | Signed + notarized + stapled | Double-click |
 | 0.1.2 | Signed, **not notarized** | Right-click → **Open**, once — or skip it and use 0.1.4 |
 | 0.1.0 | Signed + notarized + stapled | Double-click |
 
