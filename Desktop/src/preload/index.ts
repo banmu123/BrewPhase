@@ -192,7 +192,11 @@ const api: RendererApi = {
     updateBrew: (id, draft) => invoke(IPC.brewUpdate, { id, draft }),
     deleteBrew: (id) => invoke(IPC.brewDelete, { id }),
     listTastings: (beanId) => invoke(IPC.tastingsList, { beanId }),
-    listPhaseRules: () => invoke(IPC.phaseRulesList)
+    listPhaseRules: () => invoke(IPC.phaseRulesList),
+    listCoffeeLogs: () => invoke(IPC.coffeeLogsList),
+    createCoffeeLog: (draft) => invoke(IPC.coffeeLogCreate, draft),
+    updateCoffeeLog: (id, draft) => invoke(IPC.coffeeLogUpdate, { id, draft }),
+    deleteCoffeeLog: (id) => invoke(IPC.coffeeLogDelete, { id })
   },
   records: {
     list: (query) => invoke(IPC.recordsList, query),

@@ -43,6 +43,10 @@ describe('wipeSyncedData', () => {
       .run('bean-1', '耶加雪菲', NOW, NOW)
     db.prepare('insert into brews (id, bean_id, date, created_at) values (?,?,?,?)')
       .run('brew-1', 'bean-1', NOW, NOW)
+    db.prepare(
+      `insert into coffee_logs (id, name, tasted_at, image_path, created_at, updated_at)
+       values (?,?,?,?,?,?)`
+    ).run('coffee-log-1', '街角拿铁', NOW, MEDIA_NAME, NOW, NOW)
 
     // 同步实体（必须清掉）
     db.prepare(
@@ -108,6 +112,7 @@ describe('wipeSyncedData', () => {
       beans: 1,
       brews: 1,
       tastings: 0,
+      coffeeLogs: 1,
       mediaFiles: 2
     })
 
@@ -122,6 +127,7 @@ describe('wipeSyncedData', () => {
       'sync_conflicts',
       'beans',
       'brews',
+      'coffee_logs',
       'phase_reminders'
     ]) {
       expect(count(table), `${table} 应该被清空`).toBe(0)
@@ -151,6 +157,7 @@ describe('wipeSyncedData', () => {
       beans: 0,
       brews: 0,
       tastings: 0,
+      coffeeLogs: 0,
       mediaFiles: 0
     })
     expect(count('phase_rules')).toBe(0)

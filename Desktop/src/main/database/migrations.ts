@@ -853,6 +853,28 @@ const JOURNEY_FILE_OBSERVATION_SQL = `
 alter table journey_snapshot_files add column observation_status text;
 `
 
+/**
+ * Migration 19：独立的咖啡品饮记录。
+ *
+ * 与 beans / brews / tastings 没有任何外键：删豆子或冲煮不级联删除它。
+ * `image_path` 复用现有媒体文件名约定（`<uuid>_thumb.jpg` 等），不存绝对路径。
+ */
+const COFFEE_LOG_SQL = `
+create table if not exists coffee_logs (
+  id text primary key not null,
+  name text not null,
+  drink_type text not null default '',
+  place_name text not null default '',
+  tasted_at integer not null,
+  flavor_notes text not null default '',
+  notes text not null default '',
+  image_path text,
+  created_at integer not null,
+  updated_at integer not null
+);
+create index if not exists coffee_logs_tasted_at_idx on coffee_logs (tasted_at);
+`
+
 export const migrations: Migration[] = [
   { version: 1, name: 'init', sql: INIT_SQL },
   { version: 2, name: 'sync-align-ios', sql: SYNC_ALIGN_SQL },
@@ -871,7 +893,8 @@ export const migrations: Migration[] = [
   { version: 15, name: 'canvas-journey-fusion', sql: CANVAS_JOURNEY_SQL },
   { version: 16, name: 'journey-workspace-binding', sql: JOURNEY_WORKSPACE_SQL },
   { version: 17, name: 'journey-workspace-evidence', sql: JOURNEY_EVIDENCE_SQL },
-  { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL }
+  { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL },
+  { version: 19, name: 'coffee-logs', sql: COFFEE_LOG_SQL }
 ]
 
 /**

@@ -32,9 +32,10 @@ export const sync = {
       beans: number,
       brews: number,
       tastings: number,
+      coffeeLogs: number,
       media: number
     ) =>
-      `已清空 ${records} 条记录、${tags} 个标签、${canvases} 块画布、${beans} 包豆子（含 ${brews} 次冲煮、${tastings} 次品鉴）、${media} 个媒体文件`
+      `已清空 ${records} 条记录、${tags} 个标签、${canvases} 块画布、${beans} 包豆子（含 ${brews} 次冲煮、${tastings} 次品鉴、${coffeeLogs} 条品饮记录）、${media} 个媒体文件`
   },
   conflicts: {
     title: '冲突',

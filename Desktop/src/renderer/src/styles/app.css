@@ -2068,6 +2068,85 @@ textarea {
   align-self: flex-start;
 }
 
+/* 三个 Tab 与混合列表 */
+.coffee-tabs {
+  margin-bottom: 16px;
+}
+
+.coffee-card-kind {
+  align-self: flex-start;
+  padding: 2px 7px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  font-size: var(--fs-micro);
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+}
+
+/* 品饮记录卡片：照片铺满顶部，文字区沿用 shelf-card 的层级 */
+.coffee-log-card {
+  gap: 7px;
+  padding: 0 0 14px;
+  overflow: hidden;
+}
+
+.coffee-log-card__media {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--well);
+  overflow: hidden;
+}
+
+.coffee-log-card__media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.coffee-log-card__placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background: var(--cream);
+  color: var(--ink-faint);
+  font-size: var(--fs-micro);
+  letter-spacing: 0.08em;
+}
+
+.coffee-log-card > *:not(.coffee-log-card__media) {
+  margin-left: 16px;
+  margin-right: 16px;
+}
+
+.coffee-log-detail__image {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  object-fit: cover;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  margin-bottom: 12px;
+}
+
+.coffee-log-form__image {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.coffee-log-form__image img {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+
 .float-panel .hero {
   padding: 16px;
   border: 1px solid var(--hairline);

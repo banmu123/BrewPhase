@@ -39,6 +39,7 @@ const SYNC_ENTITY_TYPES = [
   'bean',
   'brew',
   'tasting',
+  'coffeeLog',
   'phaseReminder'
 ] as const
 
@@ -58,7 +59,8 @@ export async function wipeSyncedData(sqlite: Database): Promise<WipeResult> {
       canvases: count('canvases'),
       beans: count('beans'),
       brews: count('brews'),
-      tastings: count('tastings')
+      tastings: count('tastings'),
+      coffeeLogs: count('coffee_logs')
     }
 
     // 1) 同步状态先清：冲突/拒绝/基线都是对着旧数据的裁决结果。
@@ -86,6 +88,7 @@ export async function wipeSyncedData(sqlite: Database): Promise<WipeResult> {
     sqlite.prepare('delete from tastings').run()
     sqlite.prepare('delete from brews').run()
     sqlite.prepare('delete from phase_reminders').run()
+    sqlite.prepare('delete from coffee_logs').run()
     sqlite.prepare('delete from beans').run()
 
     return snapshot
@@ -95,18 +98,27 @@ export async function wipeSyncedData(sqlite: Database): Promise<WipeResult> {
   return { ...counts, mediaFiles }
 }
 
-/** 记录引用的展示图与封面（含缩略图的后缀变体）。 */
+/** 记录与品饮记录引用的展示图/封面（含缩略图的后缀变体）。 */
 function collectMediaNames(sqlite: Database): string[] {
-  const rows = sqlite
+  const names = new Set<string>()
+  const add = (value: string | null): void => {
+    const name = (value ?? '').trim()
+    if (name) names.add(name)
+  }
+
+  const records = sqlite
     .prepare('select media_path, preview_path from records')
     .all() as Array<{ media_path: string | null; preview_path: string | null }>
-  const names = new Set<string>()
-  for (const row of rows) {
-    for (const value of [row.media_path, row.preview_path]) {
-      const name = (value ?? '').trim()
-      if (name) names.add(name)
-    }
+  for (const row of records) {
+    add(row.media_path)
+    add(row.preview_path)
   }
+
+  const logs = sqlite
+    .prepare('select image_path from coffee_logs')
+    .all() as Array<{ image_path: string | null }>
+  for (const row of logs) add(row.image_path)
+
   return [...names]
 }
 

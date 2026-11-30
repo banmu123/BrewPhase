@@ -18,6 +18,7 @@ import {
 } from '../database/repositories/coffee'
 import type { McpClientService } from '../application/authorization/permission-service'
 import type { RecordService } from '../application/records/record-service'
+import type { CoffeeLogService } from '../application/coffee/coffee-log-service'
 import type { WorkContextService } from '../application/work-context/work-context-service'
 import type { CanvasService } from '../application/canvas/canvas-service'
 import type { AgentJourneyService } from '../application/agent-journey/agent-journey-service'
@@ -119,6 +120,8 @@ export function registerIpc(params: {
      */
     canvas: CanvasService
     agentJourneys: AgentJourneyService
+    /** 品饮记录：独立于 Bean / Brew / Tasting 的 CRUD。 */
+    coffeeLogs: CoffeeLogService
   }
   bridgeStatus: () => McpBridgeStatus
   /** Multi-AI：后台页面与并行调度。 */
@@ -293,6 +296,17 @@ export function registerIpc(params: {
   handle(IPC.tastingsList, (input) => listTastings(db.db, (input as { beanId: string | null }).beanId))
 
   handle(IPC.phaseRulesList, () => listPhaseRules(db.db))
+
+  handle(IPC.coffeeLogsList, () => services.coffeeLogs.list())
+  handle(IPC.coffeeLogCreate, (input) => services.coffeeLogs.create(input as never))
+  handle(IPC.coffeeLogUpdate, (input) => {
+    const value = input as { id: string; draft: never }
+    return services.coffeeLogs.update(value.id, value.draft)
+  })
+  handle(IPC.coffeeLogDelete, (input) => {
+    services.coffeeLogs.remove((input as { id: string }).id)
+    return null
+  })
 
   // MARK: - Records
 

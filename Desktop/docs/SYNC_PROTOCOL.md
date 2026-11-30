@@ -164,6 +164,21 @@
 > 下次同步变成假冲突。所有权与回归场景见
 > [SYNC_METADATA_CONSISTENCY.md](SYNC_METADATA_CONSISTENCY.md)。
 
+### CoffeeLog（品饮记录，2026-11-30）
+
+- `entityType = "coffeeLog"`，表 `coffee_logs`；**不依赖** bean / brew / tasting，
+  没有外键。字段：`name / drinkType / placeName / tastedAt / flavorNotes /
+  notes / imagePath`。
+- 指纹字段序：`name, drink_type, place_name, tasted_at, flavor_notes, notes,
+  image_path`；`createdAt/updatedAt` 不进指纹。iOS 镜像见
+  `SyncSnapshotBuilder.coffeeLogBatches`。
+- `imagePath` 与记录媒体同为稳定文件名；iOS `mediaManifest()` 会带上它，
+  Desktop 收到后落同一 media 目录。
+- **方向限制（必须知道）**：当前协议只有 iOS → Desktop 单向。Desktop 创建的
+  CoffeeLog 会写 `change_log` / `sync_meta`（为未来双向预留），但**不会自动
+  回推 iPhone**；iOS 侧新增的 CoffeeLog 可正常同步到 Desktop。要做反向同步
+  需要新增 outbound 协议与 iOS 拉取入口，属于后续工作。
+
 ## 6. 媒体
 
 - 清单项：`{name, sha256, byteSize, mediaType, mimeType}`；mimeType 按扩展名 +

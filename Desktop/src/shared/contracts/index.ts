@@ -1,4 +1,14 @@
-import type { Bean, BeanDraft, Brew, BrewDraft, PhaseRule, Tasting, TastingDraft } from './entities/coffee'
+import type {
+  Bean,
+  BeanDraft,
+  Brew,
+  BrewDraft,
+  CoffeeLog,
+  CoffeeLogDraft,
+  PhaseRule,
+  Tasting,
+  TastingDraft
+} from './entities/coffee'
 import type { WorkContextStudioItem } from './work-context'
 import type {
   AgentApplyOutcome,
@@ -232,6 +242,11 @@ export interface RendererApi {
     deleteBrew: (id: string) => Promise<void>
     listTastings: (beanId: string | null) => Promise<Tasting[]>
     listPhaseRules: () => Promise<PhaseRule[]>
+    /** 独立的品饮记录：不挂豆子 / 冲煮 / 品鉴。 */
+    listCoffeeLogs: () => Promise<CoffeeLog[]>
+    createCoffeeLog: (draft: CoffeeLogDraft) => Promise<CoffeeLog>
+    updateCoffeeLog: (id: string, draft: CoffeeLogDraft) => Promise<CoffeeLog>
+    deleteCoffeeLog: (id: string) => Promise<void>
   }
   records: {
     list: (query: RecordQuery) => Promise<RecordItem[]>

@@ -1150,6 +1150,7 @@ function SyncSection() {
             result.beans,
             result.brews,
             result.tastings,
+            result.coffeeLogs,
             result.mediaFiles
           )
         )

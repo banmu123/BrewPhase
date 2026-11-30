@@ -26,6 +26,7 @@ import { ReplyIntelligenceService } from './application/reply-intelligence/reply
 import { PersonalDirectionService } from './application/personal-direction/personal-direction-service'
 import { AgentJourneyService } from './application/agent-journey/agent-journey-service'
 import { CoffeeService } from './application/coffee/coffee-service'
+import { CoffeeLogService } from './application/coffee/coffee-log-service'
 import { CanvasService } from './application/canvas/canvas-service'
 import { McpClientService } from './application/authorization/permission-service'
 import { BrowserManager } from './browser/browser-manager'
@@ -312,6 +313,7 @@ async function bootstrap(): Promise<void> {
   })
   const records = new RecordService(db.db, db.deviceId, events, scheduleMetadataFor)
   const coffee = new CoffeeService(db.db)
+  const coffeeLogs = new CoffeeLogService(db.db, db.deviceId)
   const canvas = new CanvasService(db.db, db.deviceId, events)
   const clients = new McpClientService(db.db)
   const workContexts = new WorkContextService(db.db, events)
@@ -765,7 +767,7 @@ async function bootstrap(): Promise<void> {
     remote: remoteService,
     // R6-4.1：canvas 与 agentJourneys 必须是**同一个实例**——它们同时被
     // MCP Bridge（下方 BridgeServer）与 Remote 拿走，共享同一个 ApplicationEvents。
-    services: { records, clients, workContexts, personalDirection, canvas, agentJourneys },
+    services: { records, clients, workContexts, personalDirection, canvas, agentJourneys, coffeeLogs },
     aiChat: aiChatService,
     roundtableAI: participantService,
     roundtableLayout: roundtableLayoutManager,

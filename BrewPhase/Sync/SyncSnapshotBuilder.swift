@@ -108,6 +108,34 @@ struct SyncSnapshotBuilder {
         return [EntityBatch(entityType: "tasting", upserts: upserts, currentIDs: Set(tastings.map { $0.id.uuidString }))]
     }
 
+    /// 独立品饮记录。字段序与桌面端 `localFingerprint('coffeeLog')` 镜像；
+    /// 不含 `updatedAt`（触碰时间不算内容变更）。
+    func coffeeLogBatches() throws -> [EntityBatch] {
+        let logs = try context.fetch(FetchDescriptor<CoffeeLog>())
+        let upserts = logs.map { log -> SyncUpsert in
+            let payload: [String: AnyCodableValue] = [
+                "name": .init(log.name),
+                "drinkType": .init(log.drinkTypeRaw),
+                "placeName": .init(log.placeName),
+                "tastedAt": .init(epochMillis(log.tastedAt) ?? 0),
+                "flavorNotes": .init(log.flavorNotes),
+                "notes": .init(log.notes),
+                "imagePath": .init(log.imagePath),
+                "createdAt": .init(epochMillis(log.createdAt))
+            ]
+            let fp = SyncFingerprint.of(SyncFingerprint.canonical([
+                log.name, log.drinkTypeRaw, log.placeName, epochMillis(log.tastedAt),
+                log.flavorNotes, log.notes, log.imagePath
+            ]))
+            return SyncUpsert(id: log.id.uuidString, fingerprint: fp, payload: payload)
+        }
+        return [EntityBatch(
+            entityType: "coffeeLog",
+            upserts: upserts,
+            currentIDs: Set(logs.map { $0.id.uuidString })
+        )]
+    }
+
     func phaseRuleBatches() throws -> [EntityBatch] {
         let rules = try context.fetch(FetchDescriptor<PhaseRule>())
         let upserts = rules.map { rule -> SyncUpsert in
@@ -265,8 +293,8 @@ struct SyncSnapshotBuilder {
     /// tag → record → **tagLink** → canvas → node）；tagLink 依赖 record 与 tag，
     /// 必须在两者之后。
     func allBatches() throws -> [EntityBatch] {
-        try beanBatches() + brewBatches() + tastingBatches() + phaseRuleBatches()
-            + reminderBatches() + tagBatches() + recordBatches()
+        try beanBatches() + brewBatches() + tastingBatches() + coffeeLogBatches()
+            + phaseRuleBatches() + reminderBatches() + tagBatches() + recordBatches()
             + recordTagLinkBatches()
             + canvasBatches() + nodeBatches()
     }
@@ -309,6 +337,10 @@ struct SyncSnapshotBuilder {
             return result
         }
         for bean in beans { add(name: bean.imagePath, mediaType: "image") }
+
+        if let coffeeLogs = try? context.fetch(FetchDescriptor<CoffeeLog>()) {
+            for log in coffeeLogs { add(name: log.imagePath, mediaType: "image") }
+        }
 
         guard let records = try? context.fetch(FetchDescriptor<Record>()) else {
             result.errors.append("记录数据无法读取，媒体清单不完整")

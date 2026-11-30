@@ -106,6 +106,48 @@ export type Tasting = z.infer<typeof tastingSchema>
 export const tastingDraftSchema = tastingSchema.omit({ id: true, createdAt: true })
 export type TastingDraft = z.infer<typeof tastingDraftSchema>
 
+/**
+ * 独立的「品饮记录」：在咖啡厅喝到的一杯，不挂 Bean / Brew / Tasting。
+ *
+ * 字段命名与 iOS `CoffeeLog` 镜像；`drinkType` 用稳定英文键，空串表示未填，
+ * 展示层再翻译——跨端数据不跟着界面语言漂移。
+ */
+export const COFFEE_DRINK_TYPES = [
+  'pourOver',
+  'americano',
+  'latte',
+  'cappuccino',
+  'coldBrew',
+  'other'
+] as const
+export const coffeeDrinkTypeSchema = z.enum(COFFEE_DRINK_TYPES)
+export type CoffeeDrinkType = (typeof COFFEE_DRINK_TYPES)[number]
+
+export const coffeeLogSchema = z.object({
+  id: z.string().uuid(),
+  /** trim 后必须非空：这是列表里唯一必填的字段。 */
+  name: z.string().trim().min(1).max(120),
+  drinkType: z.union([coffeeDrinkTypeSchema, z.literal('')]).default(''),
+  placeName: z.string().max(120).default(''),
+  tastedAt: z.number().int(),
+  flavorNotes: z.string().max(4_000).default(''),
+  notes: z.string().max(4_000).default(''),
+  imagePath: z.string().max(300).nullable().default(null),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int()
+})
+export type CoffeeLog = z.infer<typeof coffeeLogSchema>
+
+export const coffeeLogDraftSchema = coffeeLogSchema.omit({ id: true, createdAt: true, updatedAt: true }).partial({
+  drinkType: true,
+  placeName: true,
+  tastedAt: true,
+  flavorNotes: true,
+  notes: true,
+  imagePath: true
+})
+export type CoffeeLogDraft = z.infer<typeof coffeeLogDraftSchema>
+
 export const phaseRuleSchema = z.object({
   id: z.string().uuid(),
   roastLevel: roastLevelSchema,

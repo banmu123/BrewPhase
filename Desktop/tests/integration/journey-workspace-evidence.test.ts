@@ -64,6 +64,8 @@ vi.mock('electron', () => ({
 }))
 
 const CLIENT = 'client-aaaaaaaa-0000-4000-8000-0000000000e1'
+/** 「升到最新」断言跟着 migrations 走，不因后续追加版本而假红。 */
+const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1].version
 
 let dir = ''
 let handle: DatabaseHandle
@@ -336,7 +338,7 @@ describe('Migration 17：journey-workspace-evidence', () => {
     migrate(sqlite)
 
     // 升到最新（含 R6-4.3.4.2 的 18）
-    expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(LATEST_MIGRATION_VERSION)
     expect(tableExists(sqlite, 'journey_workspace_snapshots')).toBe(true)
     expect(tableExists(sqlite, 'journey_snapshot_files')).toBe(true)
     const kept = sqlite.prepare('select id from agent_journeys where id = ?').get(legacyId)
@@ -344,7 +346,7 @@ describe('Migration 17：journey-workspace-evidence', () => {
 
     // 重复执行 migrate 幂等（已到最新 → 直接返回）
     migrate(sqlite)
-    expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(LATEST_MIGRATION_VERSION)
     sqlite.close()
   })
 
@@ -416,7 +418,7 @@ describe('Migration 18：journey-file-observation', () => {
 
     migrate(sqlite)
 
-    expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(LATEST_MIGRATION_VERSION)
     // 数据不丢（Journey / Snapshot / File 都在）
     expect(sqlite.prepare('select id from agent_journeys where id = ?').get(journeyId)).toBeTruthy()
     expect(
@@ -465,7 +467,7 @@ describe('Migration 18：journey-file-observation', () => {
 
     // 重复 migrate 幂等（已到最新 → 直接返回）
     migrate(sqlite)
-    expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(LATEST_MIGRATION_VERSION)
     sqlite.close()
   })
 

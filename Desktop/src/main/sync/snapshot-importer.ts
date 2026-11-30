@@ -81,6 +81,7 @@ export type EntityType =
   | 'bean'
   | 'brew'
   | 'tasting'
+  | 'coffeeLog'
   | 'phaseRule'
   | 'phaseReminder'
   | 'record'
@@ -167,6 +168,14 @@ export function localFingerprint(entityType: EntityType, row: Row): string | nul
           str('flavor_tags_raw'), num('score'), str('notes'), str('source')
         ])
       )
+    // 与 iOS SyncSnapshotBuilder.coffeeLogBatches 的字段序互为镜像。
+    case 'coffeeLog':
+      return fingerprint(
+        canonical([
+          str('name'), str('drink_type'), str('place_name'), num('tasted_at'),
+          str('flavor_notes'), str('notes'), str('image_path')
+        ])
+      )
     case 'phaseRule':
       return fingerprint(
         canonical([
@@ -231,6 +240,7 @@ export const TABLE_FOR_ENTITY: Record<EntityType, string | null> = {
   bean: 'beans',
   brew: 'brews',
   tasting: 'tastings',
+  coffeeLog: 'coffee_logs',
   phaseRule: 'phase_rules',
   phaseReminder: 'phase_reminders',
   record: 'records',
@@ -481,6 +491,16 @@ function applyUpsert(
 ): void {
   let targetId = upsert.id
   let existing = readRow(sqlite, table, targetId)
+
+  // CoffeeLog 的名称是唯一必填字段：远端 payload 空白时明确 failed，
+  // 不能把一条无名记录写进库（错误留给 iOS 修正后重推）。
+  if (entityType === 'coffeeLog') {
+    const name = upsert.payload.name
+    if (typeof name !== 'string' || !name.trim()) {
+      mark({ entityType, id: upsert.id, status: 'failed', reason: 'coffee log name is required' })
+      return
+    }
+  }
 
   // PhaseRule 特例：两端默认规则 UUID 各自生成，roastLevel 是自然标识。
   // 命中既有规则后**必须走同一套冲突检测**（2026-11-07 修复：旧实现直接

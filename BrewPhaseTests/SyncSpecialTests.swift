@@ -112,7 +112,7 @@ final class SyncSpecialTests: XCTestCase {
 
     private func makeContext() throws -> ModelContext {
         let schema = Schema([
-            Bean.self, Brew.self, Tasting.self, PhaseReminder.self, PhaseRule.self,
+            Bean.self, Brew.self, Tasting.self, CoffeeLog.self, PhaseReminder.self, PhaseRule.self,
             Record.self, RecordTag.self, Canvas.self, CanvasNode.self
         ])
         let container = try ModelContainer(
@@ -146,6 +146,7 @@ final class SyncSpecialTests: XCTestCase {
         let canvas = Canvas(name: "画布")
         context.insert(canvas)
         context.insert(CanvasNode(canvasID: canvas.id, recordID: record.id, width: 160, height: 120))
+        context.insert(CoffeeLog(name: "手冲"))
         try context.save()
 
         let builder = SyncSnapshotBuilder(context: context)
@@ -154,7 +155,7 @@ final class SyncSpecialTests: XCTestCase {
 
         XCTAssertEqual(
             types,
-            ["bean", "brew", "tasting", "phaseRule", "phaseReminder", "recordTag", "record", "recordTagLink", "canvas", "canvasNode"],
+            ["bean", "brew", "tasting", "coffeeLog", "phaseRule", "phaseReminder", "recordTag", "record", "recordTagLink", "canvas", "canvasNode"],
             "实体顺序即依赖顺序：父实体必须排在子实体之前"
         )
 

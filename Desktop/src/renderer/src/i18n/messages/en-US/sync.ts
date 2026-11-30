@@ -32,9 +32,10 @@ export const sync = {
       beans: number,
       brews: number,
       tastings: number,
+      coffeeLogs: number,
       media: number
     ) =>
-      `Cleared ${records} records, ${tags} tags, ${canvases} canvases, ${beans} beans (incl. ${brews} brews, ${tastings} tastings) and ${media} media files`
+      `Cleared ${records} records, ${tags} tags, ${canvases} canvases, ${beans} beans (incl. ${brews} brews, ${tastings} tastings, ${coffeeLogs} coffee logs) and ${media} media files`
   },
   conflicts: {
     title: 'Conflicts',

@@ -45,5 +45,7 @@ export type WipeResult = {
   beans: number
   brews: number
   tastings: number
+  /** 独立品饮记录（不挂豆子/冲煮）。 */
+  coffeeLogs: number
   mediaFiles: number
 }

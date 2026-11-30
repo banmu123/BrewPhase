@@ -34,6 +34,15 @@ UUID 稳定、字段含义一致、关系与级联一致。物理格式可以不
 | `dayAfterRoast` | `day_after_roast` | iOS 存了但界面用 `resolvedDayAfterRoast` 现算；桌面端只在生成镜像时写一次 |
 | `sourceRaw` | `source` | `manual/brew` |
 
+| iOS | Desktop `coffee_logs` | 说明 |
+| --- | --- | --- |
+| `CoffeeLog`（新增） | `coffee_logs` | 独立品饮记录；**没有 bean_id / brew_id 外键** |
+| `name` / `drinkTypeRaw` / `placeName` | `name` / `drink_type` / `place_name` | `drink_type` 用稳定英文键（`pourOver/...`），空串 = 未填 |
+| `tastedAt` | `tasted_at INTEGER` | epoch 毫秒；列表与指纹都按它 |
+| `flavorNotes` / `notes` | `flavor_notes` / `notes` | |
+| `imagePath` | `image_path TEXT NULL` | 媒体文件名，与记录共用 media 目录 |
+| `createdAt` / `updatedAt` | `INTEGER` | epoch 毫秒 |
+
 | iOS | Desktop | 说明 |
 | --- | --- | --- |
 | `PhaseRule` | `phase_rules` | 五档各一行；默认值逐个对过 `DefaultPhaseRules` |
@@ -61,6 +70,7 @@ UUID 稳定、字段含义一致、关系与级联一致。物理格式可以不
 Bean 1─n Brew      (cascade)
 Bean 1─n Tasting   (cascade)
 Bean 1─n PhaseReminder (cascade)
+CoffeeLog 独立（无关系；删 Bean / Brew / Tasting 不级联）
 Record n─n RecordTag (record_tag_links, 两边 cascade)
 Canvas 1─n CanvasNode (cascade)
 Record 1─n CanvasNode (cascade)   ← iOS 由应用层 CanvasNodeStore 清理，桌面端用外键
