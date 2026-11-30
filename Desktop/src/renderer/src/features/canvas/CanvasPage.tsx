@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type React from 'react'
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Text } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
@@ -19,6 +19,8 @@ import type {
 import { screenToWorld, zoomAt, CANVAS_LIMITS } from '@shared/contracts'
 import { embedURL } from '@shared/link-embed'
 import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
+import { getCanvasEdgeGeometry } from '@shared/domain/canvas-edge-geometry'
+import { liveDrag } from './canvas-live-drag'
 import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
 import { previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
@@ -251,6 +253,16 @@ export function CanvasPage() {
     carrier: 'all',
     offset: 0
   })
+  /**
+   * 节点拖拽的实时坐标走 liveDrag store（内存临时态，见 canvas-live-drag.ts）。
+   * 这两个 ref 只服务于「保存失败回滚」的竞态守卫：
+   * - activeDrags：正在拖拽中的节点——第二次拖拽进行中时，第一次拖拽迟到的
+   *   保存失败**不得**触发 setNodes 回滚（否则 Konva 节点会在拖拽中跳位）。
+   * - dragSeq：每个节点 dragend 的序号——失败回滚只认「自己仍是最新一次
+   *   dragend 且该节点已不在拖拽中」，迟到的失败静默放弃。
+   */
+  const activeDrags = useRef(new Set<string>())
+  const dragSeq = useRef(new Map<string, number>())
 
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null
   const selectedNote = notes.find((note) => note.id === selectedNoteId) ?? null
@@ -270,6 +282,9 @@ export function CanvasPage() {
   }, [])
 
   useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
+
+  // 卸载兜底：清掉拖拽临时坐标与 pending RAF（正常路径 dragend 已逐个 clear）。
+  useEffect(() => () => liveDrag.clearAll(), [])
 
   /** 世界坐标命中的节点（从最上层往下找；excludeId 排除拖拽起点自身）。 */
   const nodeAtWorld = (x: number, y: number, excludeId?: string): CanvasNodeWithRecord | null => {
@@ -1214,7 +1229,8 @@ export function CanvasPage() {
                 )}
               </Layer>
               {/* 节点关联边画在节点层**之下**：线从卡片中心连出、被卡片盖住，
-                  视觉上就是从卡片边缘出发；拖动节点时随 nodes state 整层重算。
+                  视觉上就是从卡片边缘出发；拖动节点时 edges 层经 liveDrag
+                  store 逐帧跟随（见 canvas-live-drag.ts），dragend 一次性提交。
                   点边选中 → Delete / 标签旁 ✕ 删除（手动连线的移除入口）。 */}
               <CanvasEdgesLayer
                 edges={edges}
@@ -1256,20 +1272,41 @@ export function CanvasPage() {
                       setSelectedNodeId(node.id)
                       setContextMenu({ nodeId: node.id, x, y })
                     }}
+                    onDragStart={(x, y) => {
+                      activeDrags.current.add(node.id)
+                      // dragstart 即写实时坐标：零移动的拖拽也让关联线对齐真实起点
+                      liveDrag.set(node.id, x, y)
+                    }}
+                    onLiveMove={(x, y) => {
+                      // 拖动中只更新内存临时坐标（rAF 合并），不碰 IPC / 数据库
+                      liveDrag.set(node.id, x, y)
+                    }}
                     onMoved={async (positionX, positionY) => {
                       const previous = { x: node.positionX, y: node.positionY }
+                      const seq = (dragSeq.current.get(node.id) ?? 0) + 1
+                      dragSeq.current.set(node.id, seq)
+                      activeDrags.current.delete(node.id)
+                      // 先清临时坐标（连带取消 pending RAF）再提交最终位置：
+                      // edges 层同一帧只渲染一次最终几何，不闪回旧值
+                      liveDrag.clear(node.id)
                       setNodes((current) =>
                         current.map((item) => (item.id === node.id ? { ...item, positionX, positionY } : item))
                       )
                       try {
                         await withSave(() => api.canvas.moveNode(node.id, positionX, positionY))
                       } catch {
-                        // 失败回滚：节点回到拖动前的世界坐标（保存状态已由 withSave 标 error）
-                        setNodes((current) =>
-                          current.map((item) =>
-                            item.id === node.id ? { ...item, positionX: previous.x, positionY: previous.y } : item
+                        // 失败回滚（数据库是事实来源）：仅当本次 dragend 仍是该节点
+                        // 最新一次、且用户没有开始下一次拖拽时执行——迟到的失败
+                        // 静默放弃，不覆盖第二次拖拽，也不让拖拽中的节点跳位
+                        const isLatest = dragSeq.current.get(node.id) === seq
+                        const stillDragging = activeDrags.current.has(node.id)
+                        if (isLatest && !stillDragging) {
+                          setNodes((current) =>
+                            current.map((item) =>
+                              item.id === node.id ? { ...item, positionX: previous.x, positionY: previous.y } : item
+                            )
                           )
-                        )
+                        }
                       }
                     }}
                     onLiveResize={(width, height) => {
@@ -2448,6 +2485,10 @@ function CanvasNodeShape(props: {
   /** 悬停进出（连线锚点的显示条件）；不传则不订阅。 */
   onHoverChange?: (hovered: boolean) => void
   onMoved: (x: number, y: number) => void | Promise<void>
+  /** 拖拽开始（dragstart，世界坐标）：父级登记拖拽态并初始化实时坐标。 */
+  onDragStart?: (x: number, y: number) => void
+  /** 拖拽进行中（dragmove，世界坐标）：父级写入实时坐标 store，连线每帧跟随。 */
+  onLiveMove?: (x: number, y: number) => void
   onLiveResize?: (width: number, height: number) => void
   onResized?: (width: number, height: number) => void | Promise<void>
 }) {
@@ -2482,6 +2523,12 @@ function CanvasNodeShape(props: {
       }}
       onMouseEnter={() => props.onHoverChange?.(true)}
       onMouseLeave={() => props.onHoverChange?.(false)}
+      onDragStart={(event) => {
+        props.onDragStart?.(event.target.x(), event.target.y())
+      }}
+      onDragMove={(event) => {
+        props.onLiveMove?.(event.target.x(), event.target.y())
+      }}
       onDragEnd={(event) => {
         void props.onMoved(event.target.x(), event.target.y())
       }}
@@ -3166,6 +3213,9 @@ function CanvasEdgesLayer(props: {
   onRemove: (edge: CanvasEdge) => void
 }) {
   const colors = themeColors()
+  // 拖动中的节点实时坐标（rAF 合并的临时快照，见 canvas-live-drag.ts）：
+  // 只订阅这一份外部 store，拖动时只有 edges 层重渲染，节点层不动。
+  const livePositions = useSyncExternalStore(liveDrag.subscribe, liveDrag.getSnapshot)
   const byId = new Map(props.nodes.map((node) => [node.id, node]))
   return (
     <Layer>
@@ -3173,21 +3223,23 @@ function CanvasEdgesLayer(props: {
         const from = byId.get(edge.fromNodeID)
         const to = byId.get(edge.toNodeID)
         if (!from || !to) return null // 节点已不在画布：跳过，线不悬空
-        const x1 = from.positionX + from.width / 2
-        const y1 = from.positionY + from.height / 2
-        const x2 = to.positionX + to.width / 2
-        const y2 = to.positionY + to.height / 2
-        const dx = x2 - x1
-        const dy = y2 - y1
-        const len = Math.hypot(dx, dy)
-        if (len < 1) return null // 端点重合（异常数据）：不画
-        // 控制点：中点沿法线抬升——弧度随距离增长但封顶，短连线几乎直、长连线明显弓起
-        const bow = Math.min(48, len * 0.18)
-        const cx = (x1 + x2) / 2 + (-dy / len) * bow
-        const cy = (y1 + y2) / 2 + (dx / len) * bow
-        // 二次贝塞尔 t=0.5 处 = 标签锚点（0.25·起点 + 0.5·控制点 + 0.25·终点）
-        const lx = 0.25 * x1 + 0.5 * cx + 0.25 * x2
-        const ly = 0.25 * y1 + 0.5 * cy + 0.25 * y2
+        // 拖动中的端点用实时坐标覆盖 React state；两端任一在拖即整条边重算
+        const fromLive = livePositions.get(edge.fromNodeID)
+        const toLive = livePositions.get(edge.toNodeID)
+        const geometry = getCanvasEdgeGeometry(
+          fromLive ? { ...from, positionX: fromLive.x, positionY: fromLive.y } : from,
+          toLive ? { ...to, positionX: toLive.x, positionY: toLive.y } : to
+        )
+        if (!geometry) return null // 端点重合（异常数据）：不画
+        const { from: start, to: end, control, label: anchor } = geometry
+        const x1 = start.x
+        const y1 = start.y
+        const x2 = end.x
+        const y2 = end.y
+        const cx = control.x
+        const cy = control.y
+        const lx = anchor.x
+        const ly = anchor.y
         const label = edge.relationshipType
         // 宽度粗估（fontSize 10）：宁宽勿窄，标签不截断
         const labelWidth = Math.max(40, label.length * 9 + 16)
