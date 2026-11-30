@@ -51,6 +51,25 @@ export const canvas = {
     resetTitle: '100% (1)'
   },
 
+  activity: {
+    title: 'AI 整理记录',
+    empty: '还没有 AI 操作。通过 MCP 让 AI 整理画布后，这里会记录它做了什么。',
+    collapsedHint: (count: number) => `AI 操作 ×${count}`,
+    summaryAdded: (count: number) => `新增 ${count} 个记录`,
+    summaryLinked: (count: number) => `建立 ${count} 条关联`,
+    summaryMoved: (count: number) => `调整 ${count} 个节点`,
+    summaryRemoved: (count: number) => `移除 ${count} 条关联`,
+    summaryNotes: (count: number) => `新建 ${count} 张便签`,
+    nodeAdded: (title: string) => `已添加「${title}」`,
+    edgeCreated: (type: string) => `建立「${type}」关联`,
+    edgeRemoved: () => '移除一条关联',
+    nodesArranged: (count: number) => `已重新排列 ${count} 个记录节点`,
+    noteCreated: (title: string) => `已添加便签「${title}」`,
+    nodeAnnotated: () => '已更新节点备注',
+    statusOk: '成功',
+    locate: '定位'
+  },
+
   carrier: {
     all: '全部',
     image: '图片',
@@ -193,6 +212,7 @@ export const canvas = {
     videoTitle: '视频播放',
     loadFailed: '视频加载失败。',
     openInBrowser: '在浏览器打开',
+    fallbackWarning: '内嵌播放器未就绪，可能无法播放；可改用浏览器打开。',
     stop: '停止播放',
     stopTitle: '停止播放 (Esc)'
   },

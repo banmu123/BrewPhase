@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  pickerCoverURL,
   previewFileFor,
   selectThumbnailItems
 } from '../../src/renderer/src/features/canvas/canvas-thumbnail-model'
@@ -105,5 +106,51 @@ describe('previewFileFor（按载体选预览文件）', () => {
   })
   it('text：不加载图片', () => {
     expect(previewFileFor('text', 'x.jpg', 'y.jpg')).toBeNull()
+  })
+})
+
+describe('pickerCoverURL（添加记录列表的远程封面）', () => {
+  type Input = Parameters<typeof pickerCoverURL>[0]
+  const input = (partial: Partial<Input> = {}): Input => ({
+    thumbnailURLString: null,
+    provider: 'generic',
+    platformContentID: null,
+    urlString: '',
+    metadata: null,
+    ...partial
+  })
+
+  it('记录字段优先于本地抓取的 metadata', () => {
+    expect(
+      pickerCoverURL(
+        input({
+          thumbnailURLString: 'https://record.example/og.png',
+          metadata: { thumbnailUrl: 'https://local.example/og.png' } as Input['metadata']
+        })
+      )
+    ).toBe('https://record.example/og.png')
+  })
+
+  it('记录字段为空时用本地 metadata 的 og:image（GitHub 链接的实测场景）', () => {
+    expect(
+      pickerCoverURL(input({ metadata: { thumbnailUrl: 'https://opengraph.githubassets.com/1/owner/repo' } as Input['metadata'] }))
+    ).toBe('https://opengraph.githubassets.com/1/owner/repo')
+  })
+
+  it('YouTube 没有封面字段时用官方缩略图兜底', () => {
+    expect(
+      pickerCoverURL(input({ provider: 'youtube', platformContentID: 'xIGCEKtobd4', urlString: '' }))
+    ).toBe('https://i.ytimg.com/vi/xIGCEKtobd4/hqdefault.jpg')
+  })
+
+  it('http 封面升级 https，非 http(s) 一律拒绝', () => {
+    expect(pickerCoverURL(input({ thumbnailURLString: 'http://img.example/a.jpg' }))).toBe(
+      'https://img.example/a.jpg'
+    )
+    expect(pickerCoverURL(input({ thumbnailURLString: 'data:image/png;base64,AAAA' }))).toBeNull()
+  })
+
+  it('既没有封面字段也不是 YouTube 时返回 null（列表落文字占位）', () => {
+    expect(pickerCoverURL(input({ urlString: 'https://example.com/post' }))).toBeNull()
   })
 })

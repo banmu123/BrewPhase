@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   JourneyCard,
   JourneyDetail,
@@ -41,6 +41,36 @@ const CARRIERS: (RecordCarrier | null)[] = [null, 'link', 'image', 'video', 'tex
  * Journey **不写进 `records` 表**——它是独立领域，只在展示层与 Record 并列。
  */
 type ContentFilter = RecordCarrier | 'journey'
+
+const MASONRY_ROW = 8
+const MASONRY_GAP = 18
+
+/**
+ * 瀑布流单元：把卡片真实高度换算成 grid 跨行数，下一张卡会自动落进
+ * 当前最短的列。CSS 多列（column-count）按列高平衡，卡片数不能被列数
+ * 整除时整列会留大片空白——这里用网格跨行替代，保留无缺口排布。
+ */
+function MasonryItem(props: { children: ReactNode }) {
+  const wrapperRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const wrapper = wrapperRef.current
+    const card = wrapper?.firstElementChild
+    if (!wrapper || !card) return
+    const update = () => {
+      const height = card.getBoundingClientRect().height
+      wrapper.style.gridRowEnd = `span ${Math.max(1, Math.ceil((height + MASONRY_GAP) / MASONRY_ROW))}`
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(card)
+    return () => observer.disconnect()
+  }, [])
+  return (
+    <div ref={wrapperRef} className="masonry-item">
+      {props.children}
+    </div>
+  )
+}
 
 /**
  * Records：四种载体、标签多对多、搜索与载体筛选。
@@ -386,33 +416,35 @@ export function RecordsPage() {
               return (
                 <div className="record-masonry">
                   {visibleJourneys.map((journey) => (
-                    <JourneyTile
-                      key={journey.id}
-                      journey={journey}
-                      active={journey.id === selectedJourney?.id}
-                      onClick={() => {
-                        setSelectedJourneyId(journey.id)
-                        setSelectedId(null)
-                        setPanelOpen(true)
-                      }}
-                    />
+                    <MasonryItem key={journey.id}>
+                      <JourneyTile
+                        journey={journey}
+                        active={journey.id === selectedJourney?.id}
+                        onClick={() => {
+                          setSelectedJourneyId(journey.id)
+                          setSelectedId(null)
+                          setPanelOpen(true)
+                        }}
+                      />
+                    </MasonryItem>
                   ))}
                   {visibleRecords.map((item) => (
-                    <RecordTile
-                      key={item.id}
-                      item={item}
-                      mediaUrl={mediaUrl}
-                      active={item.id === selected?.id}
-                      tagNames={item.tagIds
-                        .slice(0, 2)
-                        .map((id) => tagName.get(id))
-                        .filter((name): name is string => Boolean(name))}
-                      onClick={() => {
-                        setSelectedId(item.id)
-                        setSelectedJourneyId(null)
-                        setPanelOpen(true)
-                      }}
-                    />
+                    <MasonryItem key={item.id}>
+                      <RecordTile
+                        item={item}
+                        mediaUrl={mediaUrl}
+                        active={item.id === selected?.id}
+                        tagNames={item.tagIds
+                          .slice(0, 2)
+                          .map((id) => tagName.get(id))
+                          .filter((name): name is string => Boolean(name))}
+                        onClick={() => {
+                          setSelectedId(item.id)
+                          setSelectedJourneyId(null)
+                          setPanelOpen(true)
+                        }}
+                      />
+                    </MasonryItem>
                   ))}
                 </div>
               )
@@ -450,17 +482,18 @@ export function RecordsPage() {
           {panelOpen && selected && (
           <aside className="float-panel" role="dialog" aria-label={t.records.detail.ariaLabel}>
               <>
+                {/* 关闭键放在面板顶层：sticky 才能在整个浮层滚动期间一直可见 */}
+                <div className="row row--between float-panel__header">
+                  <span className="overline" style={{ margin: 0 }}>{t.records.carrier[selected.carrier]}</span>
+                  <button
+                    className="button button--ghost"
+                    aria-label={t.records.detail.close}
+                    onClick={() => setPanelOpen(false)}
+                  >
+                    ✕
+                  </button>
+                </div>
                 <div className="record-side__detail">
-                  <div className="row row--between">
-                    <span className="overline" style={{ margin: 0 }}>{t.records.carrier[selected.carrier]}</span>
-                    <button
-                      className="button button--ghost"
-                      aria-label={t.records.detail.close}
-                      onClick={() => setPanelOpen(false)}
-                    >
-                      ✕
-                    </button>
-                  </div>
                   <h2 className="detail-title">{recordDisplayTitle(selected) || t.records.untitled}</h2>
                   <div className="detail-meta">
                     <span>{formatDate(selected.createdAt)}</span>
@@ -598,7 +631,7 @@ function RecordTile(props: {
       onClick={props.onClick}
       aria-label={previewTitle || t.records.carrier[item.carrier]}
     >
-      {/* 载体决定媒体区形状：文字自然生长、图片 4:3、链接与视频 16:9 */}
+      {/* 媒体区统一 16:9（本地图片 cover 裁切）；文字内容型预览随内容自然生长 */}
       <span
         className={`record-tile__media${
           item.carrier === 'text'

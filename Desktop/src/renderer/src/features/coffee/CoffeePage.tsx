@@ -184,7 +184,7 @@ export function CoffeePage() {
 
       {panelOpen && selected && (
         <aside className="float-panel" role="dialog" aria-label={t.coffee.beanDetail}>
-          <div className="row row--between" style={{ marginBottom: 14 }}>
+          <div className="row row--between float-panel__header" style={{ marginBottom: 14 }}>
             <span className="overline" style={{ margin: 0 }}>{t.coffee.beanProfile}</span>
             <button
               className="button button--ghost"

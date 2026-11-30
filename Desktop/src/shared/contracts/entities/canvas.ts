@@ -76,6 +76,8 @@ export type CanvasNodeWithRecord = CanvasNode & {
   recordSummary: string
   recordProvider: string
   recordPlatformContentID: string | null
+  /** 远程封面（官方缩略图，https）：没有本地预览文件时卡片用它，仍过安全校验。 */
+  recordThumbnailURL: string | null
   /** 「打开原始来源」用它；空串表示没有来源链接。 */
   recordURLString: string
   /** 源记录的更新时间：缩略图缓存失效与列表刷新依赖它。 */

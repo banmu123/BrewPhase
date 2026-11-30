@@ -149,6 +149,9 @@ export const IPC = {
   /** R6-4.3.4：按需取单文件 Diff Artifact（三元组归属校验，正文唯一读取入口）。 */
   agentJourneyEvidenceArtifact: 'agent-journey:evidence:artifact',
   canvasJourneys: 'canvas:journeys',
+  // Canvas Activity（Phase 1）：Renderer 拉取 Main 内存缓存的最近事件
+  //（推送走 CANVAS_ACTIVITY_PUSH_CHANNEL，不在请求/响应通道表里）。
+  canvasActivityRecent: 'canvas:activity:recent',
   canvasJourneyAdd: 'canvas:journey:add',
   canvasJourneyMove: 'canvas:journey:move',
   canvasJourneyEventMove: 'canvas:journey:event:move',
@@ -445,6 +448,7 @@ export const ipcRequestSchemas = {
     fileId: z.string().uuid()
   }),
   [IPC.canvasJourneys]: z.object({ canvasId: z.string().uuid() }),
+  [IPC.canvasActivityRecent]: z.object({ canvasId: z.string().uuid() }),
   [IPC.canvasJourneyAdd]: z.object({ canvasId: z.string().uuid(), journeyId: z.string().uuid() }),
   [IPC.canvasJourneyMove]: z.object({
     canvasId: z.string().uuid(),

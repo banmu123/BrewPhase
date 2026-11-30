@@ -17,6 +17,11 @@ import { ROUNDTABLE_AI_TASK_CHANGED_CHANNEL } from '../shared/contracts/roundtab
 import { ACCOUNT_CHANGED_CHANNEL } from '../shared/contracts/account'
 import { UPDATE_CHANGED_CHANNEL, type UpdateState } from '../shared/contracts/update'
 import { REMOTE_CHANNELS, type RemoteStatus } from '../shared/contracts/remote'
+import {
+  CANVAS_ACTIVITY_PUSH_CHANNEL,
+  canvasActivityEventSchema,
+  type CanvasActivityEvent
+} from '../shared/contracts'
 import type { RendererApi } from '../shared/contracts'
 
 /**
@@ -273,7 +278,20 @@ const api: RendererApi = {
     collapseJourney: (canvasId, journeyId, collapsed) =>
       invoke(IPC.canvasJourneyCollapse, { canvasId, journeyId, collapsed }),
     removeJourney: (canvasId, journeyId) =>
-      invoke(IPC.canvasJourneyRemove, { canvasId, journeyId })
+      invoke(IPC.canvasJourneyRemove, { canvasId, journeyId }),
+    /**
+     * Canvas Activity（Phase 1）：MCP 写操作的事实事件。推送载荷在 preload
+     * 过一次 zod（入站契约校验），无效载荷直接丢弃、不进 Renderer 状态。
+     */
+    recentActivity: (canvasId: string) => invoke(IPC.canvasActivityRecent, { canvasId }),
+    onActivity: (listener: (event: CanvasActivityEvent) => void) => {
+      const wrapped = (_event: unknown, payload: unknown): void => {
+        const parsed = canvasActivityEventSchema.safeParse(payload)
+        if (parsed.success) listener(parsed.data)
+      }
+      ipcRenderer.on(CANVAS_ACTIVITY_PUSH_CHANNEL, wrapped)
+      return () => ipcRenderer.removeListener(CANVAS_ACTIVITY_PUSH_CHANNEL, wrapped)
+    }
   },
   /**
    * Agent Journey（R6-4.1）。全部走 `agent-journeys:*` / `agent-journey:*`

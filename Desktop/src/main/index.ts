@@ -16,6 +16,8 @@ import { recordIdsToResolve, resolveRecordMetadata } from './metadata'
 import { ResolveQueue } from './metadata/resolve-queue'
 import { activeMetadataFixture } from './metadata/metadata-fixture'
 import { ApplicationEvents } from './application/events/application-events'
+import { CanvasActivityHub } from './application/events/canvas-activity-hub'
+import { CANVAS_ACTIVITY_PUSH_CHANNEL } from '../shared/contracts'
 import { RecordService } from './application/records/record-service'
 import { WorkContextService } from './application/work-context/work-context-service'
 import { LocalWorkspaceService } from './application/local-workspace/local-workspace-service'
@@ -310,9 +312,17 @@ async function bootstrap(): Promise<void> {
       window.webContents.send('app:changed', domain)
     }
   })
+  // Canvas Activity（Phase 1）：Main 内存缓存 + 全窗口推送。
+  // 只传操作事实（ID/坐标/关系类型），不含 prompt、token、对话正文；不落库不上云。
+  const canvasActivity = new CanvasActivityHub()
+  canvasActivity.subscribe((event) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      window.webContents.send(CANVAS_ACTIVITY_PUSH_CHANNEL, event)
+    }
+  })
   const records = new RecordService(db.db, db.deviceId, events, scheduleMetadataFor)
   const coffee = new CoffeeService(db.db)
-  const canvas = new CanvasService(db.db, db.deviceId, events)
+  const canvas = new CanvasService(db.db, db.deviceId, events, canvasActivity)
   const clients = new McpClientService(db.db)
   const workContexts = new WorkContextService(db.db, events)
   const personalDirection = new PersonalDirectionService(db.db, events)
@@ -766,6 +776,7 @@ async function bootstrap(): Promise<void> {
     // R6-4.1：canvas 与 agentJourneys 必须是**同一个实例**——它们同时被
     // MCP Bridge（下方 BridgeServer）与 Remote 拿走，共享同一个 ApplicationEvents。
     services: { records, clients, workContexts, personalDirection, canvas, agentJourneys },
+    canvasActivity,
     aiChat: aiChatService,
     roundtableAI: participantService,
     roundtableLayout: roundtableLayoutManager,

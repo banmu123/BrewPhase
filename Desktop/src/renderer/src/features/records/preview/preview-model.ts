@@ -1,4 +1,5 @@
 import type { RecordItem } from '@shared/contracts'
+import { isSafeRemoteImage, recordCoverURL } from '@shared/remote-image'
 import { detectPlatform, type PlatformView } from './platform'
 
 /**
@@ -11,6 +12,9 @@ import { detectPlatform, type PlatformView } from './platform'
  * - 远程图一律过 `isSafeRemoteImage`（http 升级为 https，data:/file: 一律拒绝）；
  *   加载失败由组件落到平台 fallback，不影响记录本身。
  */
+
+/** 远程图校验与 Canvas 卡片共用 `@shared/remote-image`（同一套安全边界）。 */
+export { isSafeRemoteImage }
 
 export type RecordPreview = {
   platform: PlatformView
@@ -52,24 +56,6 @@ export type RecordPreview = {
 export function recordDisplayTitle(item: RecordItem): string {
   const local = item.metadata
   return pick(item.title, local?.title) || pick(item.summary, local?.description).split('\n')[0] || ''
-}
-
-/**
- * 远程图片地址归一：http 升级为 https（CSP img-src 只放 https，升级后
- * 有图可用；站点不支持 https 时加载失败自然落 fallback），
- * 其余协议（data:/file:/javascript:）一律拒绝。
- */
-export function isSafeRemoteImage(raw: string | null | undefined): string | null {
-  const text = (raw ?? '').trim()
-  if (!text) return null
-  try {
-    const url = new URL(text)
-    if (url.protocol === 'http:') url.protocol = 'https:'
-    if (url.protocol !== 'https:') return null
-    return url.toString()
-  } catch {
-    return null
-  }
 }
 
 /** 按记录地址推导站点 favicon（根路径 /favicon.ico，http 升级 https）；推不出返回 null。 */
@@ -243,7 +229,13 @@ export function buildPreview(
     }
     case 'youtube': {
       const videoId = contentId || null
-      const thumbnail = remoteImage ?? (videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg` : null)
+      // 封面：记录字段优先，缺失时用官方缩略图兜底（与 Canvas 卡片同一函数）。
+      const thumbnail = recordCoverURL({
+        thumbnailUrl: pick(item.thumbnailURLString, local?.thumbnailUrl),
+        provider: 'youtube',
+        platformContentId: videoId,
+        urlString: item.urlString ?? ''
+      })
       return {
         ...base,
         kind: thumbnail ? 'remote-image' : 'platform-card',

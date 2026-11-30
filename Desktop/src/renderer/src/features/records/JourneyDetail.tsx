@@ -346,7 +346,7 @@ export function JourneyDetailView(props: {
   return (
     <div className="journey-detail">
       {/* ── §7.1 Header：先让人明白「这是一条完整的 Agent 执行记录」 ── */}
-      <div className="row row--between">
+      <div className="row row--between float-panel__header">
         <span className="journey-type-badge">
           <EventGlyph type="outcome" size={13} />
           {t.records.journey.typeLabel}

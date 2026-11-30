@@ -1,5 +1,12 @@
 import { and, eq } from 'drizzle-orm'
 import type { Canvas, CanvasNode, CanvasNodeWithRecord, CanvasNote } from '../../../shared/contracts'
+import type {
+  CanvasActivityEvent,
+  CanvasActivityMove,
+  CanvasActivityOperation,
+  CanvasActivityTrigger
+} from '../../../shared/contracts'
+import { affectedNodeIdsOf } from '../../../shared/contracts'
 import { nextNodeOrigin, type Rect } from '../../../shared/domain/placement'
 import { arrangeGroups, type ArrangeGroup } from '../../../shared/domain/canvas-arrange'
 import {
@@ -20,7 +27,7 @@ import {
   setAnnotation,
   updateNote
 } from '../../database/repositories/canvas'
-import { linkNodes, listEdges, unlinkNodes } from '../../database/repositories/canvas-edge'
+import { canonicalPair, linkNodes, listEdges, unlinkNodes } from '../../database/repositories/canvas-edge'
 import {
   getGroupPlacement,
   listPlacements,
@@ -43,6 +50,7 @@ import { listLinksForJourney } from '../../database/repositories/agent-journey-s
 import { parseJourneyMetadataJson } from '../../../shared/contracts/entities/agent-journey'
 import { canvasNodes, canvasNotes, canvases, records } from '../../database/schema'
 import type { ApplicationEvents } from '../events/application-events'
+import type { CanvasActivityPublisher } from '../events/canvas-activity-hub'
 import { ApplicationError } from '../errors'
 
 /**
@@ -50,6 +58,12 @@ import { ApplicationError } from '../errors'
  * 节点备注）。摆放位置由 `nextNodeOrigin` 计算——AI 永远不接触屏幕坐标。
  *
  * 删除类操作（画布、节点、便签）V1 不开放。
+ *
+ * Canvas Activity（Phase 1）：写方法接受可选的 `trigger`（由 MCP Handler
+ * 在**认证之后**传入的常量）。提供时，方法在**数据库写入成功之后**发布
+ * 类型安全的操作事件（经 ApplicationEvents 同款纪律的 publisher）；
+ * 不提供（或 no-op）则不发。手动用户操作走 IPC 直连 Repository，
+ * 不经过本类——天然不会被标记成 AI 操作。
  */
 
 const NOTE_WIDTH = 220
@@ -59,8 +73,33 @@ export class CanvasService {
   constructor(
     private readonly db: Db,
     private readonly deviceId: string,
-    private readonly events: ApplicationEvents
+    private readonly events: ApplicationEvents,
+    private readonly activity?: CanvasActivityPublisher
   ) {}
+
+  /** 数据库提交成功后发布事件；未注入 publisher（旧构造 / 测试）时静默跳过。 */
+  private publishActivity(
+    trigger: CanvasActivityTrigger | undefined,
+    canvasId: string,
+    operation: CanvasActivityOperation
+  ): void {
+    if (!trigger || !this.activity) return
+    const event: CanvasActivityEvent = {
+      eventId: crypto.randomUUID(),
+      canvasId,
+      source: trigger.source,
+      operation,
+      timestamp: Date.now(),
+      affectedNodeIds: affectedNodeIdsOf(operation)
+    }
+    this.activity.publish(event)
+  }
+
+  /** 记录标题（node_added 的展示字段；截断到契约上限）。 */
+  private recordTitle(recordId: string): string {
+    const row = this.db.select({ title: records.title }).from(records).where(eq(records.id, recordId)).get()
+    return (row?.title ?? '').slice(0, 200)
+  }
 
   listForMcp() {
     const items = listCanvases(this.db).map((canvas) => ({
@@ -98,7 +137,10 @@ export class CanvasService {
     return canvasDto(canvas)
   }
 
-  addRecordForMcp(input: { canvasId: string; recordId: string; annotation?: string }) {
+  addRecordForMcp(
+    input: { canvasId: string; recordId: string; annotation?: string },
+    trigger?: CanvasActivityTrigger
+  ) {
     requireCanvas(this.db, input.canvasId)
     requireRecord(this.db, input.recordId)
 
@@ -109,11 +151,19 @@ export class CanvasService {
       .get()
 
     if (existing) {
+      // no-op 路径：节点已存在且备注没变 → 不发事件（幂等重放不重复触发动画）
       if (input.annotation !== undefined && input.annotation !== existing.annotation) {
         setAnnotation(this.db, this.deviceId, existing.id, input.annotation)
       }
+      const annotationChanged = input.annotation !== undefined && input.annotation !== existing.annotation
       const node = this.db.select().from(canvasNodes).where(eq(canvasNodes.id, existing.id)).get()!
-      this.events.emit('canvas')
+      if (annotationChanged) {
+        this.events.emit('canvas')
+        this.publishActivity(trigger, input.canvasId, {
+          kind: 'node_annotated',
+          nodeId: existing.id
+        })
+      }
       return { node: nodeDto(nodeFromRow(node)), created: false }
     }
 
@@ -123,10 +173,21 @@ export class CanvasService {
     }
     const latest = this.db.select().from(canvasNodes).where(eq(canvasNodes.id, node.id)).get()!
     this.events.emit('canvas')
+    this.publishActivity(trigger, input.canvasId, {
+      kind: 'node_added',
+      nodeId: node.id,
+      recordId: input.recordId,
+      title: this.recordTitle(input.recordId),
+      x: latest.positionX,
+      y: latest.positionY
+    })
     return { node: nodeDto(nodeFromRow(latest)), created: true }
   }
 
-  createNoteForMcp(input: { canvasId: string; title: string; body: string; color?: string }) {
+  createNoteForMcp(
+    input: { canvasId: string; title: string; body: string; color?: string },
+    trigger?: CanvasActivityTrigger
+  ) {
     requireCanvas(this.db, input.canvasId)
     const occupied = listNotes(this.db, input.canvasId).map((note) => ({
       x: note.positionX,
@@ -144,6 +205,13 @@ export class CanvasService {
       color: input.color
     })
     this.events.emit('canvas')
+    this.publishActivity(trigger, input.canvasId, {
+      kind: 'note_created',
+      noteId: note.id,
+      title: note.title.slice(0, 200),
+      x: note.positionX,
+      y: note.positionY
+    })
     return noteDto(note)
   }
 
@@ -180,22 +248,33 @@ export class CanvasService {
     return noteDto(updated)
   }
 
-  annotateNodeForMcp(input: { nodeId: string; annotation: string }) {
+  annotateNodeForMcp(
+    input: { nodeId: string; annotation: string },
+    trigger?: CanvasActivityTrigger
+  ) {
     const node = this.db.select().from(canvasNodes).where(eq(canvasNodes.id, input.nodeId)).get()
     if (!node) throw new ApplicationError('NOT_FOUND', `canvas node ${input.nodeId} not found`)
+    // 备注相同 = no-op：不发生 Activity（写入路径保持既有行为不变）
+    const changed = node.annotation !== input.annotation
     setAnnotation(this.db, this.deviceId, input.nodeId, input.annotation)
     const latest = this.db.select().from(canvasNodes).where(eq(canvasNodes.id, input.nodeId)).get()!
     this.events.emit('canvas')
+    if (changed) {
+      this.publishActivity(trigger, node.canvasId, { kind: 'node_annotated', nodeId: input.nodeId })
+    }
     return nodeDto(nodeFromRow(latest))
   }
 
   /** 两个节点间建边（幂等：同一对节点重复建只返回首条）。 */
-  linkNodesForMcp(input: {
-    canvasId: string
-    fromNodeId: string
-    toNodeId: string
-    relationshipType?: string
-  }) {
+  linkNodesForMcp(
+    input: {
+      canvasId: string
+      fromNodeId: string
+      toNodeId: string
+      relationshipType?: string
+    },
+    trigger?: CanvasActivityTrigger
+  ) {
     requireCanvas(this.db, input.canvasId)
     try {
       const result = linkNodes(
@@ -206,7 +285,17 @@ export class CanvasService {
         input.toNodeId,
         input.relationshipType ?? 'related'
       )
-      if (result.created) this.events.emit('canvas')
+      if (result.created) {
+        this.events.emit('canvas')
+        // 只有真正新建才发事件：重复请求返回首条边但不重复触发动画
+        this.publishActivity(trigger, input.canvasId, {
+          kind: 'edge_created',
+          edgeId: result.edge.id,
+          fromNodeId: result.edge.fromNodeID,
+          toNodeId: result.edge.toNodeID,
+          relationshipType: result.edge.relationshipType
+        })
+      }
       return { ...edgeDto(result.edge), created: result.created }
     } catch (cause) {
       throw new ApplicationError('VALIDATION_ERROR', (cause as Error).message)
@@ -214,9 +303,18 @@ export class CanvasService {
   }
 
   /** 解边（幂等：不存在也返回 removed=false）。 */
-  unlinkNodesForMcp(input: { canvasId: string; fromNodeId: string; toNodeId: string }) {
+  unlinkNodesForMcp(
+    input: { canvasId: string; fromNodeId: string; toNodeId: string },
+    trigger?: CanvasActivityTrigger
+  ) {
     requireCanvas(this.db, input.canvasId)
     try {
+      // 事件要带被删边的真实数据（id + 规范化端点）：解链前查一次既有边。
+      // repo 的 unlinkNodes 返回 { removed }——保持其形状不变，不为此改契约。
+      const pair = canonicalPair(input.fromNodeId, input.toNodeId)
+      const existing = listEdges(this.db, input.canvasId).find(
+        (edge) => edge.fromNodeID === pair.from && edge.toNodeID === pair.to
+      )
       const result = unlinkNodes(
         this.db,
         this.deviceId,
@@ -224,7 +322,18 @@ export class CanvasService {
         input.fromNodeId,
         input.toNodeId
       )
-      if (result.removed) this.events.emit('canvas')
+      if (result.removed) {
+        this.events.emit('canvas')
+        // 不存在的关系删除（removed=false）不发成功事件
+        if (existing) {
+          this.publishActivity(trigger, input.canvasId, {
+            kind: 'edge_removed',
+            edgeId: existing.id,
+            fromNodeId: existing.fromNodeID,
+            toNodeId: existing.toNodeID
+          })
+        }
+      }
       return result
     } catch (cause) {
       throw new ApplicationError('VALIDATION_ERROR', (cause as Error).message)
@@ -236,9 +345,14 @@ export class CanvasService {
    * AI 只给「哪些记录是一组」，坐标由 `arrangeGroups` 纯函数计算。
    * 未入组的节点与便签保持原位（布局会避让它们）。
    */
-  arrangeNodesForMcp(input: { canvasId: string; groups: ArrangeGroup[] }) {
+  arrangeNodesForMcp(
+    input: { canvasId: string; groups: ArrangeGroup[] },
+    trigger?: CanvasActivityTrigger
+  ) {
     requireCanvas(this.db, input.canvasId)
     const nodes = listNodes(this.db, input.canvasId)
+    // before 坐标来自数据库读取（不是 AI 或 Renderer 猜的）
+    const beforeById = new Map(nodes.map((node) => [node.id, { x: node.positionX, y: node.positionY }]))
     const occupied: Rect[] = [
       ...listNotes(this.db, input.canvasId).map((note) => ({
         x: note.positionX,
@@ -273,7 +387,18 @@ export class CanvasService {
       input.canvasId,
       results.map((item) => ({ id: item.id, positionX: item.x, positionY: item.y }))
     )
+    // 只有真实发生位移的节点才进事件；布局结果与原位重合的节点不发
+    const moves: CanvasActivityMove[] = []
+    for (const item of results) {
+      const before = beforeById.get(item.id)
+      if (before && (before.x !== item.x || before.y !== item.y)) {
+        moves.push({ nodeId: item.id, fromX: before.x, fromY: before.y, toX: item.x, toY: item.y })
+      }
+    }
     if (results.length > 0) this.events.emit('canvas')
+    if (moves.length > 0) {
+      this.publishActivity(trigger, input.canvasId, { kind: 'nodes_arranged', moves })
+    }
     return {
       moved: results.length,
       nodes: results.map((item) => ({ node_id: item.id, position_x: item.x, position_y: item.y }))

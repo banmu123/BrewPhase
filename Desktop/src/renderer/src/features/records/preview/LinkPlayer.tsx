@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { embedURL, youtubeEmbedHostPath } from '@shared/link-embed'
 import { parseLink } from '@shared/link-parser'
 import { useI18n } from '../../../i18n'
-import { api } from '../../../shared/api'
+import { useEmbedHostOrigin } from '../../../shared/use-embed-host-origin'
 import type { RecordPreview } from './preview-model'
 
 /**
@@ -26,16 +26,8 @@ export function LinkPlayer(props: { preview: RecordPreview }) {
   // YouTube 错误 153 修复：打包版的渲染进程是 file://（null origin），YouTube
   // 直接拒播。主进程起了一个回环包装页主机（http origin + 播放器 origin 参数），
   // YouTube 播放器改走包装页；embed host 未运行时回退直链（行为回到旧现状）。
-  const [embedHostOrigin, setEmbedHostOrigin] = useState<string | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    void api.app.info().then((info) => {
-      if (!cancelled) setEmbedHostOrigin(info.embedHostOrigin)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [])
+  // 与 Canvas 节点播放器共用同一个 hook（模块级缓存：多处挂载只发一次 IPC）。
+  const embedHostOrigin = useEmbedHostOrigin()
 
   const src = useMemo(() => {
     if (platform === 'youtube' && embedHostOrigin) {

@@ -1168,19 +1168,24 @@ textarea {
   margin-bottom: 22px;
 }
 
-/* 编辑式 Masonry：列数由理想列宽决定，窄窗口自然降到 1–2 列 */
+/* 编辑式 Masonry：按卡片真实高度跨行，下一张自动落进最短的列。
+   列数由理想列宽决定，窄窗口自然降到 1–2 列。 */
 .record-masonry {
-  columns: 4 216px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
+  grid-auto-rows: 8px;
   column-gap: 18px;
+  align-items: start;
+}
+
+.record-masonry .masonry-item {
+  min-width: 0;
 }
 
 .record-masonry .record-tile {
-  /* 必须是块级 flex：inline-flex 会被 Chromium 的多列平衡器当成行内内容，
-     只填充前几列（右侧大片留白）；块级盒才能正确分发到每一列。 */
   display: flex;
   width: 100%;
-  margin: 0 0 18px;
-  break-inside: avoid;
+  margin: 0;
 }
 
 .record-tile {
@@ -1215,10 +1220,11 @@ textarea {
     var(--shadow-hover);
 }
 
-/* 载体决定媒体区的形状：图片 4:3、链接与视频 16:9、文字随内容自然生长 */
+/* 媒体区统一 16:9（本地图片 cover 裁切），避免图片卡比平台卡高一截；
+   文字内容型预览随内容自然生长，见下方 --text / :has(.preview-media--auto)。 */
 .record-tile__media {
   height: auto;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 16 / 9;
   background: var(--well);
   display: flex;
   align-items: center;
@@ -1232,9 +1238,10 @@ textarea {
   aspect-ratio: 16 / 9;
 }
 
-/* GitHub / X / 文字这类内容型预览（preview-media--auto）随内容生长：
-   固定比例会把 min-height 132px 的内容卡裁掉。:has 特异度高于上面的修饰类。 */
-.record-tile__media:has(.preview-media--auto) {
+/* GitHub / X 这类内容型预览（preview-media--auto）随内容生长：
+   固定比例会把 min-height 132px 的内容卡裁掉。文字卡（--text）例外：
+   它也需要和其他卡片底部对齐，统一走 16:9 + 裁切。 */
+.record-tile__media:has(.preview-media--auto):not(.record-tile__media--text) {
   aspect-ratio: auto;
 }
 
@@ -1632,11 +1639,18 @@ textarea {
 }
 
 .record-tile__media--text {
-  aspect-ratio: auto;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
   background: var(--cream);
   padding: 14px 16px;
   align-items: flex-start;
   justify-content: flex-start;
+}
+
+/* 文字预览铺满固定媒体区，别再按 min-height 132px 把卡片往下顶 */
+.record-tile__media--text .preview-media--auto {
+  height: 100%;
+  min-height: 0;
 }
 
 .record-tile__excerpt {
@@ -1706,8 +1720,20 @@ textarea {
   border-radius: var(--radius-large);
   background: var(--card);
   box-shadow: var(--shadow-panel);
-  padding: 16px 22px 28px;
+  /* 上内边距交给 .float-panel__header 自己承担：sticky 头部必须贴着面板顶边，
+     否则滚动内容会从头部上方那条 padding 缝里透出来。 */
+  padding: 0 22px 28px;
   animation: float-panel-in 0.18s ease;
+}
+
+/* 关闭键固定在浮层顶部：内容再长也不会把它滚出视口。
+   不透明背景从面板顶边开始，内部 padding 保持按钮原来的视觉位置。 */
+.float-panel__header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--card);
+  padding: 16px 0 8px;
 }
 
 @keyframes float-panel-in {
@@ -2004,6 +2030,174 @@ textarea {
   .canvas-hud {
     bottom: 78px;
   }
+}
+
+/* AI Activity（Phase 1）：MCP 整理操作的事实流。与 canvas-hud 同一胶囊
+   语言：白卡、hairline 边、轻阴影；默认折叠为右上角小胶囊，展开后
+   最多约 300px 高的列表，不遮挡画布主体。 */
+.activity-panel {
+  position: absolute;
+  z-index: 6;
+  right: 20px;
+  top: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 320px;
+}
+
+.activity-panel__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  box-shadow: var(--shadow-lifted);
+  color: var(--ink-soft);
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.activity-panel__toggle:hover {
+  background: var(--well);
+  color: var(--ink);
+}
+
+.activity-panel__brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--espresso, #3a3230);
+  color: var(--card, #fff);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.activity-panel__count {
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-panel__arrow {
+  font-size: 9px;
+  color: var(--ink-soft);
+}
+
+.activity-panel__body {
+  margin-top: 8px;
+  width: 300px;
+  max-height: 300px;
+  overflow: auto;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lifted);
+}
+
+.activity-panel__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.activity-panel__title {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.activity-panel__summary {
+  font-size: 11px;
+  color: var(--ink-soft);
+  text-align: right;
+}
+
+.activity-panel__empty {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.activity-panel__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.activity-panel__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  border-radius: 9px;
+  text-align: left;
+  color: var(--ink);
+  transition: background 0.14s ease;
+}
+
+.activity-panel__item:hover {
+  background: var(--well);
+}
+
+.activity-panel__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 6px;
+  background: var(--well);
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
+.activity-panel__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.activity-panel__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 10px;
+  color: var(--ink-soft);
+}
+
+.activity-panel__status {
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--ink-soft);
+}
+
+.activity-panel__time {
+  font-variant-numeric: tabular-nums;
 }
 
 .canvas-empty {
@@ -3507,6 +3701,29 @@ textarea {
   background: rgba(0, 0, 0, 0.55);
   color: #fff;
   font-size: 13px;
+}
+
+/* EmbedHost 不可用（打包版直链）时的明确提示：浮在播放器顶部，
+   绝对定位以免挤压 iframe 的 100% 高度。 */
+.node-play-surface__hint {
+  position: absolute;
+  left: 8px;
+  right: 46px;
+  top: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--media-control);
+  color: var(--media-control-ink);
+  font-size: var(--fs-caption);
+  line-height: 1.35;
+}
+
+.node-play-surface__hint .button {
+  flex: none;
 }
 
 .node-play-surface__error {
