@@ -27,6 +27,7 @@ import {
 } from '@shared/canvas-playback'
 import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
 import { getCanvasEdgeGeometry } from '@shared/domain/canvas-edge-geometry'
+import { linkCoverHeight } from '@shared/domain/canvas-card-layout'
 import { liveDrag } from './canvas-live-drag'
 import { edgePulses, prefersReducedMotion, pulseDots, pulsePhase } from './canvas-edge-pulse'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
@@ -2953,10 +2954,9 @@ function LinkCardBody(props: {
 }) {
   const { node, image, colors } = props
   const { t } = useI18n()
-  // 封面占比：有图时 58%（比旧版 46% 更贴近「视频卡」的观感，上限 180 让
-  // 拉高的卡片也能用上大图）；**没有封面时不留空白色块**——正文自然从顶部
-  // 排起，避免出现一块什么都没有的米色区域。
-  const coverHeight = props.hasCover ? Math.max(64, Math.min(180, node.height * 0.58)) : 0
+  // 封面占比与下限/上限统一在 `shared/domain/canvas-card-layout`：渲染与 E2E
+  // 读同一份常量。没有封面时返回 0——**不留空白色块**，正文从顶部排起。
+  const coverHeight = linkCoverHeight(node.height, props.hasCover)
   const bodyTop = coverHeight
   const bodyHeight = node.height - coverHeight
   const host = node.recordSourceName || providerHostOf(node)

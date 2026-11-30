@@ -8,6 +8,7 @@ import Database from 'better-sqlite3'
 import { Client } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { migrations } from '../../src/main/database/migrations'
+import { linkCoverHeight } from '../../src/shared/domain/canvas-card-layout'
 
 /**
  * Canvas 视频节点播放（P0）——真实 Electron + 真实 EmbedHost：
@@ -225,7 +226,8 @@ async function selectNode(page: Page, node: SeededNode): Promise<void> {
  */
 async function clickPlayBadge(page: Page, node: SeededNode, carrier: 'link' | 'video'): Promise<void> {
   await page.waitForTimeout(520)
-  const coverHeight = Math.max(56, Math.min(140, NODE_H * 0.46))
+  // 与实现同源（shared/domain/canvas-card-layout）：改比例时这里自动跟上
+  const coverHeight = linkCoverHeight(NODE_H, true)
   const centerY = carrier === 'link' ? coverHeight / 2 : NODE_H / 2
   const point = await worldToScreen(page, { x: node.x + NODE_W / 2, y: node.y + centerY })
   await page.mouse.click(point.x, point.y)
