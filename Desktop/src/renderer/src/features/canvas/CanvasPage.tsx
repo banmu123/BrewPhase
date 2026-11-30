@@ -2718,7 +2718,8 @@ function CanvasNodeShape(props: {
   )
   // 没有本地预览（同步来的链接、尚未生成缩略图的视频）→ 用记录自带的远程封面。
   // Records 列表一直这么显示；Canvas 卡片此前只读本地文件，所以只剩空占位。
-  const remoteImage = useRemoteImage(coverDisabled || localImage ? null : coverURLOf(node))
+  const remoteCoverURL = coverDisabled || localImage ? null : coverURLOf(node)
+  const remoteImage = useRemoteImage(remoteCoverURL)
   const image = localImage ?? remoteImage
   const colors = themeColors()
   const radius = 14
@@ -2785,6 +2786,7 @@ function CanvasNodeShape(props: {
         <LinkCardBody
           node={node}
           image={image}
+          hasCover={image !== null || remoteCoverURL !== null}
           isPlaying={isPlaying}
           canPlay={playback === 'embed'}
           colors={colors}
@@ -2939,6 +2941,8 @@ function MediaCover(props: {
 function LinkCardBody(props: {
   node: CanvasNodeWithRecord
   image: HTMLImageElement | null
+  /** 是否预留封面区：有本地预览或远程封面 URL 时为 true（加载中也不跳版）。 */
+  hasCover: boolean
   isPlaying: boolean
   canPlay: boolean
   colors: ReturnType<typeof themeColors>
@@ -2949,7 +2953,10 @@ function LinkCardBody(props: {
 }) {
   const { node, image, colors } = props
   const { t } = useI18n()
-  const coverHeight = Math.max(56, Math.min(140, node.height * 0.46))
+  // 封面占比：有图时 58%（比旧版 46% 更贴近「视频卡」的观感，上限 180 让
+  // 拉高的卡片也能用上大图）；**没有封面时不留空白色块**——正文自然从顶部
+  // 排起，避免出现一块什么都没有的米色区域。
+  const coverHeight = props.hasCover ? Math.max(64, Math.min(180, node.height * 0.58)) : 0
   const bodyTop = coverHeight
   const bodyHeight = node.height - coverHeight
   const host = node.recordSourceName || providerHostOf(node)
@@ -3020,12 +3027,12 @@ function LinkCardBody(props: {
           listening={false}
         />
 
-        {node.recordSummary && bodyHeight > 96 && (
+        {node.recordSummary && bodyHeight > 88 && (
           <Text
             x={13}
             y={bodyTop + 66}
             width={node.width - 26}
-            height={bodyHeight - 66 - noteReserve - 8}
+            height={Math.max(0, bodyHeight - 66 - noteReserve - 8)}
             text={node.recordSummary}
             fontSize={10.5}
             fontFamily={KONVA_FONT}
@@ -3094,7 +3101,7 @@ function LinkCardBody(props: {
           onTogglePlay={props.onTogglePlay}
           node={node}
           small
-          centerY={coverHeight / 2}
+          centerY={coverHeight > 0 ? coverHeight / 2 : undefined}
           colors={colors}
         />
       )}
