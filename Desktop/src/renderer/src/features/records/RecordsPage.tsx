@@ -482,17 +482,18 @@ export function RecordsPage() {
           {panelOpen && selected && (
           <aside className="float-panel" role="dialog" aria-label={t.records.detail.ariaLabel}>
               <>
+                {/* 关闭键放在面板顶层：sticky 才能在整个浮层滚动期间一直可见 */}
+                <div className="row row--between float-panel__header">
+                  <span className="overline" style={{ margin: 0 }}>{t.records.carrier[selected.carrier]}</span>
+                  <button
+                    className="button button--ghost"
+                    aria-label={t.records.detail.close}
+                    onClick={() => setPanelOpen(false)}
+                  >
+                    ✕
+                  </button>
+                </div>
                 <div className="record-side__detail">
-                  <div className="row row--between">
-                    <span className="overline" style={{ margin: 0 }}>{t.records.carrier[selected.carrier]}</span>
-                    <button
-                      className="button button--ghost"
-                      aria-label={t.records.detail.close}
-                      onClick={() => setPanelOpen(false)}
-                    >
-                      ✕
-                    </button>
-                  </div>
                   <h2 className="detail-title">{recordDisplayTitle(selected) || t.records.untitled}</h2>
                   <div className="detail-meta">
                     <span>{formatDate(selected.createdAt)}</span>

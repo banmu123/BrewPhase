@@ -1720,8 +1720,20 @@ textarea {
   border-radius: var(--radius-large);
   background: var(--card);
   box-shadow: var(--shadow-panel);
-  padding: 16px 22px 28px;
+  /* 上内边距交给 .float-panel__header 自己承担：sticky 头部必须贴着面板顶边，
+     否则滚动内容会从头部上方那条 padding 缝里透出来。 */
+  padding: 0 22px 28px;
   animation: float-panel-in 0.18s ease;
+}
+
+/* 关闭键固定在浮层顶部：内容再长也不会把它滚出视口。
+   不透明背景从面板顶边开始，内部 padding 保持按钮原来的视觉位置。 */
+.float-panel__header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--card);
+  padding: 16px 0 8px;
 }
 
 @keyframes float-panel-in {
