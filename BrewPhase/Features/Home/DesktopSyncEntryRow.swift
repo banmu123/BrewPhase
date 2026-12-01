@@ -49,17 +49,14 @@ struct DesktopSyncEntryRow: View {
         return false
     }
 
-    /// 生产路径读 Keychain；只有带 `-BrewPhaseScreen` 的 UI inspection 才
-    /// 回退到展示用设备（与 DesktopSyncView 同一份数据），方便截图验收。
-    private var pairedDevice: (host: String, port: Int, deviceId: String, token: String)? {
-        sync.pairedDevice() ?? SyncInspection.placeholderDevice
+    /// 只认 `SyncManager.connection` 这一份可观察状态；
+    /// 带 `-BrewPhaseScreen` 的 UI inspection 才回退到展示用设备。
+    private var pairedDevice: PairedDesktop? {
+        sync.connection.desktop ?? SyncInspection.placeholderDesktop
     }
 
     private var deviceName: String {
-        if let inspection = SyncInspection.deviceName, sync.pairedDevice() == nil {
-            return inspection
-        }
-        let stored = SyncKeychain.string(forKey: "desktop.deviceName") ?? ""
+        let stored = pairedDevice?.deviceName ?? ""
         return stored.isEmpty ? "BrewPhase Desktop" : stored
     }
 

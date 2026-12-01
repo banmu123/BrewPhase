@@ -7,6 +7,8 @@ export const sync = {
   pairNew: '连接新设备',
   running: (port: number, address: string) => `运行中 · 端口 ${port} · ${address}`,
   startFailed: '服务未能启动',
+  startFailedDetail: (reason: string) => `服务未能启动：${reason}`,
+  partialBind: (count: number) => `另有 ${count} 个网卡地址未能监听，不影响已就绪的地址。`,
   pairing: {
     alt: '配对二维码',
     scanHint: '用移动设备上的 BrewPhase 扫码',

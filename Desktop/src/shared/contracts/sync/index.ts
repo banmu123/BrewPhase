@@ -14,7 +14,12 @@ export type SyncStatus = {
   enabled: boolean
   running: boolean
   port: number | null
+  /** **实际监听成功**的地址；未运行时为空数组，不再是候选地址。 */
   addresses: string[]
+  /** 本次启动绑定失败的地址与原因（部分成功时非空）。 */
+  failedAddresses: Array<{ address: string; reason: string }>
+  /** 启动失败的可诊断原因；正常运行时为 null。 */
+  startError: string | null
   desktopDeviceId: string
   desktopDeviceName: string
   pairing: { qrText: string; qrDataUrl: string; expiresAt: number } | null

@@ -109,6 +109,17 @@ enum SyncInspection {
         guard requested else { return nil }
         return "Studio MacBook Pro"
     }
+
+    /// 统一连接状态用的展示设备（不含 token）。
+    static var placeholderDesktop: PairedDesktop? {
+        guard let device = placeholderDevice else { return nil }
+        return PairedDesktop(
+            host: device.host,
+            port: device.port,
+            deviceId: device.deviceId,
+            deviceName: deviceName ?? ""
+        )
+    }
 }
 
 enum DebugLaunch {

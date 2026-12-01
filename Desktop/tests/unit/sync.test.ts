@@ -671,7 +671,9 @@ describe('HTTP 路由 wire format（与 iOS 客户端逐字段对齐）', () => 
     expect(response.status).toBe(200)
     const payload = (await response.json()) as { service: string; protocolVersion: number }
     expect(payload.service).toBe('brewphase-sync')
-    expect(payload.protocolVersion).toBe(1)
+    // 必须与 iOS `SyncManager.protocolVersion` 相等（当前为 2）：
+    // 这里曾经是 1，导致同一 Wi-Fi 下 iOS 探测永远判「版本不匹配」。
+    expect(payload.protocolVersion).toBe(2)
   })
 
   it('/api/pair 收 iOS 客户端形状的 body（pairingCode 字段）→ 200，响应字段与 PairResponse 对齐', async () => {
@@ -692,7 +694,7 @@ describe('HTTP 路由 wire format（与 iOS 客户端逐字段对齐）', () => 
     expect(payload.deviceId.startsWith('bp_ios_')).toBe(true)
     expect(payload.desktopDeviceId).toBe('bp_desk_test')
     expect(payload.desktopDeviceName.length).toBeGreaterThan(0)
-    expect(payload.protocolVersion).toBe(1)
+    expect(payload.protocolVersion).toBe(2)
   })
 
   it('GET /api/sync/media/offset 拒绝 unsafe name（路径穿越防护）', async () => {

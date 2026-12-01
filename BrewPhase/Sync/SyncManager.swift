@@ -21,6 +21,12 @@ final class SyncManager: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .idle
+    /// 连接的唯一可观察状态源：所有界面只认它，不再各自读 Keychain。
+    @Published private(set) var connection: SyncConnectionState = .unpaired
+    /// 远端撤销/清理是否还在进行（本地已经解除完成；UI 用它显示「正在通知 Mac」）。
+    @Published private(set) var remoteUnpairInProgress = false
+    /// 最近一次配对尝试的逐地址诊断。
+    @Published private(set) var lastPairingDiagnostics: [PairingHostAttempt] = []
     @Published private(set) var lastSyncAt: Date?
     /// 最近一次同步的具体失败原因（供界面显示与排障）。
     @Published private(set) var lastFailedReasons: [String] = []
@@ -39,22 +45,62 @@ final class SyncManager: ObservableObject {
     static let shared = SyncManager()
 
     private let defaults: UserDefaults
+    private let credentials: SyncCredentialStore
     private static let baselineKey = "sync.baseline.v1"
     private static let lastSyncKey = "sync.lastSyncAt"
+    /// 生产路径使用的 Keychain 键（测试注入内存实现时同一套键名）。
+    static let credentialKeys = [
+        "desktop.token", "desktop.host", "desktop.port",
+        "desktop.deviceId", "desktop.deviceName", "desktop.certFingerprint"
+    ]
 
     /// 同一时刻只跑一轮：自动推送与手动「立即同步」会撞车。
     private var isRunning = false
+    /// 操作代次：解除配对时 +1。任何持有旧代次的同步任务都必须停止写状态
+    /// ——否则「解除过程中正在跑的同步」回来会把 phase 改成 done/failed，
+    /// 首页入口又会显示已配对或同步失败。
+    private var operationEpoch = 0
     /// 待执行的自动推送（窗口内合并，见 `scheduleAutoSync`）。
     private var autoPushTask: Task<Void, Never>?
+    /// 远端解除配对的执行体。生产为 nil（走真实网络）；测试注入它来模拟
+    /// 「不可达 / wipe 失败 / revoke 失败」，不依赖真机与局域网。
+    var remoteUnpairHook: ((_ client: SyncNetworkClient, _ wipeRemote: Bool) async -> [String])?
     /// 前台恢复触发的轻量拉取节流：避免页面切换导致频繁全量同步。
     private var lastForegroundPullAt: Date?
     private static let foregroundPullThrottle: TimeInterval = 30
 
     private static let chunkSize = 256 * 1024
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        credentials: SyncCredentialStore = KeychainCredentialStore()
+    ) {
         self.defaults = defaults
+        self.credentials = credentials
         lastSyncAt = defaults.object(forKey: Self.lastSyncKey) as? Date
+        connection = Self.connection(from: credentials)
+    }
+
+    /// 从凭据推导展示状态：缺 host/port/token 任何一项都视为未配对。
+    private static func connection(from store: SyncCredentialStore) -> SyncConnectionState {
+        guard let host = store.string(forKey: "desktop.host"), !host.isEmpty,
+              let portText = store.string(forKey: "desktop.port"), let port = Int(portText),
+              let token = store.string(forKey: "desktop.token"), !token.isEmpty else {
+            return .unpaired
+        }
+        return .paired(PairedDesktop(
+            host: host,
+            port: port,
+            deviceId: store.string(forKey: "desktop.deviceId") ?? "",
+            deviceName: store.string(forKey: "desktop.deviceName") ?? ""
+        ))
+    }
+
+    /// 回到前台 / 页面重新出现时校准状态：Keychain 是真相，缺失即未配对。
+    func refreshConnectionState() {
+        guard !remoteUnpairInProgress else { return }
+        let current = Self.connection(from: credentials)
+        if current != connection { connection = current }
     }
 
     // MARK: - 界面辅助
@@ -122,11 +168,12 @@ final class SyncManager: ObservableObject {
     }
 
     func pairedDevice() -> (host: String, port: Int, deviceId: String, token: String)? {
-        guard let host = SyncKeychain.string(forKey: "desktop.host"),
-              let portText = SyncKeychain.string(forKey: "desktop.port"),
+        guard let host = credentials.string(forKey: "desktop.host"),
+              let portText = credentials.string(forKey: "desktop.port"),
               let port = Int(portText),
-              let token = SyncKeychain.string(forKey: "desktop.token") else { return nil }
-        return (host, port, SyncKeychain.string(forKey: "desktop.deviceId") ?? "", token)
+              let token = credentials.string(forKey: "desktop.token"),
+              !host.isEmpty, !token.isEmpty else { return nil }
+        return (host, port, credentials.string(forKey: "desktop.deviceId") ?? "", token)
     }
 
     // MARK: - 配对
@@ -138,62 +185,108 @@ final class SyncManager: ObservableObject {
     @discardableResult
     func pair(with link: SyncPairingLink, deviceName: String) async throws -> PairResponse {
         guard link.expiresAt > Date() else {
+            connection = .unpaired
             throw SyncError.pairingCodeExpired
         }
-        // 连通性探测：逐一 GET /api/status，验证 service 与 protocolVersion。
+        // 配对阶段：指纹来自二维码（尚未入 Keychain），探测 + 配对都据它 pin。
+        // 缺指纹直接拒绝——不允许「没有 pinning 也连一下试试」。
+        guard let fingerprint = link.certFingerprint, !fingerprint.isEmpty else {
+            connection = .unpaired
+            throw SyncError.missingCertificateFingerprint
+        }
+
+        connection = .pairing
+        lastPairingDiagnostics = []
+        var attempts: [PairingHostAttempt] = []
         var reachableHost: String?
-        var tried: [String] = []
+
+        // 逐地址诊断：以前用 `try?` 把每个地址的真实错误吞掉，用户只得到
+        // 一句「无法连接」。现在每个候选都留下「耗时 + 具体原因」。
         for candidate in link.candidateHosts {
-            tried.append(candidate)
-            // 配对阶段：指纹来自二维码（尚未入 Keychain），探测 + 配对都据它 pin。
-            guard let fingerprint = link.certFingerprint, !fingerprint.isEmpty else {
-                throw SyncError.missingCertificateFingerprint
-            }
+            let started = Date()
             let probe = SyncNetworkClient(
                 host: candidate,
                 port: link.port,
                 token: nil,
                 certFingerprint: fingerprint,
-                timeout: 2.0
+                timeout: 2.5
             )
-            if let status = try? await probe.serviceStatus(),
-               status.service == "brewphase-sync",
-               status.protocolVersion == Self.protocolVersion {
+            do {
+                let status = try await probe.serviceStatus()
+                let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+                if status.service != "brewphase-sync" {
+                    attempts.append(PairingHostAttempt(
+                        host: candidate, port: link.port,
+                        outcome: L("服务标识不匹配（返回 %@）", status.service),
+                        elapsedMs: elapsed, selected: false))
+                    continue
+                }
+                if status.protocolVersion != Self.protocolVersion {
+                    attempts.append(PairingHostAttempt(
+                        host: candidate, port: link.port,
+                        outcome: L("协议版本不兼容（桌面 %@ / 本机 %@）",
+                                   String(status.protocolVersion), String(Self.protocolVersion)),
+                        elapsedMs: elapsed, selected: false))
+                    continue
+                }
+                attempts.append(PairingHostAttempt(
+                    host: candidate, port: link.port,
+                    outcome: L("可用，已选为配对地址"),
+                    elapsedMs: elapsed, selected: true))
                 reachableHost = candidate
                 break
+            } catch {
+                let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+                attempts.append(PairingHostAttempt(
+                    host: candidate, port: link.port,
+                    outcome: Self.describeConnectionError(error),
+                    elapsedMs: elapsed, selected: false))
             }
         }
+        lastPairingDiagnostics = attempts
+
         guard let host = reachableHost else {
-            throw SyncError.desktopUnreachable(tried)
+            connection = .unpaired
+            throw SyncError.noReachableDesktop(attempts)
         }
         var confirmed = link
         confirmed.host = host
-        let client = SyncNetworkClient(host: host, port: link.port, token: nil, certFingerprint: link.certFingerprint)
-        let response = try await client.pair(pairingCode: confirmed.pairingCode, deviceName: deviceName)
+        let client = SyncNetworkClient(host: host, port: link.port, token: nil, certFingerprint: fingerprint)
+        let response: PairResponse
+        do {
+            response = try await client.pair(pairingCode: confirmed.pairingCode, deviceName: deviceName)
+        } catch {
+            connection = .unpaired
+            // 已确认地址可达但兑换失败：配对码失效 / 被拒 / 响应异常。
+            throw SyncError.pairingExchangeFailed(Self.describeConnectionError(error))
+        }
         guard response.protocolVersion == Self.protocolVersion else {
+            connection = .unpaired
             throw SyncError.protocolMismatch
         }
         // 凭据逐项落 Keychain；任一失败清理全部，绝不留「半配对」状态（§5）。
-        let credentials: [(key: String, value: String)] = [
+        let items: [(key: String, value: String)] = [
             ("desktop.token", response.token),
             ("desktop.host", host),
             ("desktop.port", String(link.port)),
             ("desktop.deviceId", response.deviceId),
             ("desktop.deviceName", confirmed.deviceName),
             // TLS 证书指纹：之后的每一次连接都用它做 pinning（撤销配对时一并清除）。
-            ("desktop.certFingerprint", link.certFingerprint ?? "")
+            ("desktop.certFingerprint", fingerprint)
         ]
         var written: [String] = []
-        for credential in credentials {
-            guard SyncKeychain.set(credential.value, forKey: credential.key) else {
-                for key in credentials.map(\.key) { SyncKeychain.set(nil, forKey: key) }
+        for item in items {
+            guard credentials.set(item.value, forKey: item.key) else {
+                for key in items.map(\.key) { credentials.set(nil, forKey: key) }
+                connection = .unpaired
                 throw SyncError.keychainWriteFailed
             }
-            written.append(credential.key)
+            written.append(item.key)
         }
         // 回读校验：写进去的必须读得回来（Keychain 可靠性验收口径）。
-        for credential in credentials where SyncKeychain.string(forKey: credential.key) != credential.value {
-            for key in written { SyncKeychain.set(nil, forKey: key) }
+        for item in items where credentials.string(forKey: item.key) != item.value {
+            for key in written { credentials.set(nil, forKey: key) }
+            connection = .unpaired
             throw SyncError.keychainWriteFailed
         }
         // 新配对 = 新基线：对面可能换了台 Mac、也可能被清空过。
@@ -203,6 +296,13 @@ final class SyncManager: ObservableObject {
         defaults.removeObject(forKey: Self.lastSyncKey)
         lastSyncAt = nil
         phase = .idle
+        // 配对成功的同一刻发布 .paired：UI 不需要等下一次同步或界面刷新。
+        connection = .paired(PairedDesktop(
+            host: host,
+            port: link.port,
+            deviceId: response.deviceId,
+            deviceName: confirmed.deviceName
+        ))
         return response
     }
 
@@ -214,49 +314,110 @@ final class SyncManager: ObservableObject {
         case incomplete(notes: [String])
     }
 
-    /// 解除配对。顺序固定为：清空（可选）→ 撤销授权 → 清本地凭据。
+    /// 解除配对。**local-first**：先立即断开本机，再用凭据快照做远端善后。
     ///
-    /// 撤销授权必须排在清空之后：token 一旦撤销，wipe 就再也发不出去了。
-    /// 两步都是尽力而为，但本地凭据最后一定会清——用户要断开就必须能断开。
+    /// 旧实现先 await 远端、最后才清 Keychain：网络一慢，界面就停在「已配对」，
+    /// 用户以为没生效，往往再点一次。现在的顺序：
+    /// 1. 快照凭据（远端撤销还要用）；2. 取消排队的自动推送；3. 代次 +1
+    /// （旧同步任务从此不得写状态）；4. 立即清本地并发布 `.unpaired`；
+    /// 5. 用快照尽力做 wipe / revoke，失败只提示「Mac 端可能仍保留授权」。
+    ///
+    /// 远端无论成功、失败还是超时，都**不会**把本地恢复成已配对。
     @discardableResult
     func unpair(wipeRemote: Bool) async -> UnpairOutcome {
-        var notes: [String] = []
-        if let device = pairedDevice() {
-            let client = SyncNetworkClient(
-                host: device.host,
-                port: device.port,
-                token: device.token,
-                certFingerprint: SyncKeychain.string(forKey: "desktop.certFingerprint"),
-                timeout: 8
-            )
+        let snapshot = pairedDevice()
+        let fingerprint = credentials.string(forKey: "desktop.certFingerprint")
+
+        autoPushTask?.cancel()
+        autoPushTask = nil
+        // 旧任务持有的代次从此失效：它们回来时不会再写 phase / 基线 / 游标。
+        operationEpoch &+= 1
+
+        connection = .unpairing
+        clearLocalCredentials()
+        // 本地已真正断开：立刻发布未配对，UI 马上回到「连接桌面端」。
+        connection = .unpaired
+
+        guard let snapshot else { return .clean }
+
+        remoteUnpairInProgress = true
+        defer { remoteUnpairInProgress = false }
+
+        let client = SyncNetworkClient(
+            host: snapshot.host,
+            port: snapshot.port,
+            token: snapshot.token,
+            certFingerprint: fingerprint,
+            timeout: 8
+        )
+        let notes: [String]
+        if let remoteUnpairHook {
+            notes = await remoteUnpairHook(client, wipeRemote)
+        } else {
+            var collected: [String] = []
             if wipeRemote {
                 do {
                     try await client.wipeSyncedContent()
                 } catch {
-                    notes.append(L("Mac 上的同步内容没能清空：%@", error.localizedDescription))
+                    // wipe 失败不能阻止继续撤销授权：两件事后果不同。
+                    collected.append(L("Mac 上的同步内容没能清空：%@", error.localizedDescription))
                 }
             }
             do {
                 try await client.revokeDevice()
             } catch {
-                notes.append(
-                    L("Mac 上仍保留这台手机的授权：%@。可在 Mac 的「设置 → 设备同步」里撤销。", error.localizedDescription)
+                collected.append(
+                    L("本机已解除配对，但 Mac 上可能仍保留这台设备的授权：%@。可在 Mac 的「设置 → 设备同步」里撤销。",
+                      error.localizedDescription)
                 )
             }
+            notes = collected
         }
-        clearLocalCredentials()
+        // 远端失败也保持未配对——这里刻意不碰 connection。
         return notes.isEmpty ? .clean : .incomplete(notes: notes)
     }
 
+    /// 只清本地（Keychain / 基线 / 入站游标 / 上次同步时间），不改连接状态。
+    /// 调用方负责在合适的时机发布 `.unpaired`，避免中间态被误读。
     private func clearLocalCredentials() {
-        for key in ["desktop.token", "desktop.host", "desktop.port", "desktop.deviceId", "desktop.deviceName", "desktop.certFingerprint"] {
-            SyncKeychain.set(nil, forKey: key)
-        }
+        for key in Self.credentialKeys { credentials.set(nil, forKey: key) }
         baseline = [:]
         CoffeeLogInboundStore.clear(defaults: defaults)
         defaults.removeObject(forKey: Self.lastSyncKey)
         lastSyncAt = nil
         phase = .idle
+    }
+
+    /// 把连接错误翻译成用户能行动的一句话（配对诊断与配对兑换共用）。
+    static func describeConnectionError(_ error: Error) -> String {
+        if let client = error as? SyncNetworkClient.ClientError {
+            switch client {
+            case .http(let status, let message):
+                if status == 401 { return L("认证失败或配对码无效（401）") }
+                if status == 400 { return L("请求被拒绝（400）：%@", message) }
+                return L("服务返回 %@：%@", String(status), message)
+            case .invalidResponse:
+                return L("服务响应无法解析")
+            }
+        }
+        let ns = error as NSError
+        switch ns.code {
+        case NSURLErrorTimedOut:
+            return L("连接超时")
+        case NSURLErrorCannotConnectToHost:
+            return L("端口无法连接（服务未运行或被防火墙拦截）")
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+            return L("地址不可达")
+        case NSURLErrorNetworkConnectionLost:
+            return L("连接中断")
+        case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorCancelled:
+            // pinning 失败时我们主动 cancel challenge，URLSession 会以这些码返回。
+            return L("TLS 证书指纹校验未通过")
+        case NSURLErrorNotConnectedToInternet:
+            return L("设备未联网")
+        default:
+            return error.localizedDescription
+        }
     }
 
     // MARK: - 自动推送
@@ -267,7 +428,7 @@ final class SyncManager: ObservableObject {
     /// 2 秒足够把一次连续编辑合并。App 退到后台会被系统挂起，
     /// 没跑成的那一轮由下一次编辑或用户手动同步补上。
     func scheduleAutoSync(context: ModelContext) {
-        guard pairedDevice() != nil else { return }
+        guard connection.isPaired else { return }
         autoPushTask?.cancel()
         autoPushTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -279,7 +440,10 @@ final class SyncManager: ObservableObject {
     /// App 进入前台 / 冷启动时的受控同步：复用同一个 `syncNow`，不建第二套实例。
     /// 节流只作用于「无本地编辑」的前台拉取；手动同步与自动推送不受影响。
     func syncOnForeground(context: ModelContext) async {
-        guard pairedDevice() != nil else { return }
+        // 回到前台先按 Keychain 校准一次，再决定要不要同步：
+        // 在别处（系统设置清数据等）导致的凭据变化也能被纠正。
+        refreshConnectionState()
+        guard connection.isPaired else { return }
         if let last = lastForegroundPullAt,
            Date().timeIntervalSince(last) < Self.foregroundPullThrottle {
             return
@@ -296,9 +460,11 @@ final class SyncManager: ObservableObject {
         guard !isRunning else { return }
         isRunning = true
         defer { isRunning = false }
+        // 代次快照：解除配对会 +1，之后本任务任何写状态的动作都必须停下。
+        let epoch = operationEpoch
         do {
-            guard let device = pairedDevice() else {
-                phase = .failed("还没有配对的桌面端")
+            guard connection.isPaired, let device = pairedDevice() else {
+                phase = .idle
                 return
             }
             phase = .preparing
@@ -308,9 +474,10 @@ final class SyncManager: ObservableObject {
                 host: device.host,
                 port: device.port,
                 token: device.token,
-                certFingerprint: SyncKeychain.string(forKey: "desktop.certFingerprint")
+                certFingerprint: credentials.string(forKey: "desktop.certFingerprint")
             )
             let manifest = try await client.manifest()
+            guard isCurrent(epoch) else { return }
 
             // ① Desktop → iOS 拉取（可选能力）。失败只记入 failed，不破坏出站。
             //    旧版桌面端没有 capabilities / changes 接口时跳过，原有 push 照常。
@@ -324,7 +491,8 @@ final class SyncManager: ObservableObject {
                     let ingested = try await pullCoffeeLogs(
                         client: client,
                         context: context,
-                        state: &inbound
+                        state: &inbound,
+                        epoch: epoch
                     )
                     pullApplied = ingested.applied
                     pullDeleted = ingested.deleted
@@ -334,6 +502,7 @@ final class SyncManager: ObservableObject {
                     lastFailedReasons.append("coffeeLog pull: \(error.localizedDescription)")
                 }
             }
+            guard isCurrent(epoch) else { return }
             CoffeeLogInboundStore.save(inbound, defaults: defaults)
 
             var builder = SyncSnapshotBuilder(context: context)
@@ -359,6 +528,8 @@ final class SyncManager: ObservableObject {
                         entityType: batch.entityType, upserts: upserts, deletes: deletes
                     )])
                 )
+                // 解除配对发生在请求途中：这次的响应与基线一概不采纳。
+                guard isCurrent(epoch) else { return }
                 applied += outcome.appliedCount
                 skipped += outcome.skippedCount
                 conflicts += outcome.conflictCount
@@ -384,21 +555,31 @@ final class SyncManager: ObservableObject {
             let missing = manifestResult.entries.isEmpty
                 ? []
                 : try await client.mediaManifest(manifestResult.entries).missing
+            guard isCurrent(epoch) else { return }
             for (index, entry) in missing.enumerated() {
+                guard isCurrent(epoch) else { return }
                 phase = .sendingMedia(index + 1, missing.count)
                 if try await uploadMedia(entry, builder: builder, client: client) == false {
                     mediaFailed += 1
                     failed += 1
                 }
             }
+            guard isCurrent(epoch) else { return }
             lastMediaStats = MediaStats(images: imageCount, videos: videoCount, failed: mediaFailed)
 
             lastSyncAt = Date()
             defaults.set(lastSyncAt, forKey: Self.lastSyncKey)
             phase = .done(applied: applied, skipped: skipped, conflicts: conflicts, failed: failed)
         } catch {
+            // 解除配对后旧任务的失败不能把界面改回「同步失败」。
+            guard isCurrent(epoch) else { return }
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    /// 当前任务是否仍有权写同步状态：代次没变、且仍处于已配对。
+    private func isCurrent(_ epoch: Int) -> Bool {
+        epoch == operationEpoch && connection.isPaired
     }
 
     /// 逐页拉取 Desktop CoffeeLog 变更并落库。
@@ -408,7 +589,8 @@ final class SyncManager: ObservableObject {
     private func pullCoffeeLogs(
         client: SyncNetworkClient,
         context: ModelContext,
-        state: inout CoffeeLogInboundState
+        state: inout CoffeeLogInboundState,
+        epoch: Int
     ) async throws -> CoffeeLogIngest.IngestResult {
         let pageSize = 50
         var total = CoffeeLogIngest.IngestResult()
@@ -421,6 +603,8 @@ final class SyncManager: ObservableObject {
             guardCount += 1
             if guardCount > 1000 { break }
             let page = try await client.pullCoffeeLogs(since: cursor, limit: pageSize)
+            // 解除配对后不得再推进入站游标或写本地数据。
+            guard isCurrent(epoch) else { return total }
             // 快照：入站应用会改 state，save 失败时必须连同 state 一起回滚，
             // 否则会留下「指纹记了、数据没落库」的幽灵状态。
             let stateBeforePage = state
@@ -440,6 +624,7 @@ final class SyncManager: ObservableObject {
             total.conflicts += pageResult.conflicts
             total.failures.append(contentsOf: pageResult.failures)
 
+            guard isCurrent(epoch) else { return total }
             // 只在数据保存成功后提交游标。
             state.cursor = page.nextSeq
             CoffeeLogInboundStore.save(state, defaults: defaults)
@@ -535,6 +720,10 @@ enum SyncError: LocalizedError {
     case certificateMismatch
     case pairingCodeExpired
     case desktopUnreachable([String])
+    /// 逐地址探测全部失败：错误里保留每个地址的具体原因与耗时。
+    case noReachableDesktop([PairingHostAttempt])
+    /// 地址可达但兑换配对码失败（配对码失效 / 被拒 / 响应异常）。
+    case pairingExchangeFailed(String)
     case protocolMismatch
     case keychainWriteFailed
 
@@ -543,6 +732,13 @@ enum SyncError: LocalizedError {
         case .pairingCodeExpired: return L("配对码已过期，请在桌面端重新生成")
         case .desktopUnreachable(let tried):
             return L("无法连接桌面端（已尝试 %@）。请确认 iPhone 与 Mac 在同一 Wi-Fi，桌面端同步已启用，且 Mac 防火墙允许 BrewPhase。", tried.joined(separator: L("、")))
+        case .noReachableDesktop(let attempts):
+            let detail = attempts
+                .map { L("%@：%@（%@ ms）", $0.endpoint, $0.outcome, String($0.elapsedMs)) }
+                .joined(separator: "\n")
+            return L("无法连接桌面端。逐个地址的结果：\n%@\n请确认 iPhone 与 Mac 在同一 Wi-Fi、桌面端同步正在运行；若地址已变，请在 Mac 上重新生成二维码。", detail)
+        case .pairingExchangeFailed(let reason):
+            return L("已找到桌面端，但配对失败：%@。请在桌面端重新生成二维码后重试。", reason)
         case .protocolMismatch: return L("桌面端版本不兼容，请把两端都更新到最新版")
         case .keychainWriteFailed: return L("配对凭据保存失败，请重试；若反复出现请检查系统设置")
         case .missingCertificateFingerprint: return L("二维码缺少证书指纹，请升级桌面端后重新扫码配对")

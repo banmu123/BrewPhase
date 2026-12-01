@@ -102,6 +102,12 @@ struct DesktopSyncView: View {
                 .padding(.top, Metric.Space.lg)
             pairingSection
                 .padding(.top, Metric.Space.xl)
+            // 逐地址诊断：连不上时告诉用户「每个地址分别发生了什么」，
+            // 而不是一句「无法连接桌面端」。
+            if !manager.lastPairingDiagnostics.isEmpty {
+                pairingDiagnostics
+                    .padding(.top, Metric.Space.md)
+            }
             downloadLink
                 .padding(.top, Metric.Space.sm)
             // 解除配对的结果（尤其是「远端没清成」）必须在断开之后还看得见。
@@ -112,6 +118,37 @@ struct DesktopSyncView: View {
             privacyFooter
                 .padding(.top, Metric.Space.sm)
         }
+    }
+
+    /// 候选地址逐条结果（只在最近一次配对尝试后显示）。
+    private var pairingDiagnostics: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionLabel(title: "连接诊断")
+            ForEach(manager.lastPairingDiagnostics) { attempt in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: attempt.selected ? "checkmark.circle.fill" : "xmark.circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(attempt.selected ? Palette.moss : Palette.inkFaint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: attempt.endpoint)
+                            .font(TypeScale.dataSmall)
+                            .foregroundStyle(Palette.ink)
+                        Text(LocalizedStringKey.alreadyLocalized(attempt.outcome))
+                            .font(TypeScale.micro)
+                            .foregroundStyle(Palette.inkFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 6)
+                    Text(verbatim: "\(attempt.elapsedMs) ms")
+                        .font(TypeScale.micro)
+                        .foregroundStyle(Palette.inkFaint)
+                }
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .background(RoundedRectangle(cornerRadius: Metric.radiusSmall, style: .continuous)
+            .fill(Palette.well.opacity(0.5)))
     }
 
     private var editorialHero: some View {
@@ -285,8 +322,9 @@ struct DesktopSyncView: View {
             .foregroundStyle(Palette.inkFaint)
             .padding(.top, Metric.Space.sm)
 
-            // 安全边界不能含糊：明文 HTTP、无 TLS、单向同步都要写在页面上。
-            Text("局域网传输使用 HTTP（无 TLS），不要在公共网络使用；当前为 iPhone → Desktop 单向同步，桌面端的修改不会自动回传 iPhone。")
+            // 安全边界必须与实现一致：TLS + 证书指纹 pinning + 每设备 Token。
+            Text("局域网传输使用 HTTPS，桌面端自签名证书的指纹随二维码交付，本机每次连接都严格校验；配对后使用每设备独立的 Token。请在可信网络使用。")
+
                 .font(TypeScale.caption)
                 .foregroundStyle(Palette.inkFaint)
                 .lineSpacing(3)
@@ -713,7 +751,7 @@ struct DesktopSyncView: View {
     private var pairedFooter: some View {
         VStack(alignment: .leading, spacing: Metric.Space.sm) {
             Hairline()
-            Text("第一版方向为 iPhone → 桌面端。两端都改过的数据会停在桌面端的冲突列表里等你裁决。同步走局域网 HTTP（无 TLS），请在可信网络使用，桌面端需保持运行。")
+            Text("两端都改过的数据会停在桌面端的冲突列表里等你裁决。同步走局域网 HTTPS（自签名证书 + 指纹校验），请在可信网络使用，桌面端需保持运行。")
                 .font(TypeScale.caption)
                 .foregroundStyle(Palette.inkFaint)
                 .lineSpacing(3)
@@ -728,14 +766,16 @@ struct DesktopSyncView: View {
     // MARK: - 派生信息
 
     /// 真实凭据优先；只有带 `-BrewPhaseScreen` 的 UI inspection 才会回退到
-    /// 展示用设备信息。生产路径与 `manager.pairedDevice()` 完全一致。
-    private var pairedDevice: (host: String, port: Int, deviceId: String, token: String)? {
-        manager.pairedDevice() ?? SyncInspection.placeholderDevice
+    /// 只认 `SyncManager.connection`（唯一可观察状态源）。
+    /// Token 不进展示状态；需要网络时由 SyncManager 自己读 Keychain。
+    private var pairedDevice: PairedDesktop? {
+        manager.connection.desktop ?? SyncInspection.placeholderDesktop
     }
 
     private var deviceName: String {
-        if let inspection = SyncInspection.deviceName { return inspection }
-        let stored = SyncKeychain.string(forKey: "desktop.deviceName") ?? ""
+        if let inspection = SyncInspection.deviceName,
+           manager.connection.desktop == nil { return inspection }
+        let stored = pairedDevice?.deviceName ?? ""
         return stored.isEmpty ? "BrewPhase Desktop" : stored
     }
 

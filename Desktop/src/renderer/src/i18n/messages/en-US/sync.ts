@@ -7,6 +7,8 @@ export const sync = {
   pairNew: 'Connect a new device',
   running: (port: number, address: string) => `Running · port ${port} · ${address}`,
   startFailed: 'Service failed to start',
+  startFailedDetail: (reason: string) => `Service failed to start: ${reason}`,
+  partialBind: (count: number) => `${count} network address(es) could not be bound; the ready ones still work.`,
   pairing: {
     alt: 'Pairing QR code',
     scanHint: 'Scan with BrewPhase on your mobile device',
