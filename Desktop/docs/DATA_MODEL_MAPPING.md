@@ -40,8 +40,21 @@ UUID 稳定、字段含义一致、关系与级联一致。物理格式可以不
 | `name` / `drinkTypeRaw` / `placeName` | `name` / `drink_type` / `place_name` | `drink_type` 用稳定英文键（`pourOver/...`），空串 = 未填 |
 | `tastedAt` | `tasted_at INTEGER` | epoch 毫秒；列表与指纹都按它 |
 | `flavorNotes` / `notes` | `flavor_notes` / `notes` | |
-| `imagePath` | `image_path TEXT NULL` | 媒体文件名，与记录共用 media 目录 |
+| `imagePath` | `image_path TEXT NULL` | 媒体文件名，与记录共用 media 目录；**Desktop → iOS 拉取时投影为 null**（第一阶段不反向传图） |
 | `createdAt` / `updatedAt` | `INTEGER` | epoch 毫秒 |
+
+**CoffeeLog 同步方向（2026-12-01 更新）**：
+
+- iOS → Desktop：原有 `POST /api/sync/apply` 推送，字段与指纹两端镜像。
+- Desktop → iOS：`GET /api/sync/changes` 可选拉取（manifest 声明
+  `capabilities.coffeeLogPull`）。**仅 coffeeLog**；按本机 `deviceId` 过滤来源，
+  只回推桌面本地新建 / 修改 / 删除的记录；imagePath 投影为 null。
+- iOS 用专用入站状态 `sync.coffeeLog.inbound.v1`（游标 + 远端指纹 + 来源标记）
+  管理，与出站基线 `sync.baseline.v1` 分离；桌面来源记录不回推，避免回环。
+- iOS 咖啡页只读展示「最近品饮 / 全部品饮记录 / 详情」，不提供编辑入口。
+- Canvas 与其他桌面本地数据**永远不**经此接口回推 iPhone。
+
+详见 [SYNC_PROTOCOL.md 附录 A](SYNC_PROTOCOL.md)。
 
 | iOS | Desktop | 说明 |
 | --- | --- | --- |

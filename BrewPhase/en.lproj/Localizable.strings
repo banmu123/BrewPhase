@@ -1181,3 +1181,9 @@
 "（没有找到相关的知识条目）" = "(no relevant knowledge entries were found)";
 "，" = ", ";
 "；" = "; ";
+"最近品饮" = "Recent tastings";
+"品饮记录" = "Tasting notes";
+"还没有品饮记录" = "No tasting notes yet";
+"在 Mac 上记下的一杯咖啡，同步后会在这里出现。" = "A cup you logged on the Mac will appear here after syncing.";
+"地点" = "Place";
+"笔记" = "Notes";

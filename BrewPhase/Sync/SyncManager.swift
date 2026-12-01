@@ -46,6 +46,9 @@ final class SyncManager: ObservableObject {
     private var isRunning = false
     /// 待执行的自动推送（窗口内合并，见 `scheduleAutoSync`）。
     private var autoPushTask: Task<Void, Never>?
+    /// 前台恢复触发的轻量拉取节流：避免页面切换导致频繁全量同步。
+    private var lastForegroundPullAt: Date?
+    private static let foregroundPullThrottle: TimeInterval = 30
 
     private static let chunkSize = 256 * 1024
 
@@ -196,6 +199,7 @@ final class SyncManager: ObservableObject {
         // 新配对 = 新基线：对面可能换了台 Mac、也可能被清空过。
         // 留着旧基线会让首次同步只发增量，缺的那部分永远补不回来。
         baseline = [:]
+        CoffeeLogInboundStore.clear(defaults: defaults)
         defaults.removeObject(forKey: Self.lastSyncKey)
         lastSyncAt = nil
         phase = .idle
@@ -249,6 +253,7 @@ final class SyncManager: ObservableObject {
             SyncKeychain.set(nil, forKey: key)
         }
         baseline = [:]
+        CoffeeLogInboundStore.clear(defaults: defaults)
         defaults.removeObject(forKey: Self.lastSyncKey)
         lastSyncAt = nil
         phase = .idle
@@ -269,6 +274,18 @@ final class SyncManager: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             await self.syncNow(context: context)
         }
+    }
+
+    /// App 进入前台 / 冷启动时的受控同步：复用同一个 `syncNow`，不建第二套实例。
+    /// 节流只作用于「无本地编辑」的前台拉取；手动同步与自动推送不受影响。
+    func syncOnForeground(context: ModelContext) async {
+        guard pairedDevice() != nil else { return }
+        if let last = lastForegroundPullAt,
+           Date().timeIntervalSince(last) < Self.foregroundPullThrottle {
+            return
+        }
+        lastForegroundPullAt = Date()
+        await syncNow(context: context)
     }
 
     // MARK: - 同步
@@ -293,14 +310,41 @@ final class SyncManager: ObservableObject {
                 token: device.token,
                 certFingerprint: SyncKeychain.string(forKey: "desktop.certFingerprint")
             )
-            _ = try await client.manifest()
+            let manifest = try await client.manifest()
 
-            let builder = SyncSnapshotBuilder(context: context)
+            // ① Desktop → iOS 拉取（可选能力）。失败只记入 failed，不破坏出站。
+            //    旧版桌面端没有 capabilities / changes 接口时跳过，原有 push 照常。
+            var inbound = CoffeeLogInboundStore.load(
+                defaults: defaults,
+                desktopDeviceId: manifest.desktopDeviceId
+            )
+            var pullApplied = 0, pullDeleted = 0, pullConflicts = 0
+            if manifest.capabilities?.coffeeLogPull == true {
+                do {
+                    let ingested = try await pullCoffeeLogs(
+                        client: client,
+                        context: context,
+                        state: &inbound
+                    )
+                    pullApplied = ingested.applied
+                    pullDeleted = ingested.deleted
+                    pullConflicts = ingested.conflicts
+                } catch {
+                    // pull 失败不影响本轮出站；游标未推进，下次自动重试。
+                    lastFailedReasons.append("coffeeLog pull: \(error.localizedDescription)")
+                }
+            }
+            CoffeeLogInboundStore.save(inbound, defaults: defaults)
+
+            var builder = SyncSnapshotBuilder(context: context)
+            // ② 出站排除 Desktop 来源记录，防止「拉下来又推回去」的回环。
+            builder.excludedCoffeeLogIDs = Set(inbound.desktopOwnedIDs)
             let batches = try builder.allBatches()
             let previous = baseline
 
             // 数据批次（顺序即依赖顺序；tagLink 依赖 record 与 tag，已在两者之后）
-            var applied = 0, skipped = 0, conflicts = 0, failed = 0
+            var applied = pullApplied, skipped = 0, conflicts = pullConflicts, failed = 0
+            applied += pullDeleted
             for (index, batch) in batches.enumerated() {
                 phase = .sendingData(index + 1)
                 let previousForEntity = previous[batch.entityType] ?? [:]
@@ -355,6 +399,54 @@ final class SyncManager: ObservableObject {
         } catch {
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    /// 逐页拉取 Desktop CoffeeLog 变更并落库。
+    ///
+    /// 顺序是数据安全的关键：**先存 SwiftData → 再存入站游标与指纹**。
+    /// 保存失败时保留原游标，下次重试靠幂等逻辑（同指纹跳过）避免重复插入。
+    private func pullCoffeeLogs(
+        client: SyncNetworkClient,
+        context: ModelContext,
+        state: inout CoffeeLogInboundState
+    ) async throws -> CoffeeLogIngest.IngestResult {
+        let pageSize = 50
+        var total = CoffeeLogIngest.IngestResult()
+        var cursor = state.cursor
+        var hasMore = true
+        var guardCount = 0
+
+        while hasMore {
+            // 上限保护：异常服务端一直返回 hasMore 时不能无限循环。
+            guardCount += 1
+            if guardCount > 1000 { break }
+            let page = try await client.pullCoffeeLogs(since: cursor, limit: pageSize)
+            // 快照：入站应用会改 state，save 失败时必须连同 state 一起回滚，
+            // 否则会留下「指纹记了、数据没落库」的幽灵状态。
+            let stateBeforePage = state
+            let ingest = CoffeeLogIngest()
+            let pageResult = ingest.apply(page.changes, context: context, state: &state)
+            do {
+                try context.save()
+            } catch {
+                // 数据没落库 → 游标与指纹一起回到本页开始前；已落库的前面几页保留。
+                context.rollback()
+                state = stateBeforePage
+                throw error
+            }
+            total.applied += pageResult.applied
+            total.deleted += pageResult.deleted
+            total.skipped += pageResult.skipped
+            total.conflicts += pageResult.conflicts
+            total.failures.append(contentsOf: pageResult.failures)
+
+            // 只在数据保存成功后提交游标。
+            state.cursor = page.nextSeq
+            CoffeeLogInboundStore.save(state, defaults: defaults)
+            cursor = page.nextSeq
+            hasMore = page.hasMore
+        }
+        return total
     }
 
     /// 单个媒体文件的流式上传（§9）：FileHandle 分块读，增量 SHA-256 覆盖

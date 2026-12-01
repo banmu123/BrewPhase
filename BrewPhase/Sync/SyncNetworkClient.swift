@@ -82,14 +82,62 @@ struct SyncNetworkClient {
 
     // MARK: - 同步
 
-    /// 连通性/版本探针：iOS 只检查请求成功，响应内容不消费。
+    /// 连通性/版本探针 + 可选能力声明。
+    /// `capabilities` 是协议主版本不变的前提下的扩展点：旧服务端没有这个字段，
+    /// 解码为 nil，新版 iOS 据此跳过 pull，继续原有出站流程。
     struct Manifest: Codable {
         var protocolVersion: Int
         var desktopDeviceId: String
+        var capabilities: ManifestCapabilities?
+    }
+
+    struct ManifestCapabilities: Codable {
+        var coffeeLogPull: Bool?
     }
 
     func manifest() async throws -> Manifest {
         try await get("api/sync/manifest")
+    }
+
+    // MARK: - CoffeeLog 拉取（Desktop → iOS，可选能力）
+
+    /// 单条变更。`operation` 为 "upsert" / "delete"（与桌面端 DTO 一致）。
+    /// delete 时 fingerprint / payload 均为 nil。
+    struct CoffeeLogPullChange: Codable {
+        var seq: Int64
+        var entityType: String
+        var entityId: String
+        var operation: String
+        var revision: Int
+        var fingerprint: String?
+        var payload: CoffeeLogPullPayload?
+    }
+
+    /// 传输投影：不含图片路径的实体内容（第一阶段不反向传图片）。
+    struct CoffeeLogPullPayload: Codable {
+        var id: String
+        var name: String
+        var drinkType: String
+        var placeName: String
+        var tastedAt: Int64
+        var flavorNotes: String
+        var notes: String
+        var imagePath: String?
+        var createdAt: Int64
+    }
+
+    struct CoffeeLogPullResponse: Codable {
+        var changes: [CoffeeLogPullChange]
+        var nextSeq: Int64
+        var hasMore: Bool
+    }
+
+    /// GET /api/sync/changes：Bearer 读鉴权（GET 不需要写签名）。
+    func pullCoffeeLogs(since: Int64, limit: Int) async throws -> CoffeeLogPullResponse {
+        guard let url = URL(string: "\(baseURL)/api/sync/changes?since=\(since)&limit=\(limit)") else {
+            throw ClientError.invalidResponse
+        }
+        return try await get(url)
     }
 
     func apply(_ batch: SyncBatch) async throws -> ApplyOutcome {
@@ -167,7 +215,12 @@ struct SyncNetworkClient {
     // MARK: - 传输原语
 
     private func get<T: Decodable>(_ path: String) async throws -> T {
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        try await get(baseURL.appendingPathComponent(path))
+    }
+
+    /// 带完整 URL 的 GET（查询串路径用：appendingPathComponent 会把 `?` 转义）。
+    private func get<T: Decodable>(_ url: URL) async throws -> T {
+        var request = URLRequest(url: url)
         request.httpMethod = "GET"
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         let (data, response) = try await session.data(for: request)

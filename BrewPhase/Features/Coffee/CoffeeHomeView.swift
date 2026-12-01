@@ -14,6 +14,8 @@ struct CoffeeHomeView: View {
     @Query(sort: \Bean.createdAt, order: .reverse) private var beans: [Bean]
     @Query(sort: \Brew.date, order: .reverse) private var brews: [Brew]
     @Query private var rules: [PhaseRule]
+    /// 从桌面端同步来的品饮记录；独立于豆子， beans 为空时也要能看见。
+    @Query(sort: \CoffeeLog.tastedAt, order: .reverse) private var coffeeLogs: [CoffeeLog]
 
     @AppStorage(PrefKey.defaultMethod) private var defaultMethod: String = "V60"
     @AppStorage(PrefKey.defaultDoseG) private var defaultDoseG: Double = 15
@@ -27,6 +29,7 @@ struct CoffeeHomeView: View {
     @State private var isLoggingBrew = false
     @State private var editingBrew: Brew?
     @State private var detailBean: Bean?
+    @State private var detailLog: CoffeeLog?
     /// 卡片堆叠当前停在哪一包。调试启动可以直接停在中间或最后一包。
     @State private var cardIndex = DebugLaunch.cardIndex ?? 0
     /// 已喝完的豆子收在折叠入口里，不占活跃堆叠。
@@ -96,6 +99,13 @@ struct CoffeeHomeView: View {
                         brewsSection.padding(.top, Metric.Space.xxl)
                         finishedSection
                     }
+
+                    // 品饮记录独立于豆仓：没有豆子也要能看到桌面同步来的记录。
+                    if CoffeeLogPresentation.showsRecentSection(
+                        beanCount: beans.count, logCount: coffeeLogs.count
+                    ) {
+                        coffeeLogsSection.padding(.top, Metric.Space.xxl)
+                    }
                 }
                 .padding(.horizontal, Metric.gutter)
                 // 顶端一线呼吸：刻意小于一格梯子（6pt），标题不必再往下让。
@@ -113,6 +123,9 @@ struct CoffeeHomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $detailBean) { bean in
                 BeanDetailView(bean: bean)
+            }
+            .navigationDestination(item: $detailLog) { log in
+                CoffeeLogDetailView(log: log)
             }
             .sheet(isPresented: $isAddingBean) {
                 BeanEditorView(mode: .create)
@@ -304,6 +317,52 @@ struct CoffeeHomeView: View {
         }
         .padding(.vertical, 13)
         .contentShape(Rectangle())
+    }
+
+    // MARK: - 品饮记录（Desktop → iOS）
+
+    /// 最近品饮：最多两条 + 全部入口。空列表时只留一句自然提示，不造数据。
+    private var coffeeLogsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Hairline()
+            HStack(alignment: .firstTextBaseline, spacing: Metric.Space.xs) {
+                SectionLabel(title: "最近品饮")
+                Spacer(minLength: 0)
+                NavigationLink {
+                    CoffeeLogListView()
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("全部记录")
+                            .font(TypeScale.caption)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(Palette.roast)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, Metric.Space.md)
+
+            if coffeeLogs.isEmpty {
+                Text("在 Mac 上记下的一杯咖啡，同步后会在这里出现。")
+                    .font(TypeScale.callout)
+                    .foregroundStyle(Palette.inkFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 14)
+            } else {
+                let recent = CoffeeLogPresentation.recent(coffeeLogs)
+                ForEach(Array(recent.enumerated()), id: \.element.id) { index, log in
+                    Button { detailLog = log } label: {
+                        CoffeeLogRow(log: log)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 13)
+                    }
+                    .buttonStyle(.plain)
+                    if index != recent.count - 1 { CardDivider() }
+                }
+            }
+        }
     }
 
     // MARK: - 已喝完

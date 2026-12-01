@@ -150,6 +150,7 @@ struct RootView: View {
 
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \Bean.createdAt, order: .reverse) private var beans: [Bean]
     @Query(sort: \Brew.date, order: .reverse) private var brews: [Brew]
     @Query private var rules: [PhaseRule]
@@ -199,6 +200,15 @@ struct RootView: View {
                     performDebugBeanAction(action)
                 }
             }
+
+            // 冷启动拉一次 Desktop 品饮记录：即使本机没有任何编辑，也要能看到
+            // 桌面端新建的内容。syncOnForeground 内部有节流，重复进入不会连发。
+            await SyncManager.shared.syncOnForeground(context: context)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            // 前台恢复：复用同一个 SyncManager，不建第二套同步实例。
+            Task { await SyncManager.shared.syncOnForeground(context: context) }
         }
     }
 

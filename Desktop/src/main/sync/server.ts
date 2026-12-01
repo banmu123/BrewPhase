@@ -5,6 +5,10 @@ import type { Database } from 'better-sqlite3'
 import { NonceStore, sha256, verifyRequest } from './auth'
 import { PairingService } from './pairing-service'
 import { applyBatch, type ApplyResult, type SyncBatch } from './snapshot-importer'
+import {
+  readCoffeeLogChanges,
+  validatePullParams
+} from './coffee-log-changes'
 import { wipeSyncedData } from './wipe'
 import { isSafeMediaName } from '../media/store'
 import {
@@ -259,11 +263,26 @@ export class SyncServer {
 
       if (route === 'GET /api/sync/manifest') {
         // iOS 只用它做连通性/版本探针（结果整个丢弃），不给逐表 COUNT。
+        // capabilities 是可选扩展：旧 iOS 客户端解码时忽略未知字段，主版本不变。
         this.touchDevice(device.id)
         return this.json(response, 200, {
           protocolVersion: SYNC_PROTOCOL_VERSION,
-          desktopDeviceId: this.desktopDeviceId
+          desktopDeviceId: this.desktopDeviceId,
+          capabilities: { coffeeLogPull: true }
         })
+      }
+
+      if (route === 'GET /api/sync/changes') {
+        // Desktop → iOS 的可选拉取能力：只返回 coffeeLog，协议主版本仍为 v2。
+        // GET 读路径沿用 Bearer 鉴权（§2：读仅 Bearer），无需 HMAC 写签名。
+        const params = validatePullParams(
+          url.searchParams.get('since'),
+          url.searchParams.get('limit')
+        )
+        if (!params.ok) return this.json(response, 400, { error: params.error })
+        const outcome = readCoffeeLogChanges(this.sqlite, params)
+        this.touchDevice(device.id)
+        return this.json(response, 200, outcome)
       }
 
       if (route === 'POST /api/sync/apply') {

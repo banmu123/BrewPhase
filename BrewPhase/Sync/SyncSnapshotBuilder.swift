@@ -11,6 +11,11 @@ import CryptoKit
 struct SyncSnapshotBuilder {
     let context: ModelContext
 
+    /// Desktop 来源的 CoffeeLog ID（入站状态里的 `desktopOwnedIDs`）。
+    /// 这些记录既不能作为 upsert 回推桌面端，也不能因为「不在批次里」被当成
+    /// 本地删除——所以只从 `upserts` 排除，`currentIDs` 仍保留全部。
+    var excludedCoffeeLogIDs: Set<String> = []
+
     struct EntityBatch {
         var entityType: String
         var upserts: [SyncUpsert]
@@ -112,7 +117,10 @@ struct SyncSnapshotBuilder {
     /// 不含 `updatedAt`（触碰时间不算内容变更）。
     func coffeeLogBatches() throws -> [EntityBatch] {
         let logs = try context.fetch(FetchDescriptor<CoffeeLog>())
-        let upserts = logs.map { log -> SyncUpsert in
+        // 出站只发 iOS 本地创建的记录；Desktop 来源的用 currentIDs 占位，
+        // 防止在 SyncManager 的删除检测里被当成「本地已删除」回推墓碑。
+        let outbound = logs.filter { !excludedCoffeeLogIDs.contains($0.id.uuidString) }
+        let upserts = outbound.map { log -> SyncUpsert in
             let payload: [String: AnyCodableValue] = [
                 "name": .init(log.name),
                 "drinkType": .init(log.drinkTypeRaw),
@@ -132,6 +140,7 @@ struct SyncSnapshotBuilder {
         return [EntityBatch(
             entityType: "coffeeLog",
             upserts: upserts,
+            // 全部本地 ID 都算「当前存在」，包括 Desktop 来源的记录。
             currentIDs: Set(logs.map { $0.id.uuidString })
         )]
     }
@@ -339,7 +348,12 @@ struct SyncSnapshotBuilder {
         for bean in beans { add(name: bean.imagePath, mediaType: "image") }
 
         if let coffeeLogs = try? context.fetch(FetchDescriptor<CoffeeLog>()) {
-            for log in coffeeLogs { add(name: log.imagePath, mediaType: "image") }
+            for log in coffeeLogs {
+                // Desktop 来源的记录不反向传图；即便残留本地路径也不进清单，
+                // 避免 iOS 上并不存在的 Desktop 媒体把同步判成失败。
+                guard !excludedCoffeeLogIDs.contains(log.id.uuidString) else { continue }
+                add(name: log.imagePath, mediaType: "image")
+            }
         }
 
         guard let records = try? context.fetch(FetchDescriptor<Record>()) else {
