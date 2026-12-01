@@ -52,6 +52,9 @@ enum DebugScreen: String, CaseIterable, Identifiable {
     case canvasWorkspace
     /// 某一类记录的新增页（默认到访，字段最多的一种）。
     case recordEditor
+    /// 「记录一杯」表单。它是 Coffee 页加号的二级入口，`simctl` 点不到，
+    /// 而字段排布与照片控件需要被真看一眼。
+    case coffeeLogEditor
     /// 标签管理：改名、删除、新建。
     case tagManager
     /// 一条已有记录的详情页。

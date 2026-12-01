@@ -315,6 +315,7 @@ enum DemoData {
         }
 
         installSampleRecords(context: context, today: today)
+        installSampleCoffeeLogs(context: context, today: today)
 
         do {
             try context.save()
@@ -323,6 +324,39 @@ enum DemoData {
             // 免得界面拿到一堆没落库的对象。
             AppLog.store.error("demo data save failed: \(error.localizedDescription, privacy: .public)")
             context.rollback()
+        }
+    }
+
+    // MARK: - 示例品饮记录
+    //
+    /// 演示数据要能看出 Coffee 页的新能力：瀑布流里 Bean 与 CoffeeLog 混合、
+    /// 以及品饮卡片自己的排版。三条记录覆盖「有地点 + 有风味」「只有名字」
+    /// 「类型未填」三种形态，且**不加示例标记**——它们不是豆子，删示例豆的
+    /// 开关不该连带删掉用户可能已经改过的品饮记录。
+    private static func installSampleCoffeeLogs(context: ModelContext, today: Date) {
+        func logDay(_ offset: Int, hour: Int = 15) -> Date {
+            DateMath.calendar.date(bySettingHour: hour, minute: 20, second: 0,
+                                   of: DateMath.add(days: -offset, to: today)) ?? today
+        }
+        // 第一条用「刚刚」：演示数据里豆子的 createdAt 就是安装时刻，若品饮
+        // 都排在更早，混合瀑布流首屏永远看不到品饮卡片。
+        let entries: [(String, CoffeeDrinkType?, String, Date, String, String)] = [
+            ("武康路手冲", .pourOver, "％Arabica 武康路店", Date(),
+             "柑橘、花香", "午后坐了一小时，吧台只剩两个位置。"),
+            ("街角拿铁", .latte, "街角咖啡", logDay(3),
+             "坚果、焦糖", "奶泡很细，温度刚好。"),
+            ("朋友家的冷萃", .coldBrew, "", logDay(6),
+             "可可、莓果", ""),
+        ]
+        for (name, type, place, date, flavor, notes) in entries {
+            context.insert(CoffeeLog(
+                name: L(name),
+                drinkType: type,
+                placeName: place.isEmpty ? "" : L(place),
+                tastedAt: date,
+                flavorNotes: L(flavor),
+                notes: notes.isEmpty ? "" : L(notes)
+            ))
         }
     }
 

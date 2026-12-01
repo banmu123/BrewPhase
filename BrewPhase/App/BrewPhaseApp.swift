@@ -379,6 +379,8 @@ struct RootView: View {
         case .recordEditor:
             RecordEditorView(carrier: DebugLaunch.recordCarrier ?? .link,
                              initialURL: DebugLaunch.linkURL ?? "")
+        case .coffeeLogEditor:
+            CoffeeLogEditorView()
         case .tagManager:
             TagManagerView()
         case .recordDetail:

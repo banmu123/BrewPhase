@@ -7,8 +7,13 @@ import SwiftData
 /// 阶段计算。删除豆子或冲煮不会影响它；它也不出现在风味时间线上。
 ///
 /// 字段名与桌面端 `coffeeLogSchema` 以及同步 payload 镜像（见
-/// `SyncSnapshotBuilder.coffeeLogBatches`）。本阶段只提供数据模型与同步能力，
-/// 不新增 iOS 展示入口。
+/// `SyncSnapshotBuilder.coffeeLogBatches`）。
+///
+/// iOS 侧现在有完整的展示与新增入口：Coffee 页的瀑布流卡片、只读详情
+/// （`CoffeeLogDetailView`）与新增表单（`CoffeeLogEditorView`）。
+/// 来源区分仍然重要：Desktop 拉取的记录由 `CoffeeLogInboundState.desktopOwnedIDs`
+/// 标记、不参与出站回推；iOS 本地新建的记录走原有 iOS → Desktop 同步。
+/// 详情与列表不改内容——只读保护由来源标记与入站状态共同保证。
 @Model
 final class CoffeeLog {
 
