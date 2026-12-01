@@ -287,29 +287,29 @@ final class SyncPinningDelegate: NSObject, URLSessionDataDelegate {
         super.init()
     }
 
+    /// 用 async 版挑战处理（iOS 15+）：completionHandler 闭包版在 Swift 6 严格
+    /// 并发下会因 sendability 与协议要求不匹配而报错；async 版是官方替代，
+    /// 语义一致——只有指纹命中才放行，其余一律取消，没有明文回退。
     func urlSession(
         _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
+        didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust,
               let expected = expectedFingerprint,
               !expected.isEmpty,
               let certificateChain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
               let leaf = certificateChain.first else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
+            return (.cancelAuthenticationChallenge, nil)
         }
         // 口径与桌面端一致：SHA256(证书 DER)。
         let certificateData = SecCertificateCopyData(leaf) as Data
         let digest = SHA256.hash(data: certificateData)
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         guard hex == expected else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
+            return (.cancelAuthenticationChallenge, nil)
         }
         // 指纹匹配 = 证书身份确认。这里是**唯一**放行路径。
-        completionHandler(.useCredential, URLCredential(trust: trust))
+        return (.useCredential, URLCredential(trust: trust))
     }
 }
