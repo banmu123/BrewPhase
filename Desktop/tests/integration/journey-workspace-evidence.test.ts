@@ -49,8 +49,8 @@ import { ApplicationEvents } from '../../src/main/application/events/application
 import { journeyEvidenceSchema } from '../../src/shared/contracts/entities/agent-journey'
 
 /**
- * Workspace Evidence 持久化与生命周期采集（R6-4.3.3，P3）真实集成测试；
- * R6-4.3.3.1 收尾追加：原子复合写、SQLite 约束精确分类、Workspace 删除竞态、
+ * Workspace Evidence 持久化与生命周期采集（P3）真实集成测试；
+ * 原子复合写、SQLite 约束精确分类、Workspace 删除竞态、
  * pending 预留 / 中断恢复、批量 end 异常隔离、退出接线。
  *
  * **真实 SQLite + 真实 Git 临时仓库 + 真实引擎**——不 mock git、不 mock
@@ -335,7 +335,7 @@ describe('Migration 17：journey-workspace-evidence', () => {
 
     migrate(sqlite)
 
-    // 升到最新（含 R6-4.3.4.2 的 18）
+    // 升到最新（含 18）
     expect(sqlite.pragma('user_version', { simple: true })).toBe(18)
     expect(tableExists(sqlite, 'journey_workspace_snapshots')).toBe(true)
     expect(tableExists(sqlite, 'journey_snapshot_files')).toBe(true)
@@ -646,7 +646,7 @@ describe('五个生命周期触发点（T1–T5）', () => {
       expect(files[0].repoRelativePath).toBe('a.ts')
       expect(files[0].changeKind).toBe('modified')
       expect(files[0].insertions).not.toBeNull()
-      // R6-4.3.4.2：引擎真实 observation 已持久化（不从 artifact 反推）
+      // 引擎真实 observation 已持久化（不从 artifact 反推）
       expect(files[0].observationStatus).toBe('changed')
       // P4：真实 Diff Artifact 已持久化（版本化编码）；归因仍不落库（读取时算）
       expect(files[0].artifactRef).toMatch(/^v1:diff:/)
@@ -985,7 +985,7 @@ describe('失败降级与证据可信度', () => {
   })
 
   it('采集时目录已被删除（登记仍在）→ 明确 failed（workspace_unavailable），不写零变化', async () => {
-    // 创建时目录可用（R6-4.3.1 的可用性校验在创建/绑定时就会拒绝不存在的目录），
+    // 创建时目录可用（的可用性校验在创建/绑定时就会拒绝不存在的目录），
     // 真实场景是「绑定之后目录被移走」：resolveRoot 拿不到根 → 失败快照。
     const created = createJourney(service, { workspaceId })
     await evidence.flushPending()
@@ -1161,7 +1161,7 @@ describe('生命周期与重启边界（规格 §八 16–21）', () => {
   })
 })
 
-// MARK: - 3) 原子持久化与 SQLite 约束分类（R6-4.3.3.1 §二 / §三）
+// MARK: - 3) 原子持久化与 SQLite 约束分类（§二 / §三）
 
 describe('原子持久化与约束分类（§二、§三）', () => {
   it('复合写：Snapshot 主记录 + 全部 File rows 在同一个事务提交', () => {

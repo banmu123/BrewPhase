@@ -3,7 +3,7 @@ import { loadEnv } from "../../src/env.js";
 import { describeOutboundProxy } from "../../src/net/proxy-fetch.js";
 
 /**
- * 出网代理解析与启动日志脱敏（Phase 1.3.1-C3c-3B-1，设计 §9.2）。
+ * 出网代理解析与启动日志脱敏。
  *
  * 两条纪律在这里被钉死：
  *   1) 代理环境变量**只在 `loadEnv` 解析一次**，业务代码不再读 `process.env`；

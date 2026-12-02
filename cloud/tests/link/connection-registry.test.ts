@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createMemoryConnectionRegistry } from "../../src/link/connection-registry.js";
 
 /**
- * 路由表的九条边界（任务书 §8 的测试清单）。
+ * 路由表的九条边界（§8 的测试清单）。
  *
  * 这一组几乎全是**顺序**问题：`bind` 新连接与 `unbind` 旧连接的先后、
  * 迟到 close 回调、并发 bind。每条都对应一个会让「在线设备收不到请求」
@@ -139,7 +139,7 @@ describe("ConnectionRegistry", () => {
 });
 
 /**
- * `rotating` 的连接级语义（Phase 1.2B.2.1）。
+ * `rotating` 的连接级语义。
  *
  * 这一组的核心是**两个不同的问题不能共用一个答案**：
  *

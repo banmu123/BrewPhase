@@ -14,7 +14,7 @@ import {
 import { revokeMcpGrantsAndSessionsByClient } from "./sessions.js";
 
 /**
- * CIMD 注册与元数据缓存的**状态管理层**（Phase 1.3.1-C3c-3B-2，设计 §3 / §4 / §8）。
+ * CIMD 注册与元数据缓存的**状态管理层**。
  *
  * 这一层回答一个问题：**「这次 authorize 该拿哪个客户端行、它的元数据现在可信吗？」**
  * 它负责查找顺序、缓存四态、fetch floor、版本 CAS、ABSENT 负面冷却与 mismatch
@@ -786,7 +786,7 @@ async function registerFreshClient(
 
       if (outcome.reason === "client_id_mismatch") {
         /**
-         * ABSENT + mismatch 的**独立审计分支**（C3c-3B-2-R1，任务书 §三）：
+         * ABSENT + mismatch 的**独立审计分支**（C3c-3B-2-R1，§三）：
          *
          * 这里**没有注册行** → 没有可执行的注册行 CAS → **不能**伪造 CAS 成功、
          * **不能**声称撤销了既有 Grant / Session。但仍必须留下**明确、可查询**的

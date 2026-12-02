@@ -12,7 +12,7 @@ import {
 } from '../../src/main/remote/device-identity'
 
 /**
- * 设备身份与凭据存储（Phase 1.1B）。
+ * 设备身份与凭据存储。
  *
  * 这些用例覆盖的是 Spike 里实测到的**真实边界**：
  *

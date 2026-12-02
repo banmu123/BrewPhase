@@ -17,7 +17,7 @@ import {
 } from '../../src/shared/contracts/entities/agent-journey'
 
 /**
- * `buildEvidenceComparison()` 纯函数表驱动测试（R6-4.3.4，设计文档 §10 / §16-P4）。
+ * `buildEvidenceComparison()` 纯函数表驱动测试（设计文档 §10 / §16-P4）。
  * 不碰数据库 / 文件系统 / git——对照只依赖传入的 DTO。
  */
 
@@ -608,7 +608,7 @@ describe('报告结构', () => {
   })
 })
 
-// MARK: - 观察类型补齐（R6-4.3.4.1 §四）
+// MARK: - 观察类型补齐（§四）
 
 describe('观察类型补齐：type_changed / conflicted（§四）', () => {
   it('type_changed 且前后 hash 相同 → 仍是观察到的净变化（不因 hash 相同判无变化）', () => {
@@ -663,7 +663,7 @@ describe('观察类型补齐：type_changed / conflicted（§四）', () => {
   })
 })
 
-// MARK: - 零文件变化的执行报告（R6-4.3.4.1 §六）
+// MARK: - 零文件变化的执行报告（§六）
 
 describe('零文件变化的执行仍输出报告（§六）', () => {
   it('完整 start + end、无变化文件 → 输出 confirmed + entries 为空（窗口 id 齐全）', () => {
@@ -705,7 +705,7 @@ describe('零文件变化的执行仍输出报告（§六）', () => {
   })
 })
 
-// MARK: - 置信度兜底：unavailable ≠ over_budget（R6-4.3.4.1 §五）
+// MARK: - 置信度兜底：unavailable ≠ over_budget（§五）
 
 describe('置信度兜底：unavailable 与 over_budget 严格区分（§五）', () => {
   it('历史行（observation_status=NULL）且无 hash 证据 → 保守 unconfirmed（不得升级为 confirmed）', () => {
@@ -740,7 +740,7 @@ describe('置信度兜底：unavailable 与 over_budget 严格区分（§五）'
   })
 })
 
-// MARK: - 三轴分离场景（R6-4.3.4.2 §三.3）
+// MARK: - 三轴分离场景（§三.3）
 
 describe('观察确定性 / artifact 可用性 / 窗口置信度三轴分离（A–D）', () => {
   it('场景 A：净变化已确认（observation=changed、hash 不同）但正文不可用 → confirmed', () => {

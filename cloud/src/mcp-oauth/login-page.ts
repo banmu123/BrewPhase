@@ -9,7 +9,7 @@ import {
 } from "./auth-locale.js";
 
 /**
- * 登录选择页（Phase 1.3.1-C2a）。
+ * 登录选择页。
  *
  * 三个刻意的约束：
  *
@@ -436,7 +436,7 @@ function joinProviderNames(
  * `rid` 会出现在链接里，但它不是凭据：真正决定「谁能继续」的是浏览器
  * Cookie 的绑定。所以即使 `rid` 被旁观者看到，也打不开下一步。
  *
- * ## 入口纪律（Phase 1.3.3-A-R4）
+ * ## 入口纪律
  *
  * 这一页**只**由 `/mcp/oauth/authorize` 发起的那次授权触发，`rid` 是该请求
  * 专属的临时标识。它不是独立登录入口：没有 OAuth 参数就拿不到 `rid`，

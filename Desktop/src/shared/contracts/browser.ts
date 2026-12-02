@@ -24,7 +24,7 @@ export const BROWSER_CHANGED_CHANNEL = 'browser:changed'
 export const BROWSER_PREVIEW_CHANNEL = 'browser:preview'
 
 /**
- * 拖拽会话广播通道（Phase 3）。
+ * 拖拽会话广播通道。
  *
  * 拖动期间主进程用 `screen.getCursorScreenPoint()` 轮询真实光标（它是唯一
  * 能看到窗口外坐标的一方），把「光标是否在任何窗口之外」推给渲染层做提示；
@@ -97,7 +97,7 @@ export const BROWSER_TAB_SESSION_LIMIT = 24
 /**
  * 标签会话快照的一张卡。**id 必须保持 `tab-<n>` 原样恢复**：
  * 圆桌面板布局、成员列表、卡片顺序都按 tabId 持久化引用——恢复时编号
- * 一样，这些记录才不用迁移就能接上（Phase 4.2b 幽灵面板随之消失）。
+ * 一样，这些记录才不用迁移就能接上。
  */
 export const browserTabSessionEntrySchema = z.object({
   id: z.string().regex(/^tab-\d{1,6}$/),
@@ -223,7 +223,7 @@ export type BrowserDragProbe = {
 }
 
 /* ============================================================
- * 网页缩略图（Phase 2）
+ * 网页缩略图
  *
  * 缩略图是**真实网页的截图**，由主进程用 `webContents.capturePage()` 采集。
  * 它只存在于本地内存：不进 SQLite、不上云、不进日志。Renderer 拿到的是一张

@@ -27,7 +27,7 @@ import { buildStatus, createLinkState } from '../../src/main/remote/link-state'
 import { REMOTE_CHANNELS, type RemoteGrant } from '../../src/shared/contracts/remote'
 
 /**
- * RemoteService 端到端（Phase 1.1B）。
+ * RemoteService 端到端。
  *
  * 用**真实 WSS**（`tests/helpers/ws-client.ts` 提供的最小客户端：真发
  * `Authorization` 头、真掩码、真关闭握手）连本地 Mock Gateway，验证：
@@ -153,7 +153,7 @@ function makeService(overrides: {
   cloudOrigin?: string
   onChanged?: (status: unknown) => void
   /**
-   * 覆盖 WebSocket 工厂（Phase 1.3.3-A-R1）。
+   * 覆盖 WebSocket 工厂。
    *
    * `lastError` 的来源之一是 `onError`，而它只能由真实的 socket 事件驱动。
    * 注入一个「先失败、后成功」的工厂，才能在同一个 service 实例上验证
@@ -1066,7 +1066,7 @@ describe('畸形帧：协议 §2.2 要求「必须回话」', () => {
   })
 })
 
-// MARK: - lastError 生命周期（Phase 1.3.3-A-R1）
+// MARK: - lastError 生命周期
 
 /**
  * 造一个「立刻失败」的 socket 替身。

@@ -16,7 +16,7 @@ import { resetRateLimiter } from "../../src/security/rate-limit.js";import { cre
 import { okRes, seedDevice, seedUser, waitUntil } from "../helpers/forward.js";
 
 /**
- * `syncLag` 作为**连接级发送闸门**（Phase 1.2B.2.2-R2）。
+ * `syncLag` 作为**连接级发送闸门**。
  *
  * ## 为什么这一组不用真 WebSocket
  *

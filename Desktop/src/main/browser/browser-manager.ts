@@ -66,7 +66,7 @@ export type BrowserManagerParams = {
   /** 浮窗壳页与主窗口同一份 React 应用；dev 走 dev server。 */
   devServerUrl: string | null
   /**
-   * 共享拖拽会话（Phase 3）：由装配层传入，圆桌与网页卡片共用同一个
+   * 共享拖拽会话：由装配层传入，圆桌与网页卡片共用同一个
    * 「单鼠标」会话；不传则内部自建一个（仅网页卡片用）。
    */
   drag?: BrowserDragSessionManager
@@ -75,7 +75,7 @@ export type BrowserManagerParams = {
   /** 页面加载 / 导航完成（圆桌布局用它回填面板 URL）。 */
   onPageSettled?: (tabId: string) => void
   /**
-   * 用户尝试激活一个正被圆桌托管的标签（Phase 4.2）：不抢 view，
+   * 用户尝试激活一个正被圆桌托管的标签：不抢 view，
    * 交给装配层去聚焦圆桌工作空间 / 独立窗口。
    */
   onRoundtableTabFocus?: (tabId: string) => void
@@ -100,7 +100,7 @@ export class BrowserManager {
   /** 主窗口浮窗当前显示的标签；null = 起始页。 */
   private activeTabId: string | null = null
   /**
-   * 被圆桌工作空间托管的原生视图（Phase 4.2）：bounds/可见性由
+   * 被圆桌工作空间托管的原生视图：bounds/可见性由
    * RoundtableViewManager 负责，浏览器面板的一切几何逻辑必须绕开它们。
    */
   private readonly roundtableHosted = new Set<string>()
@@ -195,7 +195,7 @@ export class BrowserManager {
    *
    * 卡片 = 真实标签（铁律），所以恢复的是**完整的 tabId/url/title**：
    * tabId 原样回来，圆桌面板布局、成员、卡片顺序这些按 id 的持久化
-   * 记录无需迁移就能重新命中（Phase 4.2b 的幽灵面板随之消失）。
+   * 记录无需迁移就能重新命中。
    * 恢复的卡全部收进采集宿主（park）：安静躺在架子上加载，点击再展开；
    * activeTab 不恢复——打开面板从起始页开始，这与「卡片收纳」语义一致。
    */
@@ -518,7 +518,7 @@ export class BrowserManager {
         // 浮窗壳自己把标题栏/标签条让开，这里直接对齐它上报的 stage 矩形。
         // **必须同时恢复可见性**：从架上拖出的标签在采集宿主里是
         // setVisible(false) 的，moveToWindow 只搬父子关系——漏了这一步，
-        // 独立窗口就是「壳正常、内容全空」（Phase 3.4 用户实测 bug）。
+        // 独立窗口就是「壳正常、内容全空」。
         tab.view.setBounds(bounds)
         tab.view.setVisible(true)
       } else {
@@ -638,7 +638,7 @@ export class BrowserManager {
     return this.tabs.executeOnTab(tabId, script)
   }
 
-  // MARK: - 卡片架（Phase 2）
+  // MARK: - 卡片架
   //
   // 卡片 = 真实标签。这里补的都是「架子视角」的入口：新建但不抢焦点、在指定
   // 标签里导航、拖出成独立窗口、从独立窗口收回架上。任何一个都不重建 view、
@@ -688,7 +688,7 @@ export class BrowserManager {
     return this.detachToNewWindow(tabId, { screenX, screenY })
   }
 
-  // MARK: - 拖拽会话（Phase 3）
+  // MARK: - 拖拽会话
 
   /** tabId 是否是活着的真实标签（圆桌 join 校验 / syncTabs 对账用）。 */
   hasTab(tabId: string): boolean {
@@ -700,7 +700,7 @@ export class BrowserManager {
     return this.tabs.list().map((tab) => tab.id)
   }
 
-  // MARK: - 圆桌托管协作（Phase 4.2 workspace）
+  // MARK: - 圆桌托管协作
 
   /**
    * 把标签交给圆桌宿主窗口：**复用原始 WebContentsView**——只让出浏览器
@@ -746,7 +746,7 @@ export class BrowserManager {
   }
 
   /**
-   * 主进程内部 AI 自动化的页面解析入口（Phase 4.2）。
+   * 主进程内部 AI 自动化的页面解析入口。
    *
    * 严格只读：按 tabId 找到 TabManager 里的真实页面，URL / title 从
    * WebContents **实时**读取（渲染层快照可能过期）。绝不创建视图、绝不

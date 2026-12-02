@@ -54,7 +54,7 @@ final class SyncModelsTests: XCTestCase {
         XCTAssertEqual(single?.candidateHosts, ["192.168.1.9"])
     }
 
-    /// 回归（2026-11-07 真机崩溃）：SyncBatch 必须走 JSONEncoder 且键名与
+    /// 回归：SyncBatch 必须走 JSONEncoder 且键名与
     /// 桌面端一致；JSONSerialization 遇到 Swift struct 会抛无法捕获的
     /// NSException（「开始同步即闪退」的根因）。
     func testSyncBatchEncodesWithTSCompatibleKeys() throws {
@@ -76,7 +76,7 @@ final class SyncModelsTests: XCTestCase {
         XCTAssertEqual(deletion["expectedFingerprint"] as? String, "fp-old")
     }
 
-    /// 回归（2026-11-07 真机）：epochMillis 的 Int64? 必须保留为 JSON 数字，
+    /// 回归：epochMillis 的 Int64? 必须保留为 JSON 数字，
     /// 不能因 AnyCodableValue.init 缺 Int64 分支静默变 null（record_tags
     /// created_at NOT NULL 失败的根因）。
     func testAnyCodableValuePreservesInt64Timestamps() throws {

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /**
- * Agent Journey 的 **Renderer 侧契约**（R6-4.1）。
+ * Agent Journey 的 **Renderer 侧契约**。
  *
  * 与 MCP 工具入参（`shared/mcp/tool-schemas.ts` 的 snake_case）是两套东西：
  * 这里是本机 Renderer ↔ 主进程之间的 IPC DTO，字段命名跟随既有 canvas 契约
@@ -30,7 +30,7 @@ export const journeyCardSchema = z.object({
   source_client_id: z.string(),
   source_agent: z.string(),
   model: z.string(),
-  /** `local_workspaces.id`；null = 未关联（R6-4.3.1）。旧数据升级后恒为 null。 */
+  /** `local_workspaces.id`；null = 未关联。旧数据升级后恒为 null。 */
   workspace_id: z.string().uuid().nullable(),
   created_at: z.number().int(),
   updated_at: z.number().int(),
@@ -43,7 +43,7 @@ export const journeyCardSchema = z.object({
 export type JourneyCard = z.infer<typeof journeyCardSchema>
 
 // ================================================================
-// 结构化执行详情（R6-4.2）—— `metadata.journey_detail_v1`
+// 结构化执行详情——`metadata.journey_detail_v1`
 //
 // 为什么不新建字段：`metadata` 早就存在、早就递归脱敏、早就受长度预算
 // 约束，而且**旧客户端已经在用**。新增顶层字段要动 MCP 契约、IPC 契约、
@@ -63,7 +63,7 @@ export const JOURNEY_DETAIL_KEY = 'journey_detail_v1'
 
 /** 单个文件的修改记录。`symbols` / `line_range` 不确定时留空——**不许猜**。 */
 /**
- * 仓库相对路径校验（R6-4.2.1 §5）。
+ * 仓库相对路径校验（§5）。
  *
  * 返回 `null` 表示合法，否则返回**具体**拒绝原因——错误信息要能直接指导
  * 调用方改参数，而不是一句 `invalid path`。
@@ -370,7 +370,7 @@ export const journeyDetailV1Schema = z
 export type JourneyDetailV1 = z.infer<typeof journeyDetailV1Schema>
 
 /**
- * Event Type ↔ 结构化详情的**语义**校验（R6-4.2.1 §4）。
+ * Event Type ↔ 结构化详情的**语义**校验（§4）。
  *
  * 与 Zod 的分工：Zod 管「字段长什么样」，这里管「这个事件该不该有这块内容」
  * —— event_type 是 `details` 的同级参数，Zod 对象层拿不到彼此的语义关系。
@@ -431,7 +431,7 @@ export function detailEventTypeError(eventType: string, detail: JourneyDetailV1)
     case 'user_annotation':
       /*
        * 这三类是**陈述事件**：内容属于普通字段，不允许携带
-       * `journey_detail_v1`（R6-4.2.2 §二）。
+       * `journey_detail_v1`（§二）。
        *
        * - 没传 details → 根本不会走到这里（serializeMetadata 只在
        *   `metadata.journey_detail_v1` 存在时才调用本函数）；
@@ -492,7 +492,7 @@ export const journeyEventSchema = z.object({
   source_agent: z.string(),
   model: z.string(),
   /**
-   * 证据等级。**永远只有 `agent_reported`**（R6-4.2 §7）：Agent 自己提交的
+   * 证据等级。**永远只有 `agent_reported`**（§7）：Agent 自己提交的
    * 内容不能自称系统观察到的。留这个字段是为了让 UI 能明确标注来源，
    * 也是未来接入真实运行时证据时的扩展点。
    */
@@ -594,7 +594,7 @@ export type CanvasJourney = z.infer<typeof canvasJourneySchema>
 export type JourneyObservationStatus = 'changed' | 'unavailable'
 
 // ================================================================
-// 工作区证据（R6-4.3.3 P3 → R6-4.3.4 P4）—— `agent-journey:evidence`
+// 工作区证据——`agent-journey:evidence`
 // 只读契约
 //
 // 只读：Renderer 只有查询权限；写入全部发生在 Main 的触发点
@@ -630,7 +630,7 @@ export const journeyEvidenceFileSchema = z.object({
   /** omitted 的具体原因（over_budget / unavailable 的 reason）；其余为 null。 */
   artifact_omission: z.string().nullable(),
   /**
-   * 观察确定性（R6-4.3.4.2 → P5.1 收紧为严格枚举）：`changed` = 净变化已
+   * 观察确定性（→ P5.1 收紧为严格枚举）：`changed` = 净变化已
    * 确定 / `unavailable` = 不可判定；`null` = 历史旧数据（Migration 18 之前，
    * 无记录）。与 artifact 可用性**正交**：正文不可展示绝不等于不可判断。
    * 主进程读取时对库里的未知值 fail-closed 成 `unavailable`（绝不读成已确定）。
@@ -698,7 +698,7 @@ export const journeyEvidenceSchema = z.object({
 export type JourneyEvidence = z.infer<typeof journeyEvidenceSchema>
 
 // ----------------------------------------------------------------
-// 按需 Artifact（R6-4.3.4，通道 `agent-journey:evidence:artifact`）
+// 按需 Artifact（通道 `agent-journey:evidence:artifact`）
 //
 // **唯一**能读到 Diff 正文的入口：入参是 journeyId / snapshotId / fileId
 // 三元组，主进程校验三层归属后只从本地 SQLite 读——不回工作区、不跑 git、

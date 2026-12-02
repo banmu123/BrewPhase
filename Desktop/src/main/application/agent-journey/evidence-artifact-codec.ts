@@ -1,5 +1,5 @@
 /**
- * Diff Artifact codec（R6-4.3.4，P4）：`GitDiffArtifact` ↔ `artifact_ref` 列的
+ * Diff Artifact codec（P4）：`GitDiffArtifact` ↔ `artifact_ref` 列的
  * **唯一**编码与解析入口。
  *
  * 存储格式（版本化，P5 靠 codec 而非猜测字符串格式）：

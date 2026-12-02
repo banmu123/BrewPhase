@@ -22,9 +22,9 @@ import { createMcpHttpHandler } from "../mcp-http/handler.js";
 import { scopeForTool } from "../mcp-http/tools.js";
 
 /**
- * `POST /mcp` —— Remote MCP Streamable HTTP 端点（Phase 1.3.2；R1 修订 P1/P2）。
+ * `POST /mcp` —— Remote MCP Streamable HTTP 端点。
  *
- * ## 入口顺序（契约，任务书 §四；P1 把大小限制改为实际字节硬上限）
+ * ## 入口顺序（契约，§四；P1 把大小限制改为实际字节硬上限）
  *
  * ```text
  * 0a. OPTIONS /mcp → 独立路由（不进限流桶、不进认证、不进 SDK）→ 204
@@ -135,7 +135,7 @@ function optionsPreflight(c: Context, allowedOrigins: readonly string[]): Respon
 
 export function routeMcpHttp(app: AppHono, ctx: AppContext): void {
   /**
-   * 独立限流桶（任务书 §四）：`mcp-http` 与浏览器授权（`mcp-oauth`）、
+   * 独立限流桶（§四）：`mcp-http` 与浏览器授权（`mcp-oauth`）、
    * token（`mcp-token`）分开——客户端一次会话会连续 discover/list/call，
    * 正常频率高一个量级，共用桶会互相挤掉额度。
    */

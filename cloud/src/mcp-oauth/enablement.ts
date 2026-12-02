@@ -2,7 +2,7 @@ import type { Env } from "../env.js";
 import { MCP_BROWSER_SESSION_KEY_MIN_BYTES } from "./constants.js";
 
 /**
- * MCP 浏览器授权能力的**启用边界**（Phase 1.3.1-C2a）。
+ * MCP 浏览器授权能力的**启用边界**。
  *
  * 这一层要解决的是一个具体矛盾：
  *

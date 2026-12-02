@@ -2,7 +2,7 @@ import type { JourneyDetailV1 } from '@shared/contracts'
 import { useI18n } from '../i18n'
 
 /**
- * 结构化执行详情的**唯一渲染实现**（R6-4.2 §9.2 / §9.3）。
+ * 结构化执行详情的**唯一渲染实现**（§9.2 / §9.3）。
  *
  * Records 的 Journey 详情与 Canvas 的 Event Inspector 共用这一份——
  * 两处各写一遍迟早会漂移成「同一事件在两个页面长得不一样」。
@@ -24,7 +24,7 @@ export function EventDetailSections(props: {
 
   const copy = t.records.journey.detail
   /*
-   * 证据等级只有 `agent_reported`（Service 层拒绝其它值，R6-4.2 §7）。
+   * 证据等级只有 `agent_reported`（Service 层拒绝其它值）。
    * 这里仍然做「不认识就原样显示」的兜底：未来接入真实运行时证据时，
    * 旧 UI 不会因为多出一个等级就把整块渲染打崩。
    */

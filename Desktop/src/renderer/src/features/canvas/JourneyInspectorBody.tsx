@@ -8,7 +8,7 @@ import { EventDetailSections } from '../../shared/EventDetailSections'
 import { parseJourneyDetail } from '@shared/contracts'
 
 /**
- * Journey Inspector 的内容体（R6-4.1 §4.4 / §5.2 / §6，R6-4.1.1 §8 精修）。
+ * Journey Inspector 的内容体（§4.4 / §5.2 / §6）。
  *
  * 信息层级（自上而下，越靠上越稳定）：
  * 1. **Journey 头部**——标题、状态、计数、来源，始终可见；

@@ -29,7 +29,7 @@ export interface AppContext {
   link?: LinkControl;
   instanceId?: string;
   /**
-   * CIMD 抓取器注入点（Phase 1.3.1-C3c-3B-3）。
+   * CIMD 抓取器注入点。
    *
    * 生产**不设置**：`routeMcpOAuth` 会用 `createCimdDeps(env.outboundProxy)`
    * 装配带 DNS Pinning 的真实抓取器。测试用它注入可控 fetcher（断言抓取次数、
@@ -83,7 +83,7 @@ export interface LinkControl {
   /**
    * **只读诊断**：每条连接当前的授权同步状态。
    *
-   * 授权路径（Phase 1.3.1-C2b）用它回答「这个用户有没有在线设备、那条连接
+   * 授权路径用它回答「这个用户有没有在线设备、那条连接
    * 装的是哪一份 scope」。它是 `Forwarder["inspect"]` 的投影，不含 socket、
    * 不含 `grant_ctx` 以外的任何凭据。
    *

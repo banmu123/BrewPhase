@@ -8,7 +8,7 @@ import { _electron as electronLauncher } from '@playwright/test'
 import { migrations } from '../../src/main/database/migrations'
 
 /**
- * 同步进来的链接 → 后台补全 → 卡片/详情/搜索全部更新（Phase 3.2），全程不重启。
+ * 同步进来的链接 → 后台补全 → 卡片/详情/搜索全部更新，全程不重启。
  *
  * 外部请求用 `BREWPHASE_METADATA_FIXTURE=1` 的固定响应（主进程里的抓取器
  * 无法被 `page.route` 拦截），**不依赖真实公网**。

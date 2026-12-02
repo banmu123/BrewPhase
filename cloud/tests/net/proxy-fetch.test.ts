@@ -323,7 +323,7 @@ describe("openTunnel 的 HTTPS 代理（R1-1）", () => {
 });
 
 /**
- * 目标侧 TLS 的端到端证据（R2-1）。
+ * 目标侧 TLS 的端到端证据。
  *
  * 证书是 `tests/fixtures/` 里的自签名证书（SAN 含 `DNS:localhost` 与
  * `IP:127.0.0.1`）。客户端只有在显式传入 `ca` 时才信任它——这正好用来证明

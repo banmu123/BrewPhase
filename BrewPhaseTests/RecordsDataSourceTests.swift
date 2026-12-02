@@ -234,7 +234,7 @@ final class RecordsDataSourceTests: XCTestCase {
         XCTAssertTrue(dataSource.staleIDs().isEmpty)
     }
 
-    // MARK: - 游标一致性（Phase 3 补修）
+    // MARK: - 游标一致性
 
     /// 浏览模式：删掉首批里的一条再翻页——全部旧记录一条不漏、不重复。
     /// 旧实现不退 nextOffset，删除点之后的第一条会被偏移跳过。

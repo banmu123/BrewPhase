@@ -15,7 +15,7 @@ import {
 } from "../helpers/mcp-token.js";
 
 /**
- * Token Endpoint 的**协议面**（Phase 1.3.1-C3a）：表单解析、错误码、限流与隔离。
+ * Token Endpoint 的**协议面**：表单解析、错误码、限流与隔离。
  *
  * 这一组不重复业务判据（那些在 token-code / token-refresh / token-atomicity），
  * 只钉三件事：畸形请求怎么拒、错误码对不对、以及「它绝不碰 Desktop 的任何表」。
@@ -119,7 +119,7 @@ describe("表单格式", () => {
 });
 
 /**
- * 请求体边界（Phase 1.3.1-C3a-R1）。
+ * 请求体边界。
  *
  * 要修的三件事：用 `.length`（UTF-16 码元）冒充字节数、先整体读入再判大小、
  * 以及 `startsWith` 放行 `…-evil` 后缀的媒体类型。每一条都用真实请求打路由，

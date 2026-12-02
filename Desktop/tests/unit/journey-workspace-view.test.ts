@@ -12,7 +12,7 @@ import {
 import type { LocalWorkspace } from '../../src/shared/contracts'
 
 /**
- * Journey 工作区关联的展示规则（R6-4.3.1 §四.4 / §七）。
+ * Journey 工作区关联的展示规则（§四.4 / §七）。
  *
  * 本仓库没有 renderer 测试设施（无 testing-library / jsdom），规则抽成纯函数
  * ——与 `remote-pairing-view.test.ts` 同一理由。这里钉住六件事：
@@ -44,7 +44,7 @@ function workspace(
 const WS_A = workspace({ id: 'aaaaaaaa-0000-4000-8000-000000000001', name: 'BrewPhase' })
 const WS_B = workspace({ id: 'bbbbbbbb-0000-4000-8000-000000000002', name: 'ChromeExt' })
 
-/** 列表已成功加载的包装（R6-4.3.1.1 起输入是状态机而不是裸数组）。 */
+/** 列表已成功加载的包装（起输入是状态机而不是裸数组）。 */
 function loadedList(workspaces: LocalWorkspace[]): JourneyWorkspaceListState {
   return { status: 'loaded', seq: 0, workspaces }
 }
@@ -187,7 +187,7 @@ describe('安全与常量', () => {
   })
 })
 
-// MARK: - R6-4.3.1.1 列表加载状态（loading / failed 绝不等于 deleted）
+// MARK: - 列表加载状态（loading / failed 绝不等于 deleted）
 
 describe('列表未加载时的展示（规格 §二）', () => {
   const bound = { status: 'created', workspace_id: WS_A.id }
@@ -264,7 +264,7 @@ describe('列表未加载时的展示（规格 §二）', () => {
   })
 })
 
-// MARK: - R6-4.3.1.1 列表状态机（规格 §2.1）
+// MARK: - 列表状态机（规格 §2.1）
 
 describe('workspace 列表读取状态机', () => {
   it('初始即 loading，且不携带数组（空数组 ≠ 未加载）', () => {

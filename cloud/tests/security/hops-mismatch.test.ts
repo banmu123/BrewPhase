@@ -6,8 +6,8 @@ import { createHarness, refresh, type Harness } from "../helpers/harness.js";
 /**
  * F-1 回归：`TRUST_PROXY_HOPS` 与真实代理层数**不匹配**时的实际行为。
  *
- * 背景：文档曾经写成「过小 → 回退 socket / 过大 → 一定 fail-open」，两个方向都不准确。
- * 本文件把 `clientIp` 的真实取值锁死，避免文档再次漂移。
+ * 「过小 → 回退 socket / 过大 → 一定 fail-open」两个方向都不准确。
+ * 本文件把 `clientIp` 的真实取值锁死，避免文档漂移。
  *
  * 算法（`index = entries.length - max(1, hops)`）的三段行为：
  *

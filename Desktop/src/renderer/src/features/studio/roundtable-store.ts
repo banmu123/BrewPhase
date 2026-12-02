@@ -4,7 +4,7 @@ import { moveCardBefore, reconcileCardOrder } from '@shared/web-cards'
 import { api } from '../../shared/api'
 
 /**
- * AI 圆桌 + 卡片架的渲染层状态（Phase 3）。
+ * AI 圆桌 + 卡片架的渲染层状态。
  *
  * **圆桌状态的主进程化**：主窗口与圆桌独立窗口是两个 Renderer，各自的
  * Zustand 不能互为真相。这里只保存主进程 RoundtableService 广播来的快照

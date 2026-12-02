@@ -158,7 +158,7 @@ export async function revokeToken(
   }
 
   /**
-   * 验签通过**不等于**这枚 token 现在还能用（Phase 1.3.1-C3b-R2-R1）。
+   * 验签通过**不等于**这枚 token 现在还能用。
    *
    * `verifyMcpAccessToken()` 只回答「这串字节是不是我们签的、有没有过期」。
    * 资源服务器（`/mcp`）在每次请求时还会按 `sid` 回查 Session 状态——所以

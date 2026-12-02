@@ -7,7 +7,7 @@ import { pinLocale } from './locale'
 import { startWebFixture, type WebFixture } from './web-fixture'
 
 /**
- * AI Card Workspace Bridge（Phase 1）端到端冒烟：
+ * AI Card Workspace Bridge端到端冒烟：
  * - 独立网页窗口：BrewPhase 按钮 → 工具栏 → 添加工作区（env 预置目录，不弹窗）
  *   → 浏览文件 → 选择 → 生成上下文 → 复制按钮态；展开/收起时 stage 高度变化
  *   （DOM → 主进程 bounds 的证据），页面实例不刷新。

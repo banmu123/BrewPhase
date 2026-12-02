@@ -80,7 +80,7 @@ function localeOf(c: Context): AuthLocale {
 }
 
 /**
- * MCP 浏览器授权路由（Phase 1.3.1-C2a：authorize / login / callback）。
+ * MCP 浏览器授权路由。
  *
  * ## 与 Desktop 登录 OAuth 的关系：**只共享适配器，不共享任何状态**
  *
@@ -115,7 +115,7 @@ function htmlError(
 
 /**
  * Registry（`resolveClientForAuthorize`）失败 → **HTML 错误页**（设计 §5.5 /
- * 任务书 §5.3）。
+ * §5.3）。
  *
  * | status | 语义 |
  * |---|---|
@@ -306,7 +306,7 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
   });
 
   /**
-   * Token Endpoint 的**独立**限流桶（Phase 1.3.1-C3a）。
+   * Token Endpoint 的**独立**限流桶。
    *
    * 与浏览器授权流程分开：`/authorize`/`/login` 是「一个人点几下」，token 是
    * 「客户端按需刷新」，两者的正常频率差一个量级。共用一个桶会让一次浏览器
@@ -322,7 +322,7 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
   });
 
   /**
-   * Revocation 的独立限流桶（Phase 1.3.1-C3b）。
+   * Revocation 的独立限流桶。
    *
    * 与 `mcp-token` 分开：撤销是「用户点了登出」，刷新是「客户端按节奏续期」，
    * 两者的正常频率与突发形态都不一样。共用桶会让一次登出把后续刷新挤掉。
@@ -339,7 +339,7 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
   const now = (): Date => new Date();
 
   /**
-   * CIMD Registry 依赖（Phase 1.3.1-C3c-3B-3，任务书 §5.2）。
+   * CIMD Registry 依赖。
    *
    * **共享状态只建一次**：`cooldown`（ABSENT / no-store 负面冷却）与
    * `singleflight`（省略 → `processWideSingleflight` 进程级默认）都是跨请求
@@ -366,7 +366,7 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
   // -------------------------------------------------------------------------
 
   /**
-   * 授权入口。顺序（任务书 §5.1，**不可调换**）：
+   * 授权入口。顺序（§5.1，**不可调换**）：
    *
    * ```text
    * 0. 纯语法预检（response_type / client_id 非空）——无 DB、无网络
@@ -973,7 +973,7 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
   // -------------------------------------------------------------------------
 
   /**
-   * MCP Token Endpoint（Phase 1.3.1-C3a）。
+   * MCP Token Endpoint。
    *
    * 只接受 `application/x-www-form-urlencoded`；不接受 JSON / multipart，
    * 也不使用任何 Cookie 作为认证（`bp_mcp_bs` 因为 Path 是 `/mcp/oauth`
@@ -1034,7 +1034,7 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
     c.header("Pragma", "no-cache");
     try {
       /**
-       * Query 里出现 `token` 就拒绝整个请求（Phase 1.3.1-C3b-R1）。
+       * Query 里出现 `token` 就拒绝整个请求。
        *
        * URL 会留在浏览器历史、代理访问日志、`Referer`、截图和工单里——token
        * 出现在那里就已经等于泄露，**无论 Body 里是否另外提供了一个合法值**。
@@ -1055,7 +1055,7 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
         throw invalidRequest("token is required");
       }
       /**
-       * `client_id` 必填（Phase 1.3.1-C3b-R2）。
+       * `client_id` 必填。
        *
        * Public Client 没有 secret，`client_id` 不是认证凭据，但它仍然表达
        * 「我是谁」。撤销端点要求它，是为了让「拿着别人的 Refresh Token 来
@@ -1104,7 +1104,7 @@ const MAX_TOKEN_FIELD_LENGTH = 512;
 const FORM_CONTENT_TYPE = "application/x-www-form-urlencoded";
 
 /**
- * 严格解析 `Content-Type`（Phase 1.3.1-C3a-R1）。
+ * 严格解析 `Content-Type`。
  *
  * 原来的 `startsWith("application/x-www-form-urlencoded")` 会接受
  * `application/x-www-form-urlencoded-evil`——一个完全不同（且未注册）的媒体
@@ -1154,7 +1154,7 @@ function isFormContentType(raw: string | undefined): boolean {
 }
 
 /**
- * 有界读取请求体（Phase 1.3.1-C3a-R1）。
+ * 有界读取请求体。
  *
  * 三条约束，缺一不可：
  *
@@ -1261,7 +1261,7 @@ async function parseTokenForm(c: Context): Promise<Map<string, string>> {
 
     const value = all[0] ?? "";
     /**
-     * **统一限长**（Phase 1.3.1-C3a-R2）。
+     * **统一限长**。
      *
      * 放在这里而不是 `requireField()` 里：必填字段、可选字段（`scope`）与
      * 未知扩展字段必须走同一条判据。只在 `requireField()` 里查会漏掉
@@ -1441,7 +1441,7 @@ async function consentSubmitFailure(
   if (reason === "metadata_invalid") {
     // 删行 + 审计已在 `decideConsent` 的事务里提交（POST 分支是**有意拒绝、
     // 正常提交**，不是回滚）。这里只渲染 400 HTML：不 302、不建 Grant / Code、
-    // 不再删行、不再审计（任务书 §4.4）。
+    // 不再删行、不再审计（§4.4）。
     return htmlError(c, 400, CONSENT_FAILURE_KEYS.metadata_invalid);
   }
 
@@ -1483,7 +1483,7 @@ async function consentSubmitFailure(
 /**
  * Provider 侧返回了 `error`：用户拒绝、Provider 故障，或一个我们不认识的错误。
  *
- * ## 错误映射（Phase 1.3.1-C2b 修正）
+ * ## 错误映射
  *
  * | Provider 返回 | 客户端看到 | 理由 |
  * |---|---|---|

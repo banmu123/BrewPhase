@@ -2,7 +2,7 @@ import XCTest
 import SwiftData
 @testable import BrewPhase
 
-/// 同步专项（本轮新增）：跨语言指纹金标 + 快照构建器覆盖全部同步实体。
+/// 同步专项：跨语言指纹金标 + 快照构建器覆盖全部同步实体。
 ///
 /// 为什么要单独一组：
 /// - 指纹是同步的地基。两端算法任何一处漂移，**不会报错**，只会让全量数据
@@ -98,7 +98,7 @@ final class SyncSpecialTests: XCTestCase {
     ///
     /// 影响面窄（只在该字段恰好是 -0 时发生，例如节点坐标被算成 -0.0），
     /// 但后果是**该实体永久假冲突**：iOS 每次同步都推一个和桌面端不一致的指纹。
-    /// 本轮按要求不改生产代码，先把差异钉成断言，避免它被静默忽略。
+    /// 先把差异钉成断言，避免它被静默忽略。
     func testNegativeZeroDiffersFromDesktop() {
         XCTAssertEqual(SyncFingerprint.number(-0.0), "-0", "Swift 现状：负零保留符号")
         // 桌面端同一输入得到 "0"，因此指纹不同——这是待修项，不是期望行为。

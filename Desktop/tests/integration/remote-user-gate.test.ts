@@ -27,7 +27,7 @@ import { testWebSocketFactory } from '../helpers/ws-client'
 import { REMOTE_PROTOCOL_VERSION } from '../../src/shared/contracts/remote'
 
 /**
- * 连接前安全门（Phase 1.1B.1 / P0-2）。
+ * 连接前安全门。
  *
  * 要证明的是**一个否定命题**：无论从哪条路径触发连接，只要
  * `boundUserId !== currentUserId`，就一次 socket 都不能建。

@@ -1,11 +1,11 @@
 /**
- * AI 圆桌的共享模型（Phase 3：主进程为唯一事实来源）。
+ * AI 圆桌的共享模型。
  *
  * Phase 2 之前圆桌状态住在渲染层 Zustand 里；Phase 3 起主窗口与圆桌独立
  * 窗口是**两个 Renderer**，不能再各持一份。主进程的 RoundtableService
  * 持有唯一的 `RoundtableSnapshot`，两个窗口都通过 IPC 订阅这份快照。
  *
- * 参与者仍然是真实网页的 `tabId`（Phase 2 的铁律不变）：
+ * 参与者仍然是真实网页的 `tabId`：
  * 主进程在 join 时校验标签存在，网页关闭时自动摘除失效参与者。
  *
  * 并发保护：`version` 单调递增。草稿写入必须带 `baseVersion`，主进程
@@ -22,7 +22,7 @@ export type RoundtableSnapshot = {
   /** 圆桌是否正在独立 BrowserWindow 里运行。 */
   detached: boolean
   /**
-   * 主窗口的**工作空间 overlay** 是否打开（Phase 4.2）。detached 时独立
+   * 主窗口的**工作空间 overlay** 是否打开。detached 时独立
    * 窗口本身就是工作空间，这个字段只对停靠形态有意义。
    */
   workspaceOpen: boolean
@@ -129,7 +129,7 @@ export const ROUNDTABLE_WINDOW_MIN_WIDTH = 460
 export const ROUNDTABLE_WINDOW_MIN_HEIGHT = 340
 
 /* ============================================================
- * 自由布局（Phase 4.2 workspace）：纯模型与几何函数。
+ * 自由布局：纯模型与几何函数。
  * 坐标一律是**工作区局部坐标**；持久化与恢复都按工作区尺寸 clamp。
  * ============================================================ */
 

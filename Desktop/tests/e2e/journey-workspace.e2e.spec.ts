@@ -8,7 +8,7 @@ import { _electron as electronLauncher } from '@playwright/test'
 import { migrations } from '../../src/main/database/migrations'
 
 /**
- * Journey × Local Workspace 绑定的真实界面验收（R6-4.3.1.1 §四）。
+ * Journey × Local Workspace 绑定的真实界面验收（§四）。
  *
  * 走真实 Electron + 真实渲染 + 真实 SQLite，只在**测试进程**里操作 fixture
  * 数据库（种子、删文件夹、注入列表读取失败）——渲染层与主进程都不 mock：

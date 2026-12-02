@@ -4,9 +4,8 @@
  * 协议的传输结构（SyncBatch / SyncItemResult / ApplyResult / EntityType、
  * entity→表映射、指纹 canonical 规则）由实现持有：`snapshot-importer.ts`
  * 是桌面端唯一的协议实现，iOS 端镜像在 BrewPhase/Sync/。这里不再维护第二份
- * protocol schema——曾经的 11 个 zod schema 与两端实现漂移（pairRequestSchema
- * 声称的 clientPublicKey 从未实现、snapshotFrameSchema 的 fileName 实际叫
- * name），且运行时零消费者，已于 2026-11-09 删除；协议真相以
+ * protocol schema——另维护一份 zod schema 必然与两端实现漂移（字段名与
+ * 线上不符、声明了从未实现的可选字段），且没有运行时消费者；协议真相以
  * docs/SYNC_PROTOCOL.md + 两端实现为准。
  */
 

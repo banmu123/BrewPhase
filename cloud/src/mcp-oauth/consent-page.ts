@@ -3,7 +3,7 @@ import { DEFAULT_AUTH_LOCALE, type AuthLocale } from "./auth-locale.js";
 import type { McpScope } from "./constants.js";
 
 /**
- * 同意页（Phase 1.3.1-C2b；R4 重设计）。
+ * 同意页。
  *
  * ## 三个刻意的约束（与登录页一致）
  *
@@ -41,7 +41,7 @@ import type { McpScope } from "./constants.js";
  * **只描述读取**。这四个 scope 都是只读的；文案里出现「修改」「删除」会
  * 让用户以为应用能写数据——那是最严重的一类误导。
  *
- * 文案按任务书 R4 逐条给出（卡片式、可分条读），与 `SCOPE_TITLES` 的卡片标题
+ * 文案按逐条给出（卡片式、可分条读），与 `SCOPE_TITLES` 的卡片标题
  * 分工：标题用于一眼认出是哪类数据，卡片文案用于逐条确认读到什么。
  */
 const SCOPE_DESCRIPTIONS: Record<McpScope, readonly string[]> = {

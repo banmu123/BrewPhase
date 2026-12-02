@@ -11,7 +11,7 @@ import { processWideSingleflight } from "../../src/mcp-oauth/cimd-registry.js";
 import type { CimdFetcherDeps, CimdTransportResponse } from "../../src/mcp-oauth/cimd.js";
 
 /**
- * Authorize × CIMD Registry 接入（Phase 1.3.1-C3c-3B-3，任务书 §5 / §8.2）。
+ * Authorize × CIMD Registry 接入。
  *
  * 被测的是 `GET /mcp/oauth/authorize` 的**新顺序**：
  * 语法预检 → Registry（长度 → 精确查库 → 身份冲突 / 四态 / 抓取注册）→

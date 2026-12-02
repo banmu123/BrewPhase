@@ -12,7 +12,7 @@ import {
 } from '../../src/shared/roundtable'
 
 /**
- * 圆桌领域规则（Phase 3：主进程快照模型）。
+ * 圆桌领域规则。
  *
  * 最重要的断言仍是关系边界：加入 ≠ 打开，移除 ≠ 关闭。网页本身的生死在
  * BrowserTabManager，圆桌只持有 tabId 引用；detached 只是展示位置，

@@ -120,7 +120,7 @@ let accountService: AccountService | null = null
 /** Remote MCP：退出前要停连接、关定时器（不阻塞 quit）。 */
 let remoteService: RemoteService | null = null
 /**
- * R6-4.3.3.1：工作区证据服务——退出前有界 flush、关库前封写入、
+ * 工作区证据服务——退出前有界 flush、关库前封写入、
  * 数据目录迁移前同样封写（与 db 的生命周期绑在一起）。
  */
 let workspaceEvidenceRef: WorkspaceEvidenceService | null = null
@@ -128,7 +128,7 @@ let quitting = false
 const devServerUrl = process.env.ELECTRON_RENDERER_URL ?? null
 
 /**
- * 本地元数据补全队列（Phase 3.2）：
+ * 本地元数据补全队列：
  * - 只在 `applyBatch()` 提交之后、或应用启动扫描 pending 时入队；
  * - 并发 2，同一 recordId + URL 去重；
  * - 抓取失败不重试（状态落 failed，用户手动刷新才重来）；
@@ -239,9 +239,9 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  // YouTube 错误 153 修复：起回环包装页主机（失败容忍——未运行时播放器
+  // YouTube 错误 153：起回环包装页主机（失败容忍——未运行时播放器
   // 回退直链，行为回到今天的现状）。
-  // 托盘常驻（2026-11-28 用户需求）：关闭窗口 = 隐藏到托盘（同步、提醒、
+  // 托盘常驻：关闭窗口 = 隐藏到托盘（同步、提醒、
   // 自动更新继续在后台跑）；托盘点击恢复窗口，菜单「退出」走完整收尾链。
   tray = new TrayService({
     iconPath: windowIconPath(),
@@ -316,11 +316,11 @@ async function bootstrap(): Promise<void> {
   const clients = new McpClientService(db.db)
   const workContexts = new WorkContextService(db.db, events)
   const personalDirection = new PersonalDirectionService(db.db, events)
-  // AI Card Workspace Bridge（Phase 1）：登记 / 绑定 / 只读文件 / 上下文。
-  // 必须建在 AgentJourneyService 之前——R6-4.3.1 把它的 `authorize` 注入
+  // AI Card Workspace Bridge：登记 / 绑定 / 只读文件 / 上下文。
+  // 必须建在 AgentJourneyService 之前——把它的 `authorize` 注入
   // Journey（窄接口：只校验、只回显示名，不带绝对路径，也不产生循环依赖）。
   const localWorkspaceService = new LocalWorkspaceService(db.db, events)
-  // R6-4.3.3（P3）：工作区证据服务——只依赖 db / 同一个 events / 工作区授权，
+  // （P3）：工作区证据服务——只依赖 db / 同一个 events / 工作区授权，
   // 必须在 AgentJourneyService 之前构造（作为 T1–T5 的触发出口注入）。
   const workspaceEvidenceService = new WorkspaceEvidenceService(
     db.db,
@@ -328,11 +328,11 @@ async function bootstrap(): Promise<void> {
     localWorkspaceService
   )
   workspaceEvidenceRef = workspaceEvidenceService
-  // R6-4.3.3.1（启动恢复）：上个会话（崩溃 / 超时退出）遗留的 pending 快照
+  // （启动恢复）：上个会话（崩溃 / 超时退出）遗留的 pending 快照
   // 统一标 failed + capture_interrupted——没完成的采集绝不伪装成完整成功，
   // 也绝不静默丢失「曾经尝试过」这条事实。必须在任何 T1–T5 触发之前跑。
   workspaceEvidenceService.recoverInterruptedCaptures()
-  // Agent Journey（R6-2）：复用**同一个** ApplicationEvents——第二份实例会让
+  // Agent Journey：复用**同一个** ApplicationEvents——第二份实例会让
   // Renderer 只收到一半的 `app:changed`。
   const agentJourneys = new AgentJourneyService(
     db.db,
@@ -342,7 +342,7 @@ async function bootstrap(): Promise<void> {
   )
   const workspaceFileService = new WorkspaceFileService(db.db)
   const contextBuilder = new ContextBuilder(db.db, workspaceFileService)
-  // AI Reply Intelligence（Phase 2）：来源识别用 tab 的真实 URL；tab 已关闭
+  // AI Reply Intelligence：来源识别用 tab 的真实 URL；tab 已关闭
   // 时允许导入（来源为空），但 UI 层只在卡片活着时提供入口。
   const replyIntelligenceService = new ReplyIntelligenceService(
     db.db,
@@ -382,7 +382,7 @@ async function bootstrap(): Promise<void> {
   // macOS 关窗后重新激活会换一个 BrowserWindow 实例，浮窗必须跟着走，
   // 否则原生视图会挂在一个已经销毁的父节点上。
   //
-  // 拖拽会话（Phase 3）：网页卡片与圆桌共用同一个「单鼠标」会话。会话的
+  // 拖拽会话：网页卡片与圆桌共用同一个「单鼠标」会话。会话的
   // 落点判定/广播/拆窗回调都指向下面声明的引用（声明顺序解耦）。
   let roundtableService: RoundtableService | null = null
   const dragSession = new BrowserDragSessionManager({
@@ -427,7 +427,7 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  // AI 圆桌（Phase 3）：主进程唯一状态 + 唯一实例的独立窗口。
+  // AI 圆桌：主进程唯一状态 + 唯一实例的独立窗口。
   const roundtableManager = new RoundtableWindowManager({
     devServerUrl,
     roundtableId: ROUNDTABLE_ID,
@@ -469,7 +469,7 @@ async function bootstrap(): Promise<void> {
       viewManager.syncMembers(snapshot.participantTabIds)
     }
   }
-  // 圆桌真实 WebCard 问答（Phase 4.2）：tabId 是身份，页面就是用户拖进来
+  // 圆桌真实 WebCard 问答：tabId 是身份，页面就是用户拖进来
   // 的那张。resolveTabForAI 只读解析真实 WebContents；成员被移出圆桌时，
   // 对应参与者的任务立即终止（cancelParticipant）。
   // 声明顺序解耦：RoundtableService 的回调与 ParticipantService 的
@@ -496,7 +496,7 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  // 圆桌自由布局工作空间（Phase 4.2）：布局（纯数据）与原生视图（托管）
+  // 圆桌自由布局工作空间：布局（纯数据）与原生视图（托管）
   // 分成两个管理器——LayoutManager 只碰数字与 SQLite，ViewManager 只碰
   // WebContentsView 的父容器 / bounds / 可见性 / z-order；页面生命周期
   // 权威仍是 BrowserManager。
@@ -599,7 +599,7 @@ async function bootstrap(): Promise<void> {
       roundtableService = null
       aiChatService?.dispose()
       aiChatService = null
-      // R6-4.3.3.1：迁移前同样封证据写入——db 关闭后不允许残留任务再落
+      // 迁移前同样封证据写入——db 关闭后不允许残留任务再落
       // 有效数据；未完成的 pending 由重启后的启动恢复标 capture_interrupted。
       workspaceEvidenceRef?.beginShutdown()
       workspaceEvidenceRef = null
@@ -657,7 +657,7 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  // Cloud Account（Phase 1.2）：登录 / 恢复 / 退出。
+  // Cloud Account：登录 / 恢复 / 退出。
   //
   // - 凭据单独一个文件，放在 **userData** 而不是业务数据目录：它跟记录、媒体
   //   无关，换数据目录时不该被复制过去，退出登录也只删这一个文件；
@@ -703,7 +703,7 @@ async function bootstrap(): Promise<void> {
   accountService = account
   account.restore()
 
-  // Remote MCP（Phase 1.1B）：**在主进程内**，与数据库同属一个进程。
+  // Remote MCP：**在主进程内**，与数据库同属一个进程。
   //
   // 顺序是契约的一部分：账户状态已经恢复（上一行），RemoteService 才能判断
   // 「本机绑定的用户 == 当前登录用户」。启动检查在 `start()` 内部完成，
@@ -719,7 +719,7 @@ async function bootstrap(): Promise<void> {
     currentUserLabel: () => account.snapshot().user?.displayName ?? null,
     clientVersion: app.getVersion(),
     /**
-     * 设备注册客户端（Phase 1.2A 接入真实 Cloud）。
+     * 设备注册客户端。
      *
      * 用**工厂**形式是为了让 origin 只有一个来源：RemoteService 从
      * `deps.cloudOrigin ?? state.json` 解析出实际要连的 Cloud，再把同一个
@@ -763,7 +763,7 @@ async function bootstrap(): Promise<void> {
     sync: syncService,
     account,
     remote: remoteService,
-    // R6-4.1：canvas 与 agentJourneys 必须是**同一个实例**——它们同时被
+    // canvas 与 agentJourneys 必须是**同一个实例**——它们同时被
     // MCP Bridge（下方 BridgeServer）与 Remote 拿走，共享同一个 ApplicationEvents。
     services: { records, clients, workContexts, personalDirection, canvas, agentJourneys },
     aiChat: aiChatService,
@@ -849,8 +849,8 @@ async function bootstrap(): Promise<void> {
 }
 
 app.on('second-instance', () => {
-  // 2026-11-28 修复「应用打不开」：旧实例若已没有任何窗口（上次退出被
-  // 卡住、窗口已销毁），再次启动必须**重建**主窗口，而不是静默返回——
+  // 旧实例若已没有任何窗口（上次退出被卡住、窗口已销毁），再次启动必须
+  // **重建**主窗口，而不是静默返回——
   // 否则新实例拿不到锁直接退出、旧实例又没有窗口，用户就被锁在门外。
   const windows = BrowserWindow.getAllWindows()
   const existing = windows.find((item) => !item.isDestroyed())
@@ -869,7 +869,7 @@ app.on('second-instance', () => {
   }
 })
 
-// 托盘常驻模式（2026-11-28）：关闭窗口 = 隐藏，不会走到这里；这里只剩
+// 托盘常驻模式：关闭窗口 = 隐藏，不会走到这里；这里只剩
 // 真销毁（退出流程中 quitting=true）与 macOS 用户 Cmd+Q 的路径。
 // 注意 `quitting` 由 before-quit 置位——托盘「退出」同样走完整收尾链。
 app.on('window-all-closed', () => {
@@ -905,7 +905,7 @@ app.on('before-quit', (event) => {
   // **RemoteService 必须在 db.close() 之前停**：它的审计写要用连接，
   // 连接没了再写只会得到一串「audit write failed」。
   //
-  // R6-4.3.3.1：证据 flush 与既有 stop() **共用同一次有界等待**（总超时兜底），
+  // 证据 flush 与既有 stop() **共用同一次有界等待**（总超时兜底），
   // 不额外拖长退出、也不无限阻塞；超时后遗留的 pending 行不写半截——
   // 关库前 beginShutdown() 已封住写入，由下次启动统一标 capture_interrupted。
   if ((bridgeServer || chromeService || remoteService || workspaceEvidenceRef || syncService) && !quitting) {
@@ -914,7 +914,7 @@ app.on('before-quit', (event) => {
     const chrome = chromeService
     const remote = remoteService
     const evidence = workspaceEvidenceRef
-    // 安全审计（2026-11-27）：LAN 同步服务也要显式停——不靠进程退出兜底，
+    // LAN 同步服务也要显式停——不靠进程退出兜底，
     // 退出竞态窗口内不应再有新的同步请求进入（认证/落库）。
     const sync = syncService
     syncService = null
@@ -935,7 +935,7 @@ app.on('before-quit', (event) => {
         embed?.stop()
       })()
     ]).then(() => undefined)
-    // R6-4.3.3.1：等证据队列排空（触发路径 fire-and-forget，退出给它收尾窗口）。
+    // 等证据队列排空（触发路径 fire-and-forget，退出给它收尾窗口）。
     const flushed: Promise<void> = evidence
       ? evidence.flushPending().catch(() => undefined)
       : Promise.resolve()
@@ -973,7 +973,7 @@ app.on('before-quit', (event) => {
  * 共用同一份白名单；不写 `https:`，否则任意站点都能进 iframe。
  */
 function applyCsp(target: Electron.Session, dev: string | null): void {
-  // YouTube 错误 153 修复：内嵌播放器走主进程回环包装页（http origin）。
+  // YouTube 错误 153：内嵌播放器走主进程回环包装页（http origin）。
   // frame-src **每次响应时实时求值**——embed host 是异步启动的随机端口，
   // 拦截器注册时它可能还没就绪。
   const frameSrc = (): string => {

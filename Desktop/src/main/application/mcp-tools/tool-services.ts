@@ -27,6 +27,6 @@ export type ToolServices = {
   readonly canvas: CanvasService
   readonly workContexts: WorkContextService
   readonly personalDirection: PersonalDirectionService
-  /** Agent Journey（R6-2）。Service 自己持 `db`，但**不暴露**在这里。 */
+  /** Agent Journey。Service 自己持 `db`，但**不暴露**在这里。 */
   readonly agentJourneys: AgentJourneyService
 }

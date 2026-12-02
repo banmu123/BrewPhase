@@ -2,7 +2,7 @@ import SwiftData
 import XCTest
 @testable import BrewPhase
 
-/// 数据一致性与可靠性（Phase 1）。
+/// 数据一致性与可靠性。
 ///
 /// 每条测试对应一条**会发生**的错账路径，不是对实现细节的复述：
 /// * 袋里不够时记一杯，删掉之后库存会不会凭空变多；
@@ -143,8 +143,8 @@ final class DataConsistencyTests: XCTestCase {
 
     /// 旧记录同样能编辑：差额要按**改之前的粉量**算。
     ///
-    /// 这里曾经踩过顺序坑：先 `apply`（把 `coffeeG` 改成新值）再读兜底值，
-    /// 差额永远是 0，改粉量不动库存。
+    /// 顺序是硬的：先读兜底值再 `apply`（它会把 `coffeeG` 改成新值）；
+    /// 反过来差额永远是 0，改粉量不动库存。
     func testEditingALegacyBrewAdjustsStockByItsOriginalDose() throws {
         let bean = makeBean(weightG: 200, remainingG: 200)
         let brew = try BrewRecorder.save(draft(dose: 15), bean: bean, in: context)

@@ -169,7 +169,7 @@ export const authEvents = pgTable(
 );
 
 // ---------------------------------------------------------------------------
-// Remote MCP：设备与授权（Phase 1.2A）
+// Remote MCP：设备与授权
 //
 // 两条纪律贯穿这两张表：
 // 1. **只存哈希**：confirm_code / claim_secret / device_token 全部只存 SHA-256，
@@ -325,7 +325,7 @@ export const mcpGrants = pgTable(
 );
 
 // ---------------------------------------------------------------------------
-// MCP OAuth（Phase 1.3.1-A，migration 0003）
+// MCP OAuth
 //
 // 这五张表只承载**授权**，不承载**执行**：工具调用能不能做，仍由
 // `mcp_grants` + Desktop 的 `grant_ctx` 决定（安全 §2.2）。
@@ -337,7 +337,7 @@ export const mcpGrants = pgTable(
 /**
  * 一个已注册的 MCP 客户端（预注册 / CIMD / DCR 三种来源）。
  *
- * **为什么 `clientId` 在其它三张表里没有外键**（Phase 1.3.1-A 的决定）：
+ * **为什么 `clientId` 在其它三张表里没有外键**：
  *
  * 1. `mcp_grants.client_id` 本来就没有外键，而它才是**授权的权威记录**。
  *    在新表上建外键会造出「grant 不受约束、session 受约束」的不一致。

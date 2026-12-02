@@ -7,7 +7,7 @@ import { emptyMetadata, stripHtml, type ResolvedLinkMetadata, type TextFetcher }
  *
  * - 文本：oEmbed 的作者显示名 / 正文纯文本（HTML 一律 strip 成文本，
  *   **绝不把第三方 HTML 交给 React**）；
- * - 媒体（2026-11-28 新增）：oEmbed 不给图片 URL，因此按序尝试两个公开的
+ * - 媒体：oEmbed 不给图片 URL，因此按序尝试两个公开的
  *   推文 JSON 端点拿图片地址——
  *     1) 官方 syndication CDN（react-tweet 同款端点，token 由推文 ID 推导，无密钥）；
  *     2) FXTwitter 公共 API（第三方发现服务；只消费其中的图片 URL 与文本字段，

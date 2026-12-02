@@ -101,7 +101,7 @@ export const canvasNoteSchema = z.object({
 })
 export type CanvasNote = z.infer<typeof canvasNoteSchema>
 
-/** 视口是**界面状态**，不落库（Phase 1 的取舍，见 CANVAS_SPEC）。 */
+/** 视口是**界面状态**，不落库。 */
 export type CanvasViewport = { scale: number; offsetX: number; offsetY: number }
 
 export const CANVAS_LIMITS = {

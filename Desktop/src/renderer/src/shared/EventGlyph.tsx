@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 
 /**
- * 事件类型字形 —— **DOM 版**（R6-4.1.1 §4.2）。
+ * 事件类型字形 —— **DOM 版**（§4.2）。
  *
  * Konva 画不了 DOM/SVG，所以画布上的字形在 `JourneyGroupShape.tsx` 里用
  * `sceneFunc` 描边；这里是同一组形状的 SVG 版本，供 Records 卡片、

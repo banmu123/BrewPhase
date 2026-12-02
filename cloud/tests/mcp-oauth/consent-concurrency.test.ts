@@ -13,7 +13,7 @@ import { resetRateLimiter } from "../../src/security/rate-limit.js";
 import { MCP_RESOURCE } from "../helpers/oauth-db.js";
 
 /**
- * 同意提交的并发收口（Phase 1.3.1-C2b）。
+ * 同意提交的并发收口。
  *
  * ## 这一组为什么不能用 sleep 制造并发
  *

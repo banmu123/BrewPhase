@@ -87,7 +87,7 @@ const api: RendererApi = {
       return () => ipcRenderer.removeListener(BROWSER_PREVIEW_CHANNEL, wrapped)
     }
   },
-  // 拖拽会话（Phase 3）：只报三个意图；「窗口外」判定在主进程轮询系统光标。
+  // 拖拽会话：只报三个意图；「窗口外」判定在主进程轮询系统光标。
   browserDrag: {
     begin: (tabId) => invoke(IPC.browserDragBegin, { tabId }),
     dropHandled: (tabId) => invoke(IPC.browserDragDropHandled, { tabId }),
@@ -98,7 +98,7 @@ const api: RendererApi = {
       return () => ipcRenderer.removeListener(BROWSER_DRAG_CHANNEL, wrapped)
     }
   },
-  // AI 圆桌（Phase 3）：主进程唯一状态；这里只转发意图与快照。
+  // AI 圆桌：主进程唯一状态；这里只转发意图与快照。
   roundtable: {
     state: () => invoke(IPC.roundtableState),
     join: (tabId) => invoke(IPC.roundtableJoin, { tabId }),
@@ -139,7 +139,7 @@ const api: RendererApi = {
       return () => ipcRenderer.removeListener(channel, wrapped)
     }
   },
-  // 圆桌真实 WebCard 问答（Phase 4.2）：tabId 是参与者身份。
+  // 圆桌真实 WebCard 问答：tabId 是参与者身份。
   // Renderer 只传 tabId 与文本；识别、解析与执行全在主进程。
   roundtableAI: {
     ask: (input) => invoke(IPC.roundtableAIAsk, input),
@@ -153,7 +153,7 @@ const api: RendererApi = {
       return () => ipcRenderer.removeListener(ROUNDTABLE_AI_TASK_CHANGED_CHANNEL, wrapped)
     }
   },
-  // 圆桌自由布局工作空间（Phase 4.2）：布局唯一状态在主进程；渲染层
+  // 圆桌自由布局工作空间：布局唯一状态在主进程；渲染层
   // 表达意图（拖动 / 缩放 / 置顶 / 添加网页）并上报测量到的面板 rects。
   roundtableWorkspace: {
     enter: () => invoke(IPC.roundtableWorkspaceEnter),
@@ -271,7 +271,7 @@ const api: RendererApi = {
       invoke(IPC.canvasJourneyRemove, { canvasId, journeyId })
   },
   /**
-   * Agent Journey（R6-4.1）。全部走 `agent-journeys:*` / `agent-journey:*`
+   * Agent Journey。全部走 `agent-journeys:*` / `agent-journey:*`
    * 通道——**没有**任何通道能改 Agent 原始事件内容，笔记与关系是独立表。
    */
   agentJourneys: {
@@ -283,12 +283,12 @@ const api: RendererApi = {
     removeNote: (id) => invoke(IPC.agentJourneyNoteRemove, { id }),
     createLink: (input) => invoke(IPC.agentJourneyLinkCreate, input),
     removeLink: (id) => invoke(IPC.agentJourneyLinkRemove, { id }),
-    /** R6-4.3.1：绑定 / 换绑 / 解绑（null = 解绑），返回更新后的卡片。 */
+    /** 绑定 / 换绑 / 解绑（null = 解绑），返回更新后的卡片。 */
     bindWorkspace: (journeyId, workspaceId) =>
       invoke(IPC.agentJourneyWorkspaceBind, { journeyId, workspaceId }),
-    /** R6-4.3.3：只读证据查询（快照 + 文件级变化摘要；不含 Diff 正文）。 */
+    /** 只读证据查询（快照 + 文件级变化摘要；不含 Diff 正文）。 */
     evidence: (journeyId) => invoke(IPC.agentJourneyEvidence, { journeyId }),
-    /** R6-4.3.4：按需取单文件 Diff Artifact（正文唯一读取入口）。 */
+    /** 按需取单文件 Diff Artifact（正文唯一读取入口）。 */
     evidenceArtifact: (journeyId, snapshotId, fileId) =>
       invoke(IPC.agentJourneyEvidenceArtifact, { journeyId, snapshotId, fileId })
   },

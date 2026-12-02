@@ -5,7 +5,7 @@ import { journeySnapshotFiles, journeyWorkspaceSnapshots } from '../schema'
 import type { JourneyObservationStatus } from '../../../shared/contracts/entities/agent-journey'
 
 /**
- * 工作区证据仓储（R6-4.3.3 / 收尾 R6-4.3.3.1）。
+ * 工作区证据仓储（/ 收尾 ）。
  *
  * 只有 Main 进程的 Service 写这里；Renderer 经 `agent-journey:evidence`
  * 只读查询。全部 local-first：不进 change_log / iOS 同步 / Cloud / Remote。
@@ -91,7 +91,7 @@ export type SnapshotWriteResult =
   | { status: 'duplicate' }
 
 /**
- * Journey 总量预算 hook（R6-4.3.4）：**在文件明细事务内**被调用——
+ * Journey 总量预算 hook：**在文件明细事务内**被调用——
  * 传入「该 Journey 已落库的 artifact UTF-8 字节」，返回调整后的待写行。
  * 预算统计与写入同事务，先查后写的竞态被事务结构消除。
  * 由 Service（应用层）提供实现；仓储保持无领域知识。
@@ -191,7 +191,7 @@ export function selectSnapshotByTrigger(
 }
 
 /**
- * 按需取 Artifact 的**归属链校验**（R6-4.3.4）：snapshot 必须属于该 journey、
+ * 按需取 Artifact 的**归属链校验**：snapshot 必须属于该 journey、
  * file 必须属于该 snapshot——只凭 fileId 无法取到任何记录。
  */
 export function selectOwnedSnapshot(db: Db, journeyId: string, snapshotId: string) {
@@ -336,7 +336,7 @@ export function insertSnapshotWithFiles(
  * 返回 'stale'，**绝不覆盖已有结果**。
  *
  * `applyBudget`（可选）：同事务内、写文件之前按 Journey 已落库字节调整待写行
- * （R6-4.3.4 的 2 MB 总量闸门）。
+ * （的 2 MB 总量闸门）。
  */
 export function finalizeSnapshot(
   db: Db,

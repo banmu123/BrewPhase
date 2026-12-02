@@ -17,7 +17,7 @@ import {
 import { REMOTE_TOOLS } from "../../src/mcp-http/tools.js";
 
 /**
- * E. 转发面（Phase 1.3.2，任务书 §6）。
+ * E. 转发面。
  *
  * - 所有工具**只**经 `ctx.link.dispatchToolCall`（userId 来自 JWT sub，
  *   grantId 来自已回查的 Session，arguments 是过完 schema 的原值）；

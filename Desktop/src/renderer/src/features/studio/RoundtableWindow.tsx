@@ -12,7 +12,7 @@ import { RoundtableAnswers, ROUNDTABLE_MIME } from './RoundtableSection'
 import { AddWebPopover, RoundtableWorkspace } from './RoundtableWorkspace'
 
 /**
- * 圆桌独立窗口的壳（Phase 3 / 4.2）。
+ * 圆桌独立窗口的壳。
  *
  * App 检测到 `#bpRoundtable=<id>` 时只渲染这个组件：没有 Studio Home、
  * 没有主窗口导航——但同一个 React 应用、同一套 i18n / 主题 / preload。

@@ -15,7 +15,7 @@ import {
 import { signMcpAccessToken } from "./tokens.js";
 
 /**
- * MCP Token Endpoint 的**业务层**（Phase 1.3.1-C3a）。
+ * MCP Token Endpoint 的**业务层**。
  *
  * 这一层只做三件事：把授权码换成会话、把 Refresh Token 换下一代、签 Access
  * Token。HTTP 解析、限流与错误映射都在路由层——两层分开之后，并发测试可以
@@ -269,8 +269,8 @@ export async function exchangeRefreshToken(
   input: ExchangeRefreshTokenInput,
 ): Promise<IssuedTokens> {
   /**
-   * 注册行复核——**必须在轮换（任何写入 / 消费）之前**（设计 §8.4 / 任务书
-   * §6.3）：行不存在 → `invalid_client`；未声明 `refresh_token` →
+   * 注册行复核——**必须在轮换（任何写入 / 消费）之前**（设计 §8.4 / §6.3）：
+   * 行不存在 → `invalid_client`；未声明 `refresh_token` →
    * `unauthorized_client`。放在 `rotateMcpRefreshToken` 之前，保证拒绝时
    * 旧代 Refresh Token **一个字节都没被消费**。
    */

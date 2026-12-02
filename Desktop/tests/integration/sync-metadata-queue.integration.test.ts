@@ -17,7 +17,7 @@ import { ResolveQueue } from '../../src/main/metadata/resolve-queue'
 import type { TextFetcher } from '../../src/main/metadata/metadata-normalizer'
 
 /**
- * 同步 → 本地元数据补全的生命周期（Phase 3.2），真实 SQLite。
+ * 同步 → 本地元数据补全的生命周期，真实 SQLite。
  *
  * 覆盖：首次同步新链接自动进队列、URL 变化重建任务、同 URL 不重复抓、
  * link→text 清理、抓取失败不影响同步、抓取期间删除/改 URL 的竞态、

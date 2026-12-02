@@ -134,7 +134,7 @@ export const APP_DOMAINS = [
   'personalDirection',
   'localWorkspaces',
   'replyIntelligence',
-  // R6-4.1：补齐——main 侧 ApplicationEvents.AppDomain 早就有它（MCP 写入会广播），
+  // 补齐——main 侧 ApplicationEvents.AppDomain 早就有它（MCP 写入会广播），
   // shared 这份漏了，Renderer 收到 'agentJourneys' 却过不了类型检查。
   'agentJourneys'
 ] as const
@@ -150,7 +150,7 @@ export type AppInfo = {
   syncProtocolVersion: number
   platform: string
   dataDir: string
-  /** 回环包装页 origin（YouTube 错误 153 修复）；null = embed host 未运行。 */
+  /** 回环包装页 origin（YouTube 错误 153）；null = embed host 未运行。 */
   embedHostOrigin: string | null
   /**
    * 首次启动引导（配对指引）是否该出现：打包版为 true；dev / e2e 跑的是
@@ -276,7 +276,7 @@ export interface RendererApi {
     onChanged: (listener: () => void) => () => void
   }
   /**
-   * Cloud Account（Phase 1.2）：登录 / 恢复 / 退出。
+   * Cloud Account：登录 / 恢复 / 退出。
    *
    * 独立于 `sync`：同步用的是本机局域网配对 token，这里是云端身份，
    * 两者不共享凭据、不互相覆盖。返回值永远是**安全快照**——
@@ -327,7 +327,7 @@ export interface RendererApi {
     removeJourney: (canvasId: string, journeyId: string) => Promise<void>
   }
   /**
-   * Agent Journey（R6-4.1）：Records 页的完整执行记录 + 用户笔记 + 跨记录关系。
+   * Agent Journey：Records 页的完整执行记录 + 用户笔记 + 跨记录关系。
    * Local-only——不进 iOS 同步 / change_log / Cloud。
    */
   agentJourneys: {
@@ -344,18 +344,18 @@ export interface RendererApi {
     }) => Promise<JourneyRecordLink>
     removeLink: (id: string) => Promise<void>
     /**
-     * R6-4.3.1：绑定 / 换绑 / 解绑 Journey 的工作区（null = 解绑）。
+     * 绑定 / 换绑 / 解绑 Journey 的工作区（null = 解绑）。
      * 返回更新后的卡片；执行已开始或 Journey 终态时主进程拒绝。
      */
     bindWorkspace: (journeyId: string, workspaceId: string | null) => Promise<JourneyCard>
     /**
-     * R6-4.3.3：只读证据查询——快照、文件级变化摘要、完整性与失败原因。
+     * 只读证据查询——快照、文件级变化摘要、完整性与失败原因。
      * Renderer 只有读取权限；写入全部发生在 Main 的触发点。
      * P4 起**不含 Diff 正文**（只带 artifact 轻量元数据）。
      */
     evidence: (journeyId: string) => Promise<JourneyEvidence>
     /**
-     * R6-4.3.4：按需取单文件 Diff Artifact——journeyId/snapshotId/fileId
+     * 按需取单文件 Diff Artifact——journeyId/snapshotId/fileId
      * 三元组归属校验，只读本地 SQLite（不回工作区、不跑 git、无路径参数）。
      */
     evidenceArtifact: (
@@ -404,7 +404,7 @@ export interface RendererApi {
     onChanged: (listener: (event: BrowserPreviewEvent) => void) => () => void
   }
   /**
-   * 拖拽会话（Phase 3）：卡片拖出的三个意图 + 主进程光标帧广播。
+   * 拖拽会话：卡片拖出的三个意图 + 主进程光标帧广播。
    *
    * 「窗口外松手」的判定在主进程（`screen.getCursorScreenPoint()` 轮询），
    * 渲染层只报 dragstart / 内部投放 / dragend——真实桌面上渲染层拿不到
@@ -419,7 +419,7 @@ export interface RendererApi {
     onFrame: (listener: (frame: BrowserDragFrame) => void) => () => void
   }
   /**
-   * AI 圆桌（Phase 3）：主进程唯一状态，主窗口与独立窗口订阅同一份快照。
+   * AI 圆桌：主进程唯一状态，主窗口与独立窗口订阅同一份快照。
    * 写草稿带 `baseVersion` 做乐观并发控制；detach 可带松手点（按钮拆出缺省）。
    */
   roundtable: {
@@ -460,7 +460,7 @@ export interface RendererApi {
     onChanged: (listener: (snapshot: AIChatTaskSnapshot | null) => void) => () => void
   }
   /**
-   * 圆桌自由布局工作空间（Phase 4.2）：布局唯一状态在主进程。坐标都是
+   * 圆桌自由布局工作空间：布局唯一状态在主进程。坐标都是
    * 工作区局部坐标；渲染层表达意图并上报测量结果，原生视图由主进程摆放。
    */
   roundtableWorkspace: {
@@ -489,7 +489,7 @@ export interface RendererApi {
     onLayout: (listener: (snapshot: RoundtableLayoutSnapshot) => void) => () => void
   }
   /**
-   * 圆桌真实 WebCard 问答（Phase 4.2）：tabId 是参与者身份。
+   * 圆桌真实 WebCard 问答：tabId 是参与者身份。
    * Renderer 只传 tabId 与问题文本；平台识别与执行全在主进程。
    */
   roundtableAI: {
@@ -548,7 +548,7 @@ export interface RendererApi {
     onChanged: (listener: (status: RemoteStatus) => void) => () => void
   }
   /**
-   * 内置浏览器（Phase 1）。
+   * 内置浏览器。
    *
    * 渲染层只操作「壳」：网页本身由主进程的 WebContentsView 绘制，**不在 React
    * DOM 里**。因此这里没有任何「读页面内容」的能力——只有导航、状态与几何。
@@ -609,7 +609,7 @@ export interface RendererApi {
     selfTest: () => Promise<ChromeSelfTestResult>
   }
   /**
-   * AI Card Workspace Bridge（Phase 1）：本地工作区登记、卡片绑定、只读
+   * AI Card Workspace Bridge：本地工作区登记、卡片绑定、只读
    * 文件访问与上下文打包。文件访问只接受 workspaceId + 相对路径；目录
    * 选择对话框在主进程弹出。数据变了走 `app.onChanged('localWorkspaces')`。
    */
@@ -632,7 +632,7 @@ export interface RendererApi {
     buildContext: (workspaceId: string, relativePaths: string[]) => Promise<ContextPackage>
   }
   /**
-   * AI Reply Intelligence（Phase 2）：回复导入 / 分类 / 操作草稿。
+   * AI Reply Intelligence：回复导入 / 分类 / 操作草稿。
    * 剪贴板只在用户点击「从剪贴板导入」时由主进程读取一次——没有监听
    * 或轮询通道。解析是本地规则，不调用模型、不执行任何内容。
    */

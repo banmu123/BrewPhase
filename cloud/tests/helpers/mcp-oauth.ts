@@ -3,7 +3,7 @@ import type { McpOAuthDeps } from "../../src/mcp-oauth/sessions.js";
 import { seedClient, seedGrant, seedUser } from "./oauth-db.js";
 
 /**
- * MCP OAuth 服务层测试夹具（Phase 1.3.1-B）。
+ * MCP OAuth 服务层测试夹具。
  *
  * 与 `oauth-db.ts` 的分工：那边只用裸 SQL 验证**表结构**，这里提供
  * 「真实 PostgreSQL + 可注入时钟 + 一条可用 Grant」的最小环境，供服务层用。

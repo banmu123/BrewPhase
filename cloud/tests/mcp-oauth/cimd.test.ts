@@ -26,7 +26,7 @@ afterAll(async () => {
 });
 
 /**
- * CIMD 严格抓取器（Phase 1.3.1-C3c-2）。
+ * CIMD 严格抓取器。
  *
  * 全程注入 resolver 与 transport：不访问公网、不依赖真实 DNS。要钉住的是
  * **判据**——URL 形态、SSRF 地址、重定向、5 KiB、字段校验、缓存与错误分类，
@@ -735,12 +735,11 @@ describe("Document 校验", () => {
   });
 
   /**
-   * RFC 7591 §2.1 交叉一致性（R2 §5.6）。
+   * RFC 7591 §2.1 交叉一致性。
    *
-   * 这条曾经断言 `grant=[refresh_token] / response=[code]` **放行**——那只看了
-   * 「两个数组各自都有受支持值」。R2 推翻了它：`response` 含 `code` 而 `grant`
-   * 缺 `authorization_code` 是自相矛盾的组合（code 只能由 authorization_code
-   * grant 产生），必须拒绝。
+   * `response` 含 `code` 而 `grant` 缺 `authorization_code` 是自相矛盾的组合
+   * （code 只能由 authorization_code grant 产生），必须拒绝——不能只看
+   * 「两个数组各自都有受支持值」就放行。
    */
   it("refresh_token + code 是不兼容组合，必须拒绝（RFC 7591 §2.1）", async () => {
     await expectDocumentRejected(

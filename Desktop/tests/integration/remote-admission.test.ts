@@ -21,7 +21,7 @@ import { makeHelloOk } from '../helpers/mock-gateway'
 import type { RemoteGrant, RemoteReq } from '../../src/shared/contracts/remote'
 
 /**
- * Remote 准入链（Phase 1.1B）。
+ * Remote 准入链。
  *
  * 这里的断言刻意不只检查错误码——每个用例都同时断言
  * **业务 Service 被调用的次数**、**审计行数**、**缓存状态**，

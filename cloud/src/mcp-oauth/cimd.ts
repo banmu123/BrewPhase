@@ -4,7 +4,7 @@ import net from "node:net";
 import { requestPinnedHttps, type OutboundProxy } from "../net/proxy-fetch.js";
 
 /**
- * CIMD（Client ID Metadata Document）严格抓取器（Phase 1.3.1-C3c-2）。
+ * CIMD（Client ID Metadata Document）严格抓取器。
  *
  * 依据 `draft-ietf-oauth-client-id-metadata-document-03`
  * （Internet-Draft，发布日期 **2026-11-02**，有效期至 2027-05-06；
@@ -117,7 +117,7 @@ export type CimdOutcome =
 export type HttpStatusClass = "ok" | "transient" | "terminal";
 
 /**
- * HTTP 状态码分类（R1-4）。
+ * HTTP 状态码分类。
  *
  * 「非 200 一律 terminal」会把 503 / 429 这类**临时**故障记成「客户端元数据
  * 失效」，进而允许调用方作废缓存与 refresh token。临时故障必须可重试：
@@ -153,7 +153,7 @@ type DeadlineResult<T> =
   | { kind: "timeout" };
 
 /**
- * 给一个 Promise 加**真正的**截止时间（R1-2）。
+ * 给一个 Promise 加**真正的**截止时间。
  *
  * `Promise.race` 的经典陷阱是落败那一边的 rejection 没人接，变成
  * `unhandledRejection`。这里把工作分支先 `.then(…, …)` 成**永不 reject** 的

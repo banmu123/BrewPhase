@@ -17,7 +17,7 @@ import { createProviders } from "../../src/oauth/providers.js";
 import { makeTestEnv } from "../helpers/env.js";
 
 /**
- * `GET /mcp/oauth/login`（Phase 1.3.1-C2a）。
+ * `GET /mcp/oauth/login`。
  *
  * 三条主线：
  * 1. **TOFU 绑定** —— 首次进入即绑定，之后必须是同一个浏览器；

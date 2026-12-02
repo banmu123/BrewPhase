@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * Token Endpoint 的**静态不变量**（Phase 1.3.1-C3a）。
+ * Token Endpoint 的**静态不变量**。
  *
  * ## 为什么这三条必须用源码扫描
  *

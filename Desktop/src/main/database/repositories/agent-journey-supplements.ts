@@ -3,7 +3,7 @@ import type { Db } from '../client'
 import { agentJourneyNotes, journeyRecordLinks } from '../schema'
 
 /**
- * Journey 的**用户侧补充**（R6-4.1）：跨记录关系 + 个人笔记。
+ * Journey 的**用户侧补充**：跨记录关系 + 个人笔记。
  *
  * 两者都归属 **Agent Journey 领域**，不是 Canvas 展示层：
  * - 两端（Event ↔ Record）与画布无关，画布只是发现入口；

@@ -30,7 +30,7 @@ import { startMockGateway, MOCK_DEVICE_TOKEN, type MockGateway } from '../helper
 import { testWebSocketFactory } from '../helpers/ws-client'
 
 /**
- * Desktop 设备注册接入（Phase 1.2A）。
+ * Desktop 设备注册接入。
  *
  * 这一组不测 Cloud 的端点语义（那在 cloud/tests 里），只测 Desktop 这一侧
  * 三条容易写错、且后果严重的边界：

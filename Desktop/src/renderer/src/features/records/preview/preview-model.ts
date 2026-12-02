@@ -78,7 +78,7 @@ function splitRepository(item: RecordItem, identityOverride: string): { name: st
   return { name: title, description: item.summary }
 }
 
-/** 记录字段优先，本地派生元数据补空（Phase 3.1 的所有权规则）。 */
+/** 记录字段优先，本地派生元数据补空。 */
 function pick(...values: Array<string | null | undefined>): string {
   for (const value of values) {
     const text = (value ?? '').trim()

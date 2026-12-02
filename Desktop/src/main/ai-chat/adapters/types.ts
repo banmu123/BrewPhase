@@ -2,7 +2,7 @@ import type { PageProbe } from '../automation/types'
 import { matchesAllowedHost } from './host-match'
 
 /**
- * 通用 AI 平台适配器契约（Phase 4.2）。
+ * 通用 AI 平台适配器契约。
  *
  * Adapter 负责**平台差异**的全部知识：域名识别、登录探测、输入框定位、
  * 问题写入、发送、回答提取、生成状态判断。圆桌核心（ParticipantService）

@@ -13,7 +13,7 @@ import {
 } from "./constants.js";
 
 /**
- * 用户同意（Consent）的**业务层**（Phase 1.3.1-C2b）。
+ * 用户同意（Consent）的**业务层**。
  *
  * 与 `authorize-flow.ts` 同一分工：这一层不碰 Hono、不碰 Cookie、不发日志，
  * 只回答三个问题——
@@ -232,7 +232,7 @@ function metadataClientOf(row: ConsentRow): MetadataClientRow {
 }
 
 /**
- * 同意页的十条前置条件（任务书 §3.1）。
+ * 同意页的十条前置条件（§3.1）。
  *
  * 顺序不是随意的：先「行还在吗」，再「过期了吗」，然后「登录态」，最后
  * 「这是不是同一个浏览器」。绑定不匹配要留证（调用方删行 + 审计），所以要
@@ -446,7 +446,7 @@ type DenyTxOutcome =
 
 /**
  * 用户拒绝（显式 `deny`，或「允许但一个 scope 都没选」）的**事务实现**
- * （C3c-3B-3-R1，任务书 §5.1）。
+ * （C3c-3B-3-R1，§5.1）。
  *
  * ## 为什么必须是事务 + `FOR SHARE`（修复前的 P2）
  *

@@ -13,7 +13,7 @@ import { initialWindowAppearance, WINDOW_CHROME, windowIconPath } from './appear
  */
 export function createMainWindow(params: {
   devServerUrl: string | null
-  /** 回环包装页 origin（YouTube 错误 153 修复）；null = embed host 未运行。 */
+  /** 回环包装页 origin（YouTube 错误 153）；null = embed host 未运行。 */
   embedHostOrigin?: string | null
 }): BrowserWindow {
   const mac = process.platform === 'darwin'

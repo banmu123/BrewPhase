@@ -2,7 +2,7 @@ import type { BrowserWindow } from 'electron'
 import type { RoundtablePanelLayout } from '../../shared/roundtable'
 
 /**
- * 圆桌原生视图托管（Phase 4.2 workspace）。
+ * 圆桌原生视图托管。
  *
  * **身份铁律**：面板就是用户拖进来的那张 WebCard——按 tabId 从
  * BrowserTabManager 取**原始 WebContentsView**，只做「换父容器 + setBounds +

@@ -102,7 +102,7 @@ export async function admitDispatch(
   // ---- 1. 连接必须属于这个用户 ----
   //
   // 调用方用 `lookupByUser(userId)` 拿到连接，所以这条在正常路径上恒真。
-  // 仍然显式判一次：`lookupByUser` 的语义将来可能变（Phase 1.4 多连接），
+  // 仍然显式判一次：`lookupByUser` 的语义将来可能变，
   // 而这条判断是「连接不能跨用户借用」的唯一结构保证。
   if (input.connection.userId !== input.userId) {
     return reject("USER_MISMATCH", "connection does not belong to this user", true);

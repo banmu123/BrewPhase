@@ -1,5 +1,5 @@
 /**
- * Agent Journey 内容脱敏 + 限幅（R6-1 §19.3 / §15.3）。
+ * Agent Journey 内容脱敏 + 限幅（§19.3 / §15.3）。
  *
  * ## 什么时候执行
  *
@@ -41,7 +41,7 @@ export type SanitizeLimits = { max: number }
 export const TRUNCATION_MARKER = '…[truncated]'
 
 /**
- * `metadata` 序列化后的上限（R6-4.2 从 4_000 提到 16_000）。
+ * `metadata` 序列化后的上限（从 4_000 提到 16_000）。
  *
  * **预算怎么算出来的**（不是拍脑袋放大）：
  * - 结构化详情里最贵的是 `changes[]`。按字段上限估一条：

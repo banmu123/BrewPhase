@@ -16,7 +16,7 @@ import {
 import type { ResolvedLinkMetadata } from '../../src/main/metadata/metadata-normalizer'
 
 /**
- * Resolver × Sync 数据一致性（Phase 3.1）——真实 SQLite + 真实 `applyBatch()`。
+ * Resolver × Sync 数据一致性——真实 SQLite + 真实 `applyBatch()`。
  *
  * 修复前的问题：Desktop 自动补全把 source_name / author_name / summary /
  * thumbnail_url_string / metadata_status / repository_* / canonical_url /

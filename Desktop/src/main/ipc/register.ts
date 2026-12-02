@@ -97,7 +97,7 @@ export function registerIpc(params: {
   devServerUrl: string | null
   sync: SyncService
   /**
-   * 回环包装页 origin（YouTube 错误 153 修复）；null = embed host 未运行。
+   * 回环包装页 origin（YouTube 错误 153）；null = embed host 未运行。
    * 支持 getter：embed host 的端口是启动后异步分配的，传值快照会把
    * 未就绪的坏 origin 固化住（0.2.4 灰屏根因）；传函数则每次 IPC 实时求值。
    */
@@ -113,7 +113,7 @@ export function registerIpc(params: {
     workContexts: WorkContextService
     personalDirection: PersonalDirectionService
     /**
-     * R6-4.1：**必须是 MCP Bridge 拿到的同一个实例**（main/index.ts 构造一次）。
+     * **必须是 MCP Bridge 拿到的同一个实例**（main/index.ts 构造一次）。
      * 第二个 AgentJourneyService / CanvasService 会各自持有自己的
      * ApplicationEvents，Renderer 就只能收到一半的 `app:changed`。
      */
@@ -123,15 +123,15 @@ export function registerIpc(params: {
   bridgeStatus: () => McpBridgeStatus
   /** Multi-AI：后台页面与并行调度。 */
   aiChat: AIChatService
-  /** 圆桌真实 WebCard 问答（Phase 4.2）：tabId 驱动的参与者执行。 */
+  /** 圆桌真实 WebCard 问答：tabId 驱动的参与者执行。 */
   roundtableAI: ParticipantService
-  /** 圆桌自由布局（Phase 4.2 workspace）：布局唯一状态。 */
+  /** 圆桌自由布局：布局唯一状态。 */
   roundtableLayout: RoundtableLayoutManager
-  /** 圆桌原生视图托管（Phase 4.2 workspace）。 */
+  /** 圆桌原生视图托管。 */
   roundtableViews: RoundtableViewManager
   /** 内置浏览器：网页在主进程绘制，IPC 只表达意图。 */
   browser: BrowserManager
-  /** AI 圆桌：主进程唯一状态（Phase 3）。 */
+  /** AI 圆桌：主进程唯一状态。 */
   roundtable: RoundtableService
   /** Chrome 书签导入：检测 / 预览 / 导入 / 读取本地书签树。 */
   bookmarks: BookmarkService
@@ -145,13 +145,13 @@ export function registerIpc(params: {
   updates: UpdateService
   /** 本地工作区登记 + 卡片绑定（AI Card Workspace Bridge Phase 1）。 */
   localWorkspaces: LocalWorkspaceService
-  /** R6-4.3.3：工作区证据采集与只读查询（P3；写入只在 Service 触发点）。 */
+  /** 工作区证据采集与只读查询（P3；写入只在 Service 触发点）。 */
   evidence: WorkspaceEvidenceService
   /** 本地工作区只读文件访问。 */
   workspaceFiles: WorkspaceFileService
   /** 本地文件 → AI 上下文打包。 */
   contextBuilder: ContextBuilder
-  /** AI 回复导入 / 分类 / 草稿（Phase 2）。 */
+  /** AI 回复导入 / 分类 / 草稿。 */
   replyIntelligence: ReplyIntelligenceService
 }): void {
   const {
@@ -212,7 +212,7 @@ export function registerIpc(params: {
     platform: process.platform,
     dataDir,
     onboardingEligible: app.isPackaged || process.env.BREWPHASE_FORCE_ONBOARDING === 'yes',
-    // YouTube 错误 153 修复：回环包装页 origin（YouTube 内嵌播放器用它）。
+    // YouTube 错误 153：回环包装页 origin（YouTube 内嵌播放器用它）。
     // getter 在每次调用时求值，永远反映 embed host 的当前状态。
     embedHostOrigin:
       typeof params.embedHostOrigin === 'function' ? params.embedHostOrigin() : params.embedHostOrigin
@@ -363,7 +363,7 @@ export function registerIpc(params: {
     return null
   })
 
-  // MARK: - Agent Journey × Records × Canvas 融合（R6-4.1）
+  // MARK: - Agent Journey × Records × Canvas 融合
   //
   // 全部走 `services.agentJourneys` / `services.canvas`——与 MCP Bridge
   // **同一个实例**，共享同一个 ApplicationEvents，Renderer 才收得到
@@ -412,18 +412,18 @@ export function registerIpc(params: {
     services.agentJourneys.removeRecordLink((input as { id: string }).id)
     return null
   })
-  // R6-4.3.1：绑定 / 换绑 / 解绑工作区。Zod 已保证形状，生命周期与
+  // 绑定 / 换绑 / 解绑工作区。Zod 已保证形状，生命周期与
   // 可用性由 Service 在事务内校验（下拉框不是权限），返回更新后的卡片。
   handle(IPC.agentJourneyWorkspaceBind, (input) => {
     const value = input as { journeyId: string; workspaceId: string | null }
     return services.agentJourneys.bindWorkspace(value.journeyId, value.workspaceId)
   })
-  // R6-4.3.3：只读证据查询——Zod + Trusted Sender 照常；Renderer 无写权限，
+  // 只读证据查询——Zod + Trusted Sender 照常；Renderer 无写权限，
   // 证据写入只发生在 Main 的 T1–T5 触发点。
   handle(IPC.agentJourneyEvidence, (input) =>
     evidence.listForJourney((input as { journeyId: string }).journeyId)
   )
-  // R6-4.3.4：按需读取单文件 Diff——三元组归属校验 + 只读本地 SQLite，
+  // 按需读取单文件 Diff——三元组归属校验 + 只读本地 SQLite，
   // 不回工作区、不跑 git、不接受路径；MCP / Remote 无此通道。
   handle(IPC.agentJourneyEvidenceArtifact, (input) => {
     const value = input as { journeyId: string; snapshotId: string; fileId: string }
@@ -497,7 +497,7 @@ export function registerIpc(params: {
   handle(IPC.mcpClientRevoke, (input) => services.clients.revoke((input as { id: string }).id))
   handle(IPC.mcpBridgeStatus, () => bridgeStatus())
 
-  // MARK: - Remote MCP（Phase 1.1B）
+  // MARK: - Remote MCP
   //
   // 七个意图，没有 `remote:call`。返回值全部是 `RemoteStatus` / `RemoteDiagnosis`，
   // 里面没有 device_token、私钥、claim_secret，也没有参数与结果——
@@ -756,8 +756,8 @@ export function registerIpc(params: {
   // MARK: - 可拆卸浏览器窗口
   //
   // 归属判定全在主进程：渲染层只报屏幕坐标，这里决定「排序 / 接回 / 移到浮窗 /
-  // 拆出新窗口」。DOM 自动化（executeOnTab）是**主进程内部 API**——安全审计
-  // （2026-11-27）确认渲染端无人调用后已从 IPC 面移除：渲染进程哪怕被完全
+  // 拆出新窗口」。DOM 自动化（executeOnTab）是**主进程内部 API**——渲染端
+  // 无人调用，已从 IPC 面移除：渲染进程哪怕被完全
   // 攻破，也不能在已登录的内嵌页面里执行任意脚本。
 
   handle(IPC.browserCreateTab, () => browser.createTab())
@@ -790,7 +790,7 @@ export function registerIpc(params: {
     return null
   })
 
-  // MARK: - 卡片架 = 真实标签（Phase 2）
+  // MARK: - 卡片架 = 真实标签
   handle(IPC.browserCreateShelfTab, () => browser.createShelfTab())
   handle(IPC.browserNavigateTab, (input) => {
     const { tabId, input: value } = input as { tabId: string; input: string }
@@ -808,7 +808,7 @@ export function registerIpc(params: {
     return null
   })
 
-  // ---- 拖拽会话（Phase 3）：渲染层只报意图，归属与松手位置主进程裁定。----
+  // ---- 拖拽会话：渲染层只报意图，归属与松手位置主进程裁定。----
   handle(IPC.browserDragBegin, (input) => browser.beginCardDrag((input as { tabId: string }).tabId))
   handle(IPC.browserDragDropHandled, (input) => {
     browser.cardDropHandled((input as { tabId: string }).tabId)
@@ -820,7 +820,7 @@ export function registerIpc(params: {
     return null
   })
 
-  // ---- AI 圆桌（Phase 3）：主进程唯一状态，两个 Renderer 订阅同一份快照。----
+  // ---- AI 圆桌：主进程唯一状态，两个 Renderer 订阅同一份快照。----
   handle(IPC.roundtableState, () => roundtable.snapshot())
   handle(IPC.roundtableJoin, (input) => roundtable.join((input as { tabId: string }).tabId))
   handle(IPC.roundtableLeave, (input) => roundtable.leave((input as { tabId: string }).tabId))
@@ -850,7 +850,7 @@ export function registerIpc(params: {
     return null
   })
 
-  // ---- 圆桌真实 WebCard 问答（Phase 4.2）----
+  // ---- 圆桌真实 WebCard 问答----
   // Renderer 只传 tabId 与问题文本；成员校验、WebContents 解析、平台识别、
   // 执行与持久化全在主进程。这里没有也不允许出现「对任意 tab 执行任意脚本」
   // 的通道——自动化只发生在 Registry 校验过的 Adapter 里。
@@ -880,7 +880,7 @@ export function registerIpc(params: {
     return roundtableAI.describeParticipants(tabIds)
   })
 
-  // ---- 圆桌自由布局工作空间（Phase 4.2）----
+  // ---- 圆桌自由布局工作空间----
   // 布局唯一状态在 RoundtableLayoutManager；原生视图托管在
   // RoundtableViewManager。Renderer 只表达意图与上报测量结果——
   // WebContents / 视图对象绝不跨 IPC。
@@ -980,7 +980,7 @@ export function registerIpc(params: {
     return roundtableLayout.rebindPanel(oldTabId, tabId)
   })
 
-  // ---- AI Card Workspace Bridge（Phase 1）----
+  // ---- AI Card Workspace Bridge----
   // 本地工作区登记 + 卡片绑定 + 只读文件访问。文件侧只接受
   // workspaceId + 相对路径（schema 校验），目录选择对话框在主进程弹出。
   handle(IPC.workspaceList, () => localWorkspaces.list())
@@ -1034,7 +1034,7 @@ export function registerIpc(params: {
     return null
   })
 
-  // ---- AI Reply Intelligence（Phase 2）----
+  // ---- AI Reply Intelligence----
   // 剪贴板只在用户点击「从剪贴板导入」时读取一次；解析在本地规则层，
   // 草稿只存候选文本——没有任何执行通道。
   handle(IPC.replyCaptureClipboard, (input) => {

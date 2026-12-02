@@ -16,7 +16,7 @@ import { REMOTE_GRANT_ACK_TIMEOUT_MS } from "../../src/link/schemas.js";
 import { mcpAuthCodeHash } from "../../src/mcp-oauth/authorize-flow.js";
 
 /**
- * 同意之后：Grant 同步到在线设备（Phase 1.3.1-C2b / 协议运行时 §6.5.2）。
+ * 同意之后：Grant 同步到在线设备。
  *
  * ## 这一组用**真** WSS，不是 mock
  *

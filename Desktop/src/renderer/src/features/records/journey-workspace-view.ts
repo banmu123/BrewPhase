@@ -1,7 +1,7 @@
 import type { LocalWorkspace } from '@shared/contracts'
 
 /**
- * Journey 工作区关联的**展示规则**与**列表读取状态机**（R6-4.3.1 → R6-4.3.1.1）。
+ * Journey 工作区关联的**展示规则**与**列表读取状态机**。
  *
  * 本仓库没有 renderer 测试设施（无 testing-library / jsdom，见
  * `remote-pairing-view.ts` 同一理由），所以「显示什么、能不能改、列表处于
@@ -13,7 +13,7 @@ import type { LocalWorkspace } from '@shared/contracts'
  * 2. **服务端才是权限**——这里的 `canManage` 只是客户端预判（省一次必然
  *    失败的请求），主进程 `AgentJourneyService.bindWorkspace` 会在事务里
  *    重新校验一次，下拉框里有什么选项不算数；
- * 3. **没加载 ≠ 没数据**（R6-4.3.1.1）——列表尚未加载、加载失败、确实没有
+ * 3. **没加载 ≠ 没数据**——列表尚未加载、加载失败、确实没有
  *    工作区、登记已被删除是四件不同的事，任何一件都不许拿空数组顶替。
  */
 
@@ -32,7 +32,7 @@ export const JOURNEY_WORKSPACE_LOCKED_STATUSES = [
   'abandoned'
 ] as const
 
-// MARK: - Workspace 列表读取状态机（R6-4.3.1.1）
+// MARK: - Workspace 列表读取状态机
 
 /**
  * 列表读取状态：**判别联合**，状态与数据永远一致——

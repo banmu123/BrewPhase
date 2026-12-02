@@ -18,7 +18,7 @@ import {
 import { resetRateLimiter } from "../../src/security/rate-limit.js";
 
 /**
- * HTTP 入口闸门与限流（Phase 1.3.2，任务书 §四 / §八）。
+ * HTTP 入口闸门与限流。
  *
  * 顺序是契约：**大小 → Host → Origin → Bearer → …**——用「同时违反两项」的
  * 请求断言「先撞哪一项」，防止有人把检查挪后。
@@ -182,7 +182,7 @@ describe("启用边界", () => {
 
 
 /* ========================================================================== *
- * P1：请求体实际字节硬上限（R1，任务书 §三 / §四）
+ * P1：请求体实际字节硬上限（R1，§三 / §四）
  *
  * 修复前只信 Content-Length，且 Scope 预检用 request.clone().text() 无上限
  * 缓冲——chunked（无 CL）请求可在预检阶段被完整读入。现在一切 POST 都先经
@@ -668,7 +668,7 @@ describe("R2-P1：请求体流式读取的绝对总时限", () => {
   });
 
   it("注入短超时：函数在注入的时限内返回 timeout 并取消流（不必等 15 秒）", async () => {
-    // 默认总时限钉死为 15s（任务书 §二「建议 15 秒」）。
+    // 默认总时限钉死为 15s（§二「建议 15 秒」）。
     expect(MCP_HTTP_BODY_READ_TIMEOUT_MS).toBe(15_000);
     const { request, state } = stallStreamRequest();
     const startedAt = Date.now();

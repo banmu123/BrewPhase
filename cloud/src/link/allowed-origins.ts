@@ -1,5 +1,5 @@
 /**
- * WSS Upgrade 的 Origin 白名单构造（Phase 1.3.3-A-R2）。
+ * WSS Upgrade 的 Origin 白名单构造。
  *
  * ## 为什么 BASE_URL 要自动进白名单
  *

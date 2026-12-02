@@ -47,7 +47,7 @@ import { runGit } from '../../src/main/application/agent-journey/git-command-run
 const isWindows = process.platform === 'win32'
 
 /**
- * Git Snapshot Engine 的**真实 Git 仓库**集成测试（R6-4.3.2 §十一）。
+ * Git Snapshot Engine 的**真实 Git 仓库**集成测试（§十一）。
  *
  * 不 mock 任何 git 输出：每个用例自建临时仓库（fixture 允许写操作——
  * 生产引擎没有这些能力），断言以引擎真实返回值为准。
@@ -733,7 +733,7 @@ describe('错误与边界（§十一 24–27）', () => {
     expect(diff.files).toEqual([])
     expect(JSON.stringify(diff)).not.toContain('CHANGED_OUTSIDE')
 
-    // 删除链接 → deleted + **独立 symlink artifact**（修复二 §四.7-9）：
+    // 删除链接 → deleted + **独立 symlink artifact**（§四.7-9）：
     // 绝对目标替换为占位符，绝不把机器绝对路径或外部内容写进对外 Diff。
     rmSync(join(dir, 'evil.txt'))
     const diff2 = await engine.compare(baseline, await engine.capture(dir))
@@ -2407,12 +2407,12 @@ describe.skipIf(isWindows)('Symlink lstat/readlink 一致性（规格 §六）',
 })
 
 
-// MARK: - R6-4.3.2.4 修复一：元数据与读取结果同源（规格 §一）
+// MARK: - 修复一：元数据与读取结果同源（规格 §一）
 
 describe('元数据与读取结果同源（R6-4.3.2.4 修复一）', () => {
   /**
    * 注入点是 `afterInitialLstat`——**首次 lstat（T0）之后、读取窗口 T1 之前**。
-   * 与 R6-4.3.2.3 的 `beforeFileOpen`（T1 之后）是两个不同的窗口，
+   * 与 `beforeFileOpen`（T1 之后）是两个不同的窗口，
    * 本组测试专门验证 T0×T1 交叉校验。
    * 全部用 untracked 文件：status 前后都是 `?`，不会被「状态漂移重试」掩盖。
    */

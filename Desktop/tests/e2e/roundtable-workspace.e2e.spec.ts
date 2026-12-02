@@ -25,7 +25,7 @@ import { pinLocale } from './locale'
 import { startWebFixture, type WebFixture } from './web-fixture'
 
 /**
- * 圆桌自由布局工作空间的端到端验收（Phase 4.2 workspace）。
+ * 圆桌自由布局工作空间的端到端验收。
  *
  * 核心断言原则（规格 §12.E）：**原生视图不靠截图或 DOM 快照判断**——
  * expectRoundtableViewsAlive 通过主进程测试钩子读取 RoundtableViewManager

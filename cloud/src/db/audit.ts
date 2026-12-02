@@ -16,7 +16,7 @@ export type AuthEventType =
   | "refresh_grace_reuse"
   | "logout"
   | "session_revoked"
-  // ---- MCP OAuth（Phase 1.3.1-B）----
+  // ---- MCP OAuth----
   //
   // 与上面那组**分开命名**而不是复用：`refresh_success` 在报表里是
   // 「Desktop 登录活跃度」，混入 MCP 的刷新会让那条曲线失去意义；
@@ -30,7 +30,7 @@ export type AuthEventType =
   | "mcp_refresh_grace_reuse"
   | "mcp_refresh_reuse_detected"
   | "mcp_session_revoked"
-  // ---- MCP 浏览器授权（Phase 1.3.1-C2a）----
+  // ---- MCP 浏览器授权----
   //
   // 这几个事件只记 `rid` / `client_id` / `provider` 与非敏感计数。
   // **绝不**记 Provider State、Nonce、授权码或任何明文凭据：那张表会被
@@ -41,7 +41,7 @@ export type AuthEventType =
   | "mcp_provider_callback_succeeded"
   | "mcp_provider_callback_failed"
   | "mcp_provider_denied"
-  // ---- MCP 用户同意与授权码（Phase 1.3.1-C2b）----
+  // ---- MCP 用户同意与授权码----
   //
   // 这四个事件回答的是「用户到底同意了哪些权限」。`scope` 是授权内容本身，
   // 可以记；**授权码、CSRF 明文、Provider State、任何 token 都不能记**。
@@ -62,7 +62,7 @@ export type AuthEventType =
   | "mcp_consent_metadata_invalid"
   | "mcp_auth_code_issued"
   | "mcp_grant_sync_failed"
-  // ---- CIMD 注册与元数据（Phase 1.3.1-C3c-3B-2）----
+  // ---- CIMD 注册与元数据----
   //
   // 这组事件由 `cimd-registry` 写入。**审计映射必须走 `reason` 枚举**
   // （`auditEventForCimdFailure`），**禁止**通过匹配错误 detail 文本来决定

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AUTH_PAGE_HEADERS, authPageHeaders } from "../../src/mcp-oauth/login-page.js";
 
 /**
- * 授权页响应头里的 CSP `form-action`（Phase 1.3.3-A）。
+ * 授权页响应头里的 CSP `form-action`。
  *
  * 这一组钉的是**同意页为什么必须放行回调 Origin**，以及放行的边界在哪：
  * Chromium 把 `form-action` 也套用到「表单提交后的 302」上，只写 `'self'`

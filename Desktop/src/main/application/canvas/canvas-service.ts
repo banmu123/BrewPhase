@@ -191,7 +191,7 @@ export class CanvasService {
   }
 
   // ================================================================
-  // R6-4.1：Journey 在画布上的摆位（Canvas 展示适配层）
+  // Journey 在画布上的摆位（Canvas 展示适配层）
   //
   // 领域分工（ADR-R6-03 选 A）：
   // - Journey 的**内容**（事件/业务 Edge/笔记/跨记录关系）永远来自 Journey 领域表，
@@ -516,7 +516,7 @@ function noteDto(note: CanvasNote) {
   }
 }
 
-// MARK: - Journey 融合 DTO（R6-4.1）
+// MARK: - Journey 融合 DTO
 
 function assertFinitePosition(positionX: number, positionY: number): void {
   if (!Number.isFinite(positionX) || !Number.isFinite(positionY)) {
@@ -568,7 +568,7 @@ function journeyEventDto(event: AgentJourneyEvent) {
     reason: event.reason,
     source_agent: event.sourceAgent,
     model: event.model,
-    // R6-4.2：Canvas 侧此前也断链——节点要显示「2 个文件 · 3 项验证」
+    // Canvas 侧此前也断链——节点要显示「2 个文件 · 3 项验证」
     // 这类关键辅助信息，Inspector 要展示证据来源，都得先拿到这两个字段。
     evidence_level: event.evidenceLevel,
     occurred_at: event.occurredAt,

@@ -45,7 +45,7 @@ import { buildEvidenceComparison } from '../../src/shared/agent-journey/evidence
 import type { EvidenceFileInsert } from '../../src/main/database/repositories/agent-journey-evidence'
 
 /**
- * Diff Artifact 持久化与按需读取（R6-4.3.4，P4）真实集成测试。
+ * Diff Artifact 持久化与按需读取（P4）真实集成测试。
  *
  * **真实 SQLite + 真实 Git 临时仓库**（容量与类型映射）+ **注入式 stub 引擎**
  * （Journey 级预算 / 并发 / 写入失败这类难以用真实 git 确定性构造的场景）——
@@ -796,7 +796,7 @@ describe('Artifact 写入失败（stub 引擎）', () => {
   })
 })
 
-// MARK: - 6) 比较完整性：undetermined 不能标 complete（R6-4.3.4.1 §五）
+// MARK: - 6) 比较完整性：undetermined 不能标 complete（§五）
 
 describe('比较完整性与置信度（stub 引擎，确定性场景）', () => {
   it('manifest complete 但 stats.undetermined>0 + unavailable 文件 → end 非 complete、对照非 confirmed', async () => {

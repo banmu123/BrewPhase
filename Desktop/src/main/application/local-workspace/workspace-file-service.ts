@@ -18,7 +18,7 @@ import {
 import { ApplicationError } from '../errors'
 
 /**
- * WorkspaceFileService：本地工作区的**只读**文件访问（Phase 1）。
+ * WorkspaceFileService：本地工作区的**只读**文件访问。
  *
  * 三条铁律：
  * 1. 只接受 `workspaceId + POSIX 相对路径`——渲染层传不进任意绝对路径；
@@ -41,7 +41,7 @@ export const IGNORED_DIRECTORY_NAMES = new Set([
 ])
 
 /** 敏感文件：列表阶段就不显示，读取阶段也拒绝（双保险）。
- *  R6-4.3.2 §十：追加证书容器三类；Git Snapshot Engine 与上下文构建
+ *  §十：追加证书容器三类；Git Snapshot Engine 与上下文构建
  *  共用这一份清单（唯一权威，不允许第二份漂移的名单）。 */
 export const SENSITIVE_FILE_PATTERNS: RegExp[] = [
   /^\.env(\..*)?$/i,

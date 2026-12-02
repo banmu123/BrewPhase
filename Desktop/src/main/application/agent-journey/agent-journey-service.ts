@@ -60,12 +60,12 @@ import {
 import type { JourneyEvidenceCollector } from './workspace-evidence-service'
 
 /**
- * AgentJourneyService：一次 Agent 任务执行历程的应用服务（R6-1）。
+ * AgentJourneyService：一次 Agent 任务执行历程的应用服务。
  *
  * ## 边界
  *
  * - 校验、状态机、脱敏、事务与幂等都在这里；**MCP 进程与 Renderer 都没有
- *   数据库权限**，它们只能通过（R6-2 的）工具或 IPC 走到这里；
+ *   数据库权限**，它们只能通过工具或 IPC 走到这里；
  * - **不在本类里做认证**：调用者身份由入口构造好之后按值传入
  *   （`AgentJourneyCallContext`），本类只校验「有没有」，不猜「是谁」；
  * - **查询是纯读**：不推进状态、不跑超时清理、不发事件（§19.1）。
@@ -77,7 +77,7 @@ import type { JourneyEvidenceCollector } from './workspace-evidence-service'
  * 唯一性兜底**，不构成第二套重放逻辑。两者在**同一个事务**里写，
  * 因此不存在「业务已写、幂等没写」的崩溃窗口。
  *
- * `requestDigest` 由调用方传入（R6-2 来自 `executeTool` 经 Zod 解析后的
+ * `requestDigest` 由调用方传入（来自 `executeTool` 经 Zod 解析后的
  * 完整参数），**本类不重新拼接摘要**——用残缺的业务字段重算会得到一个
  * 与路由层永远对不上的值，重放就废了。
  */
@@ -87,11 +87,11 @@ import type { JourneyEvidenceCollector } from './workspace-evidence-service'
 /**
  * 一次写调用的**可信**上下文。
  *
- * `actor.clientId` 只能由认证后的入口构造（R6-2 由 `ToolExecutionContext` 构造）。
+ * `actor.clientId` 只能由认证后的入口构造（由 `ToolExecutionContext` 构造）。
  * **业务入参里没有 `source_client_id`**——请求体传了也会被忽略，因为字段压根
  * 不存在于输入类型里。`source_agent` / `model` 是客户端自报元数据，永不参与身份判定。
  *
- * R6-1 **不实现 `ToolExecutionContext`**，也**不使用全局变量**保存当前 Client：
+ * **不实现 `ToolExecutionContext`**，也**不使用全局变量**保存当前 Client：
  * Main 是多客户端、多请求的长期进程，全局可变身份会并发串号。
  */
 export type AgentJourneyCallContext = {
@@ -129,7 +129,7 @@ export type CreateJourneyInput = {
   title: string
   goal?: string
   workContextId?: string | null
-  /** R6-4.3.1：`local_workspaces.id`；null/省略 = 不关联（与旧行为一致）。 */
+  /** `local_workspaces.id`；null/省略 = 不关联（与旧行为一致）。 */
   workspaceId?: string | null
   sourceAgent?: string
   model?: string
@@ -206,7 +206,7 @@ const EXECUTION_TRANSITIONS: Record<AgentJourneyEventStatus, readonly AgentJourn
 /**
  * Journey 允许的目标状态（`updateJourneyStatus`）。
  *
- * `abandoned` **不在其中**：R6-1 不实现超时维护机制（§19.1），它是不可达状态；
+ * `abandoned` **不在其中**：不实现超时维护机制（§19.1），它是不可达状态；
  * `completed` 只能由 Outcome 事件在同一事务里推进。
  */
 const JOURNEY_TRANSITIONS: Record<AgentJourneyStatus, readonly AgentJourneyStatus[]> = {
@@ -231,7 +231,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const DIGEST_RE = /^[0-9a-f]{64}$/
 
 /**
- * R6-4.3.1：进入这些状态后**不再允许**改 Journey 的工作区关联——观察范围
+ * 进入这些状态后**不再允许**改 Journey 的工作区关联——观察范围
  * 不能在任务已经出结果之后才被换掉。`paused` 不在其内：暂停是用户级中断。
  *
  * 注意不能只看 `journey.status` 判断「是否已开始」：`plan` / `decision`
@@ -246,7 +246,7 @@ const JOURNEY_WORKSPACE_LOCKED_STATUSES: readonly AgentJourneyStatus[] = [
 ]
 
 /**
- * Journey 对 Local Workspace 的**授权校验窄接口**（R6-4.3.1）。
+ * Journey 对 Local Workspace 的**授权校验窄接口**。
  *
  * 只回答「这个 id 现在能不能用」，只回显示名——不暴露绝对路径，也不把
  * `LocalWorkspaceService` 的对话框 / 卡片绑定 / 文件读取能力带进 Journey。
@@ -284,10 +284,10 @@ export class AgentJourneyService {
   constructor(
     private readonly db: Db,
     private readonly events: ApplicationEvents,
-    /** R6-4.3.1：工作区授权校验（窄接口注入，见 `JourneyWorkspaceAuthorizer`）。 */
+    /** 工作区授权校验（窄接口注入，见 `JourneyWorkspaceAuthorizer`）。 */
     private readonly workspaces?: JourneyWorkspaceAuthorizer,
     /**
-     * R6-4.3.3：证据采集出口（P3）。全部在事务提交之后 fire-and-forget 调用；
+     * 证据采集出口（P3）。全部在事务提交之后 fire-and-forget 调用；
      * 未注入时（多数测试夹具）完全不采集——Journey 行为与 P2 逐字节一致。
      */
     private readonly evidence?: JourneyEvidenceCollector
@@ -348,7 +348,7 @@ export class AgentJourneyService {
     if (!AGENT_JOURNEY_CAPTURE_MODES.includes(captureMode)) {
       throw new AgentJourneyError('VALIDATION_ERROR', `unknown capture mode: ${String(captureMode)}`)
     }
-    // R6-1 没有用户授权界面，因此只允许默认模式：非默认模式必须等用户显式授权
+    // 没有用户授权界面，因此只允许默认模式：非默认模式必须等用户显式授权
     // （设置页），不能由 Agent 自己把采集范围提上去。
     if (captureMode !== 'workflow_summary') {
       throw new AgentJourneyError(
@@ -363,7 +363,7 @@ export class AgentJourneyService {
     }
     // **Work Context 是否存在必须放到事务内的创建分支里查**（见下面的注释）。
 
-    // R6-4.3.1：只收 UUID——绝对路径 / 目录字符串在这一行就死掉，
+    // 只收 UUID——绝对路径 / 目录字符串在这一行就死掉，
     // Agent 因此无法借参数拿到任意目录的访问权。存在性与可用性在事务内查。
     const workspaceId = input.workspaceId ?? null
     if (workspaceId !== null && !UUID_RE.test(workspaceId)) {
@@ -409,7 +409,7 @@ export class AgentJourneyService {
       if (workContextId !== null && !selectWorkContext(scoped, workContextId)) {
         throw new AgentJourneyError('NOT_FOUND', `work context ${workContextId} does not exist`)
       }
-      // R6-4.3.1：存在 + available + resolveRoot 可解析，任一不满足即拒绝，
+      // 存在 + available + resolveRoot 可解析，任一不满足即拒绝，
       // 且发生在**写入之前**。未带 workspace_id 的旧客户端完全走不到这里。
       if (workspaceId !== null) this.authorizeWorkspace(workspaceId)
 
@@ -439,7 +439,7 @@ export class AgentJourneyService {
     // 事务提交之后才广播；回滚（异常）时根本走不到这里。
     if (outcome.created) {
       this.events.emit('agentJourneys')
-      // T1a（R6-4.3.3）：创建时直接带 workspace → 采集 baseline。
+      // T1a：创建时直接带 workspace → 采集 baseline。
       // 只在真正创建时触发——幂等重放（created=false）绝不重复采集；
       // 未关联 Workspace 的 Journey 不产生任何证据行。
       const workspaceId = outcome.journey.workspaceId
@@ -450,7 +450,7 @@ export class AgentJourneyService {
     return outcome
   }
 
-  // ---- 写：工作区绑定（R6-4.3.1，B 通道）----
+  // ---- 写：工作区绑定（B 通道）----
 
   /**
    * 绑定 / 换绑 / 解绑 Journey 的 Local Workspace（`workspaceId = null` 解绑）。
@@ -515,7 +515,7 @@ export class AgentJourneyService {
       }
     )
     if (outcome.changed) this.events.emit('agentJourneys')
-    // T1b（R6-4.3.3）：绑定/换绑**真正发生变更**后采集新 baseline
+    // T1b：绑定/换绑**真正发生变更**后采集新 baseline
     //（trigger = 绑定版本 updated_at → 解绑后重绑会拿到新的 trigger_key）。
     // 解绑（workspaceId=null）与幂等重复绑定（changed=false）都不采集。
     if (outcome.changed && outcome.journey.workspaceId && this.evidence) {
@@ -772,7 +772,7 @@ export class AgentJourneyService {
 
     if (outcome.created) {
       this.events.emit('agentJourneys')
-      // T2a/T4（R6-4.3.3）：创建即 running 的执行 → execution_start；
+      // T2a/T4：创建即 running 的执行 → execution_start；
       // outcome 在同一事务把 Journey 推到 completed → journey_final。
       // MCP 重放（created=false）绝不触发第二次采集。
       const workspaceId = outcome.journey.workspaceId
@@ -834,7 +834,7 @@ export class AgentJourneyService {
       throw new AgentJourneyError('STALE_RECORD', 'the event changed since it was read')
     }
     this.events.emit('agentJourneys')
-    // T2b/T3（R6-4.3.3）：planned→running 采 start；running→终态 采 end。
+    // T2b/T3：planned→running 采 start；running→终态 采 end。
     // 单条 CAS 已「提交」；重复推进要么非法转换要么 STALE → 不会重复采集；
     // planned→skipped/cancelled 没有 running 窗口 → 不采 end。
     if (this.evidence && previousStatus !== input.status) {
@@ -887,7 +887,7 @@ export class AgentJourneyService {
     // 取消：把未收尾的执行事件标成 cancelled（**保留历史，绝不删除**）。
     // 与 Journey 状态更新放在同一个事务里。
     // 记录原本处于 running 的执行：它们的窗口真实存在，提交后必须补采
-    // execution_end（该路径绕过 updateEventStatus，见 R6-4.3.3 T5）。
+    // execution_end（该路径绕过 updateEventStatus，见 T5）。
     const cancelledRunningIds: string[] = []
     const updated = this.db.transaction((tx): AgentJourney => {
       const scoped = tx as unknown as Db
@@ -918,7 +918,7 @@ export class AgentJourneyService {
     })
 
     this.events.emit('agentJourneys')
-    // T5（R6-4.3.3）：cancelled/failed 提交之后采集 journey_final。
+    // T5：cancelled/failed 提交之后采集 journey_final。
     // - 取消路径先补采被批量取消的 running 执行窗口（入队顺序：end 在 final 前）；
     // - failed **不是**不可逆终态（failed→running 允许恢复）：final trigger_key
     //   绑定 updated_at，同一状态转换不重复、不同转换各成一条；
@@ -965,7 +965,7 @@ export class AgentJourneyService {
   }
 
   // ================================================================
-  // R6-4.1：Records / Canvas 融合（Renderer 侧）
+  // Records / Canvas 融合（Renderer 侧）
   //
   // 这些方法**复用同一个 AgentJourneyService 实例**（main/index.ts:257 构造的
   // 那一个，也是 MCP Bridge 拿到的那一个）——不新建第二个 Service，否则
@@ -1027,7 +1027,7 @@ export class AgentJourneyService {
         reason: event.reason,
         source_agent: event.sourceAgent,
         model: event.model,
-        // R6-4.2 §3：这两个字段此前在 Renderer 侧整条断链——
+        // ：这两个字段此前在 Renderer 侧整条断链——
         // MCP 读路径早就有，Renderer 却拿不到，UI 因此无从区分
         // 「Agent 自述」与「可追溯证据」，也读不到结构化执行详情。
         evidence_level: event.evidenceLevel,
@@ -1206,7 +1206,7 @@ export class AgentJourneyService {
       source_client_id: journey.sourceClientId,
       source_agent: journey.sourceAgent,
       model: journey.model,
-      /** R6-4.3.1：null = 未关联；旧数据升级后恒为 null。 */
+      /** null = 未关联；旧数据升级后恒为 null。 */
       workspace_id: journey.workspaceId,
       created_at: journey.createdAt,
       updated_at: journey.updatedAt,

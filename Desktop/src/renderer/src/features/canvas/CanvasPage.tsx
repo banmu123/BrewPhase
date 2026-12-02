@@ -161,7 +161,7 @@ export function CanvasPage() {
   const [notes, setNotes] = useState<CanvasNote[]>([])
   const [strokes, setStrokes] = useState<CanvasStroke[]>([])
   /**
-   * 画布上的 Journey（R6-4.1）：与 `nodes` 并列的另一类内容。
+   * 画布上的 Journey：与 `nodes` 并列的另一类内容。
    * **不是** CanvasNode——Journey 有自己的领域表，这里只是同屏展示。
    */
   const [journeys, setJourneys] = useState<CanvasJourney[]>([])
@@ -202,7 +202,7 @@ export function CanvasPage() {
   const [pickerLoading, setPickerLoading] = useState(false)
   const [pickerLoadingMore, setPickerLoadingMore] = useState(false)
   const [pickerSearch, setPickerSearch] = useState('')
-  /** 可加入画布的 Journey 清单（R6-4.1 §4.2 的画布内选择面板）。 */
+  /** 可加入画布的 Journey 清单（§4.2 的画布内选择面板）。 */
   const [pickerJourneys, setPickerJourneys] = useState<JourneyCard[]>([])
   const [pickerJourneyBusy, setPickerJourneyBusy] = useState<string | null>(null)
   const [pickerCarrier, setPickerCarrier] = useState<'all' | 'image' | 'video' | 'link' | 'text'>('all')
@@ -1182,7 +1182,7 @@ export function CanvasPage() {
                   />
                 ))}
                 {/*
-                  * Journey 分组（R6-4.1）：与普通 Record Node 同一坐标系、
+                  * Journey 分组：与普通 Record Node 同一坐标系、
                   * 同一 Layer，因此能共存、对齐、互相连接。
                   * 拖动只写 `canvas_journey_placements`——sequence 与业务 Edge 不动。
                   */}
