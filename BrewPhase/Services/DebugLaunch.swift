@@ -52,6 +52,11 @@ enum DebugScreen: String, CaseIterable, Identifiable {
     case canvasWorkspace
     /// 某一类记录的新增页（默认到访，字段最多的一种）。
     case recordEditor
+    /// 「记录一杯」表单。它是 Coffee 页加号的二级入口，`simctl` 点不到，
+    /// 而字段排布与照片控件需要被真看一眼。
+    case coffeeLogEditor
+    /// 一条品饮记录的详情页：检查图片是否按原始比例显示、删除入口在不在。
+    case coffeeLogDetail
     /// 标签管理：改名、删除、新建。
     case tagManager
     /// 一条已有记录的详情页。
@@ -106,6 +111,17 @@ enum SyncInspection {
         guard requested else { return nil }
         return "Studio MacBook Pro"
     }
+
+    /// 统一连接状态用的展示设备（不含 token）。
+    static var placeholderDesktop: PairedDesktop? {
+        guard let device = placeholderDevice else { return nil }
+        return PairedDesktop(
+            host: device.host,
+            port: device.port,
+            deviceId: device.deviceId,
+            deviceName: deviceName ?? ""
+        )
+    }
 }
 
 enum DebugLaunch {
@@ -123,6 +139,17 @@ enum DebugLaunch {
     static var screen: DebugScreen? {
         guard let raw = value(for: "-BrewPhaseScreen") else { return nil }
         return DebugScreen(rawValue: raw)
+    }
+
+    /// `-BrewPhaseCoffeeLogIndex 1`
+    ///
+    /// 详情页截图要能分别看「有图」和「无图」两种形态，而 simctl 点不到卡片。
+    /// 默认第 0 条（最近的一条）；传 1 就是第二近的那条。
+    static var coffeeLogIndex: Int {
+        guard let raw = value(for: "-BrewPhaseCoffeeLogIndex"), let index = Int(raw), index >= 0 else {
+            return 0
+        }
+        return index
     }
 
     /// `-BrewPhaseTab coffee|records|canvas`

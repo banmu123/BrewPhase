@@ -164,6 +164,24 @@
 > 下次同步变成假冲突。所有权与回归场景见
 > [SYNC_METADATA_CONSISTENCY.md](SYNC_METADATA_CONSISTENCY.md)。
 
+### CoffeeLog（品饮记录，2026-11-30）
+
+- `entityType = "coffeeLog"`，表 `coffee_logs`；**不依赖** bean / brew / tasting，
+  没有外键。字段：`name / drinkType / placeName / tastedAt / flavorNotes /
+  notes / imagePath`。
+- 指纹字段序：`name, drink_type, place_name, tasted_at, flavor_notes, notes,
+  image_path`；`createdAt/updatedAt` 不进指纹。iOS 镜像见
+  `SyncSnapshotBuilder.coffeeLogBatches`。
+- `imagePath` 与记录媒体同为稳定文件名；iOS `mediaManifest()` 会带上它，
+  Desktop 收到后落同一 media 目录。
+- **方向（2026-12-01 起）**：iOS → Desktop 的原有推送保持不变；**新增
+  Desktop → iOS 的 CoffeeLog 可选拉取**（协议主版本仍为 1，见 §3 / 附录 A）。
+  iOS 侧新增的 CoffeeLog 可同步到 Desktop；Desktop 本地新建 / 修改 / 删除的
+  CoffeeLog 由 iOS 主动拉取后在 SwiftData 落库，并在咖啡页「最近品饮」与
+  「品饮记录」列表中只读展示。
+- Canvas 与其他桌面本地数据**永远不通过本接口回推**（见 §Canvas 数据所有权
+  与附录 A 的白名单）。
+
 ## 6. 媒体
 
 - 清单项：`{name, sha256, byteSize, mediaType, mimeType}`；mimeType 按扩展名 +
@@ -270,3 +288,90 @@ iOS 在 `SyncAutoPush.install`（App 拿到容器时注册）监听 Core Data �
 
 媒体清单的 SHA-256 按 `(路径, 大小, mtime)` 缓存（`SyncSnapshotBuilder.fileSHA256`）：
 否则每编辑一条记录都要把所有视频从头读一遍，自动推送会变成卡顿源。
+
+---
+
+## 附录 A：Desktop → iOS 的 CoffeeLog 拉取（可选能力，2026-12-01）
+
+### A.1 协议与兼容
+
+- **协议主版本不变**（`protocolVersion` 仍取 `SYNC_PROTOCOL_VERSION`）。本能力是
+  `GET /api/sync/manifest` 里的可选字段 `capabilities.coffeeLogPull: true`。
+- 旧版 iOS 解码时忽略未知字段 → 不拉、继续原有出站；新版 iOS 面对没有声明该
+  能力的桌面端 → 跳过 pull、继续原有出站。**不存在因为本能力导致的配对失败**。
+- 传输沿用现有 HTTPS + 证书 pinning + Bearer 鉴权。GET 读路径不需要写签名
+  （§2：读仅 Bearer）。
+
+### A.2 接口与响应
+
+```
+GET /api/sync/changes?since=<seq>&limit=<limit>
+```
+
+- `since` 缺省 0，必须为非负整数；`limit` 缺省 50、上限 200；非法参数 400。
+- 游标是 `change_log.seq`（全局、自增），与本方向的专用基线配套。
+- 响应：
+
+```json
+{
+  "changes": [
+    { "seq": 123, "entityType": "coffeeLog", "entityId": "uuid",
+      "operation": "upsert", "revision": 2, "fingerprint": "sha256",
+      "payload": { "id": "uuid", "name": "...", "drinkType": "pourOver",
+                   "placeName": "...", "tastedAt": 1796000000000,
+                   "flavorNotes": "...", "notes": "...",
+                   "imagePath": null, "createdAt": 1796000000000 } }
+  ],
+  "nextSeq": 123,
+  "hasMore": false
+}
+```
+
+- delete 是墓碑：`operation: "delete"`、`payload: null`、`fingerprint: null`。
+- 同页同一 entityId 的连续变更合并为最后一条；`nextSeq` 取本页原始变更的最后
+  seq，重复拉取幂等。当前游标之后没有 coffeeLog 变更时，`nextSeq` 推进到全局
+  最大 seq，避免其他实体流水被反复扫描。
+
+### A.3 来源与白名单（安全边界）
+
+- **只返回 coffeeLog**：SQL 层按 `entity_type='coffeeLog'` 过滤，Canvas / Record /
+  Bean / Brew / Tasting 一律不进入本接口。
+- **只返回桌面本地产生的变更**：按 `change_log.device_id = local_state.deviceId`
+  过滤。`local_state.deviceId` 是 `openDatabase()` 生成的 UUID；iOS → Desktop 的
+  `apply` 用 `logChange(..., sourceDeviceId)` 写流水，那台设备的 id 不同，天然
+  被排除。**不要**用 `sync.desktopDeviceId`（`bp_desk_*`）当本机来源 id。
+- upsert 按 `entity_id` 回查 `coffee_logs` **当前行**构造 payload（`change_log`
+  的 payload 对 CoffeeLog 恒为 null）；删除事件按操作类型识别墓碑。
+- **不传图片**：payload 的 `imagePath` 恒为 null，指纹按相同投影计算；iOS 不保存
+  任何 Desktop 本地文件路径，媒体清单也不会因缺失文件报错。图片反向下载是
+  独立第二阶段，不在本能力内。
+
+### A.4 iOS 入站状态与顺序
+
+- 专用 UserDefaults 键 `sync.coffeeLog.inbound.v1`，与出站 `sync.baseline.v1`
+  **完全分离**。保存 `desktopDeviceId / cursor / remoteFingerprints /
+  desktopOwnedIDs / pendingConflictIDs`。
+- `desktopDeviceId` 变化（换了台 Mac）→ 入站状态重建；解除配对 → 清理。
+- 逐页处理顺序：**应用变更 → `context.save()` 成功 → 再提交 cursor 与指纹**。
+  保存失败回滚且不推进游标，下次重试靠同指纹跳过保证幂等。
+- 四态：本地不存在→插入（Desktop 独有记录不判冲突）；指纹一致→跳过；Desktop
+  来源且 iOS 未改→应用更新；iOS 本地创建或改过→保留本地并记入 `pendingConflictIDs`。
+  删除只有「上次成功拉取的指纹 == 本地指纹」才允许，否则保留本地记冲突。
+- 回环防护：入站记录的 ID 进 `desktopOwnedIDs`，`SyncSnapshotBuilder` 把它们从
+  出站 upserts 排除、但保留在 `currentIDs`（防止被误判为「本地已删除」回推墓碑），
+  媒体清单也跳过它们。iOS 本地创建的 CoffeeLog 出站能力不受影响。
+
+### A.5 触发时机
+
+- 手动「立即同步」与本地编辑触发的自动推送照旧；同步顺序为
+  manifest → **pull** → 原有一切出站 → 媒体上传。
+- App 冷启动与前台恢复各触发一次受控同步，复用同一个 `SyncManager.syncNow`；
+  无本地编辑的前台拉取有节流，不建第二套实例、不引入定时器轮询或后台常驻服务。
+
+### A.6 验证
+
+- Desktop 集成测试：`tests/integration/coffee-log-pull.test.ts`（真实 HTTPS +
+  真实 SQLite + 真实配对）：401、能力声明、来源过滤、实体白名单、回查当前行、
+  墓碑、分页、幂等、参数校验。
+- iOS 单测：`BrewPhaseTests/CoffeeLogInboundTests.swift`（内存容器）：首次插入、
+  幂等、更新、本地改动保护、删除保护、无基线删除、状态重置 / 清理、回环排除。

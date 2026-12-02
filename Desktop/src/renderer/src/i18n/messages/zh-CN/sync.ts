@@ -7,6 +7,8 @@ export const sync = {
   pairNew: '连接新设备',
   running: (port: number, address: string) => `运行中 · 端口 ${port} · ${address}`,
   startFailed: '服务未能启动',
+  startFailedDetail: (reason: string) => `服务未能启动：${reason}`,
+  partialBind: (count: number) => `另有 ${count} 个网卡地址未能监听，不影响已就绪的地址。`,
   pairing: {
     alt: '配对二维码',
     scanHint: '用移动设备上的 BrewPhase 扫码',
@@ -32,9 +34,10 @@ export const sync = {
       beans: number,
       brews: number,
       tastings: number,
+      coffeeLogs: number,
       media: number
     ) =>
-      `已清空 ${records} 条记录、${tags} 个标签、${canvases} 块画布、${beans} 包豆子（含 ${brews} 次冲煮、${tastings} 次品鉴）、${media} 个媒体文件`
+      `已清空 ${records} 条记录、${tags} 个标签、${canvases} 块画布、${beans} 包豆子（含 ${brews} 次冲煮、${tastings} 次品鉴、${coffeeLogs} 条品饮记录）、${media} 个媒体文件`
   },
   conflicts: {
     title: '冲突',

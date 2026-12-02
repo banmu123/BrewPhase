@@ -98,6 +98,30 @@ export const tastings = sqliteTable(
   (table) => [index('tastings_bean_idx').on(table.beanId, table.date)]
 )
 
+/**
+ * 品饮记录：独立于 Bean / Brew / Tasting。
+ *
+ * 没有外键——删豆子或冲煮绝不能连带删掉「某天在某家店喝到的一杯」；
+ * `image_path` 与记录媒体一样只存主进程校验过的文件名。
+ */
+export const coffeeLogs = sqliteTable(
+  'coffee_logs',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    /** 稳定英文键（pourOver/americano/...），空串 = 未填。 */
+    drinkType: text('drink_type').notNull().default(''),
+    placeName: text('place_name').notNull().default(''),
+    tastedAt: integer('tasted_at').notNull(),
+    flavorNotes: text('flavor_notes').notNull().default(''),
+    notes: text('notes').notNull().default(''),
+    imagePath: text('image_path'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull()
+  },
+  (table) => [index('coffee_logs_tasted_at_idx').on(table.tastedAt)]
+)
+
 export const phaseRules = sqliteTable('phase_rules', {
   id: text('id').primaryKey(),
   roastLevel: text('roast_level').notNull(),

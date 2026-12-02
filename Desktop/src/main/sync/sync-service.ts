@@ -3,7 +3,7 @@ import QRCode from 'qrcode'
 import type { Database } from 'better-sqlite3'
 import { SyncServer } from './server'
 import { loadOrCreateIdentity, type SyncTlsIdentity } from './tls-identity'
-import { lanAddresses } from './network-address'
+import { isUsableLanAddress, lanAddresses } from './network-address'
 import { wipeSyncedData } from './wipe'
 import {
   localFingerprint as fingerprintOf,
@@ -35,6 +35,8 @@ export class SyncService {
   private readonly desktopDeviceName: string
 
   private readonly tls: SyncTlsIdentity
+  /** 最近一次启动失败的可诊断原因；成功启动后清空。 */
+  private startError: string | null = null
 
   constructor(
     private readonly sqlite: Database,
@@ -42,7 +44,12 @@ export class SyncService {
     /** 同步落库之后的本地元数据调度（见 index.ts 的 ResolveQueue） */
     private readonly onApplied: ((outcome: import('./snapshot-importer').ApplyResult) => void) | undefined,
     /** 证书身份目录（userData）：sync-cert.pem / sync-key.pem 的持久化位置 */
-    private readonly tlsDataDir: string
+    private readonly tlsDataDir: string,
+    /**
+     * 地址来源，默认读真实网卡。测试注入假地址以复现「部分网卡失败」
+     * 与「Wi-Fi 切换」；生产路径永远是 `lanAddresses`。
+     */
+    private readonly addressProvider: () => string[] = lanAddresses
   ) {
     this.desktopDeviceId = this.loadOrCreateDesktopDeviceId()
     this.desktopDeviceName = `BrewPhase · ${hostname()}`
@@ -82,6 +89,7 @@ export class SyncService {
   async enable(enabled = true): Promise<SyncStatus> {
     if (!enabled) return this.disable()
     this.setEnabled(true)
+    this.startError = null
     if (!this.server) {
       this.server = new SyncServer(
         this.sqlite,
@@ -92,12 +100,7 @@ export class SyncService {
         this.tls
       )
     }
-    const addresses = lanAddresses()
-    try {
-      await this.server.start(addresses, SYNC_PORT)
-    } catch {
-      // 全地址绑定失败：仍保留启用状态（下次启动重试），状态里体现未运行。
-    }
+    await this.startServer()
     return this.status()
   }
 
@@ -106,28 +109,71 @@ export class SyncService {
     this.server?.stop()
     this.server = null
     this.pairing = null
+    this.startError = null
+    this.onEvent({ type: 'state-changed' })
     return this.status()
+  }
+
+  /** 用当前网卡地址启动；失败**不再吞掉**，原因进 `startError` 与状态。 */
+  private async startServer(): Promise<void> {
+    if (!this.server) return
+    try {
+      await this.server.start(this.addressProvider(), SYNC_PORT)
+      this.startError = null
+    } catch (error) {
+      this.startError = (error as Error).message
+      this.onEvent({ type: 'state-changed' })
+    }
+  }
+
+  /**
+   * 网络地址变化后的自愈：当前网卡集合与「实际监听集合」不一致时安全重绑。
+   *
+   * 只在**确实变化**时重启，避免每次生成二维码都抖动；重启会换一份
+   * `PairingService`，旧配对码随之作废（一次性语义不变）。
+   */
+  private async refreshBindingIfNeeded(): Promise<void> {
+    if (!this.server) return
+    const state = this.server.stateFor()
+    const desired = [...new Set(this.addressProvider().filter(isUsableLanAddress))]
+    const bound = new Set(state.addresses)
+    const sameSet = desired.length === bound.size && desired.every((address) => bound.has(address))
+    if (state.running && sameSet) return
+    this.server.stop()
+    await this.startServer()
+  }
+
+  /** 当前真实可发给手机的地址：既在监听集合里，也仍是本机当前网卡地址。 */
+  private currentReachableAddresses(): string[] {
+    const state = this.server?.stateFor()
+    if (!state || !state.running) return []
+    const bound = new Set(state.addresses)
+    // 顺序沿用地址源的优先级（生产 = 网卡排序），只保留「当前存在且实际监听」
+    // 的交集——旧地址既不在 bound 里、也不在当前地址源里，自然被剔除。
+    return [...new Set(this.addressProvider().filter(isUsableLanAddress))]
+      .filter((address) => bound.has(address))
   }
 
   private requireServer(): SyncServer {
     if (!this.server || !this.server.stateFor().running) {
-      throw new Error('同步服务未运行')
+      throw new Error(this.startError ?? '同步服务未运行')
     }
     return this.server
   }
 
   /** 连接手机：生成配对码 + 二维码（brewphase://pair 深链 + PNG dataURL）。 */
   async startPairing(): Promise<SyncStatus> {
+    // 二维码必须基于**当前真实监听**的地址：Wi-Fi 切换 / 睡眠恢复后旧地址
+    // 可能已经失效，先自愈再出码。
+    await this.refreshBindingIfNeeded()
     const server = this.requireServer()
     const state = server.stateFor()
-    // 二维码 host 只放**实际可达**的地址（§3）：绑定列表是具体 IP 时按它过滤；
-    // 绑定 0.0.0.0（启用时无 LAN）时用当前枚举的全部局域网地址。没有可达
-    // 地址时宁可不出码，也绝不给手机一个连不上的 127.0.0.1。
-    const bound = state.addresses
-    const boundAll = bound.includes('0.0.0.0')
-    const addresses = boundAll ? lanAddresses() : lanAddresses().filter((address) => bound.includes(address))
+    const addresses = this.currentReachableAddresses()
     if (addresses.length === 0) {
-      throw new Error('未检测到局域网地址：请确认这台 Mac 已连接 Wi-Fi 或网线，然后重新点「连接新手机」。')
+      throw new Error(
+        this.startError
+          ?? '未检测到可用的局域网地址：请确认这台 Mac 已连接 Wi-Fi 或网线，然后重新点「连接新手机」。'
+      )
     }
     const { code, expiresAt } = server.pairingPayload()
     const params = new URLSearchParams({
@@ -271,7 +317,10 @@ export class SyncService {
       enabled: this.enabled,
       running: state?.running ?? false,
       port: state?.port ?? null,
-      addresses: state?.addresses ?? lanAddresses(),
+      // 未启动时不要把「候选地址」伪装成「正在监听的地址」。
+      addresses: state?.addresses ?? [],
+      failedAddresses: state?.failedAddresses ?? [],
+      startError: this.startError ?? state?.startError ?? null,
       desktopDeviceId: this.desktopDeviceId,
       desktopDeviceName: this.desktopDeviceName,
       pairing: this.pairing?.expiresAt && this.pairing.expiresAt > Date.now() ? this.pairing : null,

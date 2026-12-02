@@ -463,8 +463,9 @@ final class DataConsistencyTests: XCTestCase {
     func testTheSharedSchemaHoldsEveryPersistedEntity() throws {
         XCTAssertEqual(BrewPhaseSchema.schema.entities.count, BrewPhaseSchema.modelTypes.count)
         // 新增实体必须同步改这个数字：它是「Schema 只有一个清单」的守门人。
-        // 10 = 咖啡六张 + 记录/画布/画布节点 + 标签。
-        XCTAssertEqual(BrewPhaseSchema.modelTypes.count, 10)
+        // 11 = 咖啡七张（Bean/Brew/Tasting/CoffeeLog/PhaseRule/PhaseReminder + 向量）
+        //      + 记录/画布/画布节点 + 标签。
+        XCTAssertEqual(BrewPhaseSchema.modelTypes.count, 11)
     }
 
     /// 落盘再打开：新增的两个可选字段要原样回来。

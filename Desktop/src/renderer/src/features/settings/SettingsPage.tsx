@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AccountProvider,
   AccountSnapshot,
@@ -1109,11 +1109,23 @@ function SyncSection() {
   const [revokeNote, setRevokeNote] = useState<string | null>(null)
   const [now, setNow] = useState(Date.now())
 
+  /**
+   * 请求代次：`sync:changed` 可能连续触发多次刷新，`status()` 与
+   * `conflicts()` 是两次独立 await。没有代次保护时，先发起的慢请求
+   * 后返回，会用旧设备列表覆盖刚撤销后的新状态（表现为「撤销了但还在」）。
+   */
+  const refreshSeq = useRef(0)
+
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current
     try {
-      setStatus(await api.sync.status())
-      setConflicts(await api.sync.conflicts())
+      const nextStatus = await api.sync.status()
+      const nextConflicts = await api.sync.conflicts()
+      if (seq !== refreshSeq.current) return // 已被更新的请求超越，丢弃
+      setStatus(nextStatus)
+      setConflicts(nextConflicts)
     } catch (cause) {
+      if (seq !== refreshSeq.current) return
       setError((cause as Error).message)
     }
   }, [])
@@ -1150,6 +1162,7 @@ function SyncSection() {
             result.beans,
             result.brews,
             result.tastings,
+            result.coffeeLogs,
             result.mediaFiles
           )
         )
@@ -1208,7 +1221,8 @@ function SyncSection() {
         {status?.enabled && (
           <button
             className="button button--primary"
-            disabled={busy || pairingActive}
+            // 服务没起来时不能给用户一个「点得动但一定失败」的配对入口。
+            disabled={busy || pairingActive || !status.running}
             onClick={() => void startPairing()}
           >
             {t.sync.pairNew}
@@ -1219,8 +1233,22 @@ function SyncSection() {
             {t.sync.running(status.port ?? 0, status.addresses[0] ?? '—')}
           </span>
         )}
-        {status?.enabled && !status.running && <span className="error">{t.sync.startFailed}</span>}
+        {status?.enabled && !status.running && (
+          <span className="error">
+            {status.startError ? t.sync.startFailedDetail(status.startError) : t.sync.startFailed}
+          </span>
+        )}
       </div>
+
+      {/* 部分网卡失败不拦服务，但必须让用户看见「少了一个地址」的事实。 */}
+      {status?.running && status.failedAddresses.length > 0 && (
+        <div className="note" style={{ marginBottom: 12 }}>
+          <div>{t.sync.partialBind(status.failedAddresses.length)}</div>
+          <div className="mono" style={{ opacity: 0.8 }}>
+            {status.failedAddresses.map((item) => `${item.address} — ${item.reason}`).join(' · ')}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="error" style={{ marginBottom: 12 }}>

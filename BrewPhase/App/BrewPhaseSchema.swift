@@ -25,6 +25,8 @@ enum BrewPhaseSchema {
         Bean.self,
         Brew.self,
         Tasting.self,
+        // 独立的品饮记录：不挂豆子/冲煮，也不改旧 Tasting 的语义。
+        CoffeeLog.self,
         PhaseReminder.self,
         PhaseRule.self,
         // 本地问答用的向量索引。它是**派生数据**：全部内容都能从上面几张表重算，

@@ -14,8 +14,19 @@
 /** 本地 SQLite 的 schema 版本。与 `migrations.ts` 里的迁移序号一一对应。 */
 export const DB_SCHEMA_VERSION = 1
 
-/** 局域网同步协议版本。v1 只定义结构，不实现传输。 */
-export const SYNC_PROTOCOL_VERSION = 1
+/**
+ * 局域网同步协议版本。
+ *
+ * **2026-12-01 修正常量漂移**：文档（SYNC_PROTOCOL.md §0）与 iOS
+ * `SyncManager.protocolVersion` 都是 **2**（TLS + 证书 pinning 那一版），
+ * 只有这里停在 1。于是 `/api/status` 返回 1、iOS 探测要求 2 ——同一 Wi-Fi
+ * 下**任何**配对都必然失败。
+ *
+ * 线格式没有变化：v2 就是当前 TLS 实现，二维码里也一直写 2。这里只是把
+ * 常量对齐到已在运行的协议版本。兼容性影响：真正的 v1 客户端（明文 HTTP、
+ * 无 pinning）本来就会被 TLS 层拒绝，不存在可用的 v1 路径。
+ */
+export const SYNC_PROTOCOL_VERSION = 2
 
 /** 同步元数据里记录「这条数据由谁产生」。 */
 export const DEVICE_KIND = ['ios', 'desktop'] as const

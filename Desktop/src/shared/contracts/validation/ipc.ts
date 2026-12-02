@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { beanDraftSchema, brewDraftSchema } from '../entities/coffee'
+import { beanDraftSchema, brewDraftSchema, coffeeLogDraftSchema } from '../entities/coffee'
 import { recordDraftSchema, recordQuerySchema } from '../entities/records'
 import { canvasNodeMoveSchema, canvasNodeResizeSchema, canvasNoteSchema, canvasStrokeSchema } from '../entities/canvas'
 import { mcpClientCreateInputSchema, mcpScopeSchema } from '../mcp'
@@ -74,6 +74,11 @@ export const IPC = {
   tastingsList: 'coffee:tastings:list',
 
   phaseRulesList: 'coffee:phase-rules:list',
+
+  coffeeLogsList: 'coffee:logs:list',
+  coffeeLogCreate: 'coffee:log:create',
+  coffeeLogUpdate: 'coffee:log:update',
+  coffeeLogDelete: 'coffee:log:delete',
 
   recordsList: 'records:list',
   recordGet: 'records:get',
@@ -349,6 +354,11 @@ export const ipcRequestSchemas = {
   [IPC.tastingsList]: z.object({ beanId: z.string().uuid().nullable().default(null) }),
 
   [IPC.phaseRulesList]: z.void(),
+
+  [IPC.coffeeLogsList]: z.void(),
+  [IPC.coffeeLogCreate]: coffeeLogDraftSchema,
+  [IPC.coffeeLogUpdate]: z.object({ id: z.string().uuid(), draft: coffeeLogDraftSchema }),
+  [IPC.coffeeLogDelete]: z.object({ id: z.string().uuid() }),
 
   [IPC.recordsList]: recordQuerySchema,
   [IPC.recordGet]: z.object({ id: z.string().uuid() }),

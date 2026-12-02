@@ -876,6 +876,32 @@ create unique index if not exists edges_pair_idx
   on canvas_edges (canvas_id, from_node_id, to_node_id);
 `
 
+/**
+ * Migration 20：独立的咖啡品饮记录。
+ *
+ * 与 beans / brews / tastings 没有任何外键：删豆子或冲煮不级联删除它。
+ * `image_path` 复用现有媒体文件名约定（`<uuid>_thumb.jpg` 等），不存绝对路径。
+ *
+ * 编号说明：canvas-edges 先占用 19（test 线上库已执行过），coffee-logs 顺延
+ * 为 20。两分支复用同一个版本号会让已升级的库直接跳过建表——这正是
+ * 「user_version 已到位但 coffee_logs 不存在」的成因。
+ */
+const COFFEE_LOG_SQL = `
+create table if not exists coffee_logs (
+  id text primary key not null,
+  name text not null,
+  drink_type text not null default '',
+  place_name text not null default '',
+  tasted_at integer not null,
+  flavor_notes text not null default '',
+  notes text not null default '',
+  image_path text,
+  created_at integer not null,
+  updated_at integer not null
+);
+create index if not exists coffee_logs_tasted_at_idx on coffee_logs (tasted_at);
+`
+
 export const migrations: Migration[] = [
   { version: 1, name: 'init', sql: INIT_SQL },
   { version: 2, name: 'sync-align-ios', sql: SYNC_ALIGN_SQL },
@@ -895,7 +921,8 @@ export const migrations: Migration[] = [
   { version: 16, name: 'journey-workspace-binding', sql: JOURNEY_WORKSPACE_SQL },
   { version: 17, name: 'journey-workspace-evidence', sql: JOURNEY_EVIDENCE_SQL },
   { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL },
-  { version: 19, name: 'canvas-edges', sql: CANVAS_EDGES_SQL }
+  { version: 19, name: 'canvas-edges', sql: CANVAS_EDGES_SQL },
+  { version: 20, name: 'coffee-logs', sql: COFFEE_LOG_SQL }
 ]
 
 /**
