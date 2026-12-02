@@ -53,7 +53,7 @@ const { resetRoundtableStoreForTesting, subscribeBrowserDragFrames, useRoundtabl
 )
 
 /**
- * 圆桌 store 的渲染层语义（Phase 3）：store 只是主进程快照的缓存 + 架子
+ * 圆桌 store 的渲染层语义：store 只是主进程快照的缓存 + 架子
  * 顺序的本地偏好。所有圆桌动作都发意图给主进程，拿回的快照立即落地。
  */
 describe('roundtable store（快照缓存）', () => {

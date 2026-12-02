@@ -6,7 +6,7 @@ import {
 } from '../../src/main/application/reply-intelligence/reply-parser'
 
 /**
- * ReplyParser 的规则分类（Phase 2）：结构识别 / 多标签 / 命令与 Patch /
+ * ReplyParser 的规则分类：结构识别 / 多标签 / 命令与 Patch /
  * 路径与 URL / 低置信度诚实标注。解析是纯函数，不执行任何内容。
  */
 

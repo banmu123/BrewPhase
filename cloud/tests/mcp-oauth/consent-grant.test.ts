@@ -12,7 +12,7 @@ import { resetRateLimiter } from "../../src/security/rate-limit.js";
 import { seedUser } from "../helpers/oauth-db.js";
 
 /**
- * Consent 对 `mcp_grants` 的影响（Phase 1.3.1-C2b）。
+ * Consent 对 `mcp_grants` 的影响。
  *
  * ## 这一组真正在防的三件事
  *

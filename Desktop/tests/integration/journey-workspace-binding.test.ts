@@ -27,7 +27,7 @@ import { journeyDetailSchema } from '../../src/shared/contracts/entities/agent-j
 import { agentJourneyDto } from '../../src/main/application/mcp-tools/handlers'
 
 /**
- * Journey ↔ Local Workspace 绑定（R6-4.3.1）的真实 SQLite 集成测试。
+ * Journey ↔ Local Workspace 绑定的真实 SQLite 集成测试。
  *
  * **不 mock Repository / Service**：Migration 升级、外键 SET NULL、事务内的
  * 生命周期判定、幂等与 DTO 一致性都只有在真库上才测得出来。每个用例独立

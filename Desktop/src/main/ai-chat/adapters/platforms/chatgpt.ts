@@ -3,7 +3,7 @@ import { aiTestOrigin } from '../host-match'
 import { createScriptAdapter, literal, PAGE_HELPERS } from '../types'
 
 /**
- * ChatGPT 适配器（Phase 4.2 从 automation/adapters.ts 迁移）。
+ * ChatGPT 适配器。
  *
  * 提交时序纪律：**回答基线在点击发送之前统计**（AI 响应快时基线取晚会把
  * 本轮回答计入旧基线，完成判定就永远不成立）；写入后校验文本真的进了

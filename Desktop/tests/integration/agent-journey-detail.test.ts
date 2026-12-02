@@ -20,7 +20,7 @@ import { journeyDetailSchema } from '../../src/shared/contracts/entities/agent-j
 import { JOURNEY_METADATA_MAX } from '../../src/main/application/agent-journey/sanitize'
 
 /**
- * 结构化执行详情的**真实 SQLite** 数据链测试（R6-4.2 §12）。
+ * 结构化执行详情的**真实 SQLite** 数据链测试（§12）。
  *
  * 链路：MCP 入参 → Zod → Handler 合并 → Service 校验/脱敏/预算 →
  * Repository → SQLite → `getDetailForRenderer()` → Renderer 契约。

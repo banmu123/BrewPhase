@@ -8,7 +8,7 @@ import { hashCsrf } from "../../src/mcp-oauth/authorize-flow.js";
 import { signBrowserCookie } from "./mcp-oauth-app.js";
 import { MCP_RESOURCE } from "./oauth-db.js";
 /**
- * 同意页测试的共用原语（Phase 1.3.1-C2b）。
+ * 同意页测试的共用原语。
  *
  * ## 两条路径，用途不同
  *

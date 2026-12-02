@@ -101,10 +101,10 @@ export function App() {
     const unsubscribeRoundtable = subscribeRoundtableState()
     void useRoundtableStore.getState().hydrate()
     const unsubscribeDragFrames = subscribeBrowserDragFrames()
-    // 圆桌的 Multi-AI 任务状态（Phase 4.1）：同一份广播，两个窗口同态。
+    // 圆桌的 Multi-AI 任务状态：同一份广播，两个窗口同态。
     const unsubscribeAI = subscribeRoundtableAI()
     void useRoundtableAIStore.getState().hydrate()
-    // 圆桌自由布局（Phase 4.2）：同一份广播，两个窗口同态。
+    // 圆桌自由布局：同一份广播，两个窗口同态。
     const unsubscribeLayout = subscribeRoundtableLayout()
     void useRoundtableLayoutStore.getState().hydrate()
     return () => {

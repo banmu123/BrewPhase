@@ -5,7 +5,7 @@ import { REMOTE_TOOLS, scopeForTool } from "../../src/mcp-http/tools.js";
 import { MCP_SCOPES } from "../../src/mcp-oauth/constants.js";
 
 /**
- * G. 工具面 schema 一致性（Phase 1.3.2，任务书 §6.1、设计 §11.2 #5 / §12 K 组）。
+ * G. 工具面 schema 一致性。
  *
  * Cloud 侧的 8 个工具定义与 Desktop `TOOL_DEFINITIONS` **深度一致**：
  * name / description 逐字符、input schema 用 `z.toJSONSchema` 结构深比较、

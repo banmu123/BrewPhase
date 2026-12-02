@@ -3,7 +3,7 @@ import type { Db } from '../client'
 import { roundtablePanels } from '../schema'
 
 /**
- * 圆桌自由布局的持久化（Phase 4.2 workspace，migration 11）。
+ * 圆桌自由布局的持久化。
  *
  * 坐标是**工作区局部坐标**（相对圆桌工作区左上角，不是屏幕绝对坐标）——
  * 恢复时按工作区尺寸 clamp 适配，换显示器 / 调窗口都不会把面板丢出可达范围。

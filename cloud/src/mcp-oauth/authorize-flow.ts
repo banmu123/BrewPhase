@@ -6,7 +6,7 @@ import { invalidRequest } from "../security/errors.js";
 import { mcpResourceFor, MCP_SCOPES, parseScopeClaim } from "./constants.js";
 
 /**
- * MCP 授权请求的**业务层**（Phase 1.3.1-C2a：authorize / login / callback）。
+ * MCP 授权请求的**业务层**。
  *
  * 这一层不碰 Hono、不碰 Cookie、不发日志——它只负责「校验参数 → 建行」、
  * 「原子绑定浏览器」、「原子占用 Provider 流程」、「原子消费回调」。
@@ -305,7 +305,7 @@ export interface DeniedProviderRequest {
 /**
  * Provider 侧拒绝后**一次性**取回可回跳的地址（顺便删行）。
  *
- * ## 为什么 DELETE 必须带上当时读到的那把 State（Phase 1.3.1-C2b 修复）
+ * ## 为什么 DELETE 必须带上当时读到的那把 State
  *
  * 同一 `rid` 允许重新发起 Provider 流程（用户点了两次「用 Google 登录」），
  * 每次都会换一把新的 `provider_state_hash`。如果拒绝回调只按 `id` 删行，
@@ -369,7 +369,7 @@ export interface MismatchedProviderRequest {
 }
 
 /**
- * 清理一次「绑定不匹配」的 Provider 授权请求（Phase 1.3.1-C2b-R1）。
+ * 清理一次「绑定不匹配」的 Provider 授权请求。
  *
  * ## 为什么不能只按 rid 删
  *
@@ -589,7 +589,7 @@ export type ConsumeOutcome =
  * 里恰好一个能进入网络交换，另一个拿到 `consumed`。这满足了「不允许先普通
  * SELECT 检查，再在另一个事务中无条件 UPDATE」。
  *
- * ## 条件 UPDATE 的五个条件缺一不可（Phase 1.3.1-C2b 补强）
+ * ## 条件 UPDATE 的五个条件缺一不可
  *
  * ```
  * provider_state_hash = hash(state)   ← 这一把 state 确实是当前那把

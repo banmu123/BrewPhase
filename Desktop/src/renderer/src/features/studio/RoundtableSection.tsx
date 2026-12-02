@@ -18,7 +18,7 @@ import { useRoundtableStore } from './roundtable-store'
 import { WEB_CARD_MIME } from './WebCardShelf'
 
 /**
- * AI 圆桌（Phase 3 框架 + Phase 4.2 真实 WebCard 问答）。
+ * AI 圆桌。
  *
  * 两副形态、**主进程一份状态**：
  * - **停靠**：占满内容宽度；标题栏是 OS 拖拽源——拖出 BrewPhase 窗口外

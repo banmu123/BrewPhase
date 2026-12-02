@@ -4,7 +4,7 @@ import CryptoKit
 
 /// 同步编排：配对 → 清单 → 指纹差异 → 批量应用 → 媒体分块 → 基线更新。
 ///
-/// 增量策略：**快照指纹差异**（Phase 2 任务书 §9）。iOS 没有统一 change log，
+/// 增量策略：**快照指纹差异**。iOS 没有统一 change log，
 /// 不依赖 updatedAt——每次与本地保存的上次成功基线比对指纹：
 /// 新增/修改 → upsert；基线有而当前没有 → tombstone 删除（带基线指纹）。
 /// **基线按桌面端逐条结果提交**（§7.2）：applied/skipped 才推进，conflict/failed

@@ -1013,7 +1013,7 @@ function RecordInspector(props: {
                 carrier: item.carrier,
                 // 没改过的字段回传记录原值：自动抓到的标题/摘要绝不能被
                 // 「随手保存一下」升级成用户数据，否则同步指纹会被污染
-                // （Phase 3.1）。
+                // 。
                 title: form.titleDirty ? title.trim() : item.title,
                 note: form.noteDirty ? note : item.note,
                 urlString: urlChanged ? urlString.trim() : item.urlString,

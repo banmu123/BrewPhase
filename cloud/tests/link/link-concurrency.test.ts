@@ -17,7 +17,7 @@ import {
 import { connect, createLinkHarness, type LinkHarness } from "../helpers/link-server.js";
 
 /**
- * 握手生命周期与设备准入的**并发**测试（Phase 1.2B.1.2）。
+ * 握手生命周期与设备准入的**并发**测试。
  *
  * ## 为什么这一组不能靠 sleep
  *
@@ -202,8 +202,7 @@ async function httpRevoke(h: LinkHarness, device: Seeded): Promise<Response> {
  * （a）取消后根本不 bind；（b）照样 bind，随后再解绑。
  * 两者的终态相同，但 (b) 会让一条已死的连接短暂出现在路由表里
  * （本阶段不转发所以无害，1.2B.2 之后就是一个可能被派发到的死连接）。
- * 任务书 T1 明确要求「不得 bind」，所以这里断言的是**调用次数**，
- * 不是终态。
+ * 要求「不得 bind」，所以这里断言的是**调用次数**，不是终态。
  */
 function countingRegistry(): { registry: ConnectionRegistry; bindCalls: string[]; unbindCalls: string[] } {
   const inner = createMemoryConnectionRegistry();

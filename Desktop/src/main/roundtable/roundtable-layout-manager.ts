@@ -315,7 +315,7 @@ export class RoundtableLayoutManager {
   }
 
   /**
-   * 幽灵面板重开（Phase 4.2 workspace）：应用重启后 WebContents 必然消失，
+   * 幽灵面板重开：应用重启后 WebContents 必然消失，
    * 布局行还在。用户「重新打开网页」创建新标签后，把布局**原几何**绑定到
    * 新 tabId（清旧行、写新行），面板位置 / 尺寸 / 层级一步不差。
    */

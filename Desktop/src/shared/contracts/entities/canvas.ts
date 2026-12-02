@@ -120,7 +120,7 @@ export const canvasEdgeSchema = z.object({
 })
 export type CanvasEdge = z.infer<typeof canvasEdgeSchema>
 
-/** 视口是**界面状态**，不落库（Phase 1 的取舍，见 CANVAS_SPEC）。 */
+/** 视口是**界面状态**，不落库。 */
 export type CanvasViewport = { scale: number; offsetX: number; offsetY: number }
 
 export const CANVAS_LIMITS = {

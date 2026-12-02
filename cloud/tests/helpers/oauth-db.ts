@@ -1,7 +1,7 @@
 import type postgres from "postgres";
 
 /**
- * MCP OAuth 数据层的测试原语（Phase 1.3.1-A）。
+ * MCP OAuth 数据层的测试原语。
  *
  * 这些函数只用**裸 SQL**，不经过任何业务服务——本阶段的被测对象就是表结构本身，
  * 走服务会让「约束到底在不在库里」这个问题被应用代码掩盖。

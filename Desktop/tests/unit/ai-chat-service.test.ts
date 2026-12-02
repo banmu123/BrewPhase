@@ -9,7 +9,7 @@ import type { TaskCoordinator } from '../../src/main/ai-chat/automation/task-coo
 import type { AIAskInput, AIChatTaskSnapshot, AIProvider, AIProviderResult } from '../../src/main/ai-chat/automation/types'
 
 /**
- * AIChatService 的持久化时序（Phase 4.1.6）：
+ * AIChatService 的持久化时序：
  * 1. 问题先行——ask() 一开始 conversation + 用户消息就在库里；
  * 2. 增量——某平台一 completed，它的回答立刻落库，不等其它平台；
  * 3. 收尾——任务落定后剩余终态（failed/cancelled/timeout…）也入记录；

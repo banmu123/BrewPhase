@@ -11,7 +11,7 @@ import type { Database } from 'better-sqlite3'
  * - 行存在、基线存在且基线 === 本地指纹 → 桌面端没动过，iOS 是唯一事实 → 覆盖；
  * - 行存在、无基线 → 桌面端本地创建（UUID 撞车，理论罕见）→ **冲突**。
  *
- * 删除（2026-11-07 起）带 `expectedFingerprint`（iOS 上次同步基线）：
+ * 删除带 `expectedFingerprint`（iOS 上次同步基线）：
  * - 行不存在 → 幂等跳过；
  * - 本地指纹 === expectedFingerprint → 桌面端没改过 → 允许删除；
  * - 其余（桌面端改过 / 未提供基线）→ **删除冲突**，保留桌面数据。
@@ -24,7 +24,7 @@ import type { Database } from 'better-sqlite3'
  * 字符串原样；null → `~`；布尔 → true/false；数字 → 最多 6 位小数、去尾零
  * （两端同规则，避免 1 vs 1.0 / Double 精度表达差异）。
  *
- * ## 数据所有权（Canvas 单向边界，2026-11-11 明确）
+ * ## 数据所有权（Canvas 单向边界）
  *
  * **iOS → Desktop 是唯一方向；Desktop 永远不回传 iOS。** 现有 baseline +
  * fingerprint + sync_rejected 已经能表达全部语义，不需要新增来源标记列：
@@ -287,7 +287,7 @@ function insertRow(sqlite: Database, table: string, id: string, columns: Record<
 
 /**
  * iOS 更新记录后，本地派生元数据只对「同一 URL + 仍是链接」有效。
- * URL 或载体变了 → 整行删除，旧封面绝不能挂到新链接上（Phase 3.1）。
+ * URL 或载体变了 → 整行删除，旧封面绝不能挂到新链接上。
  */
 function reconcileRecordMetadata(sqlite: Database, recordId: string): void {
   sqlite
@@ -399,7 +399,7 @@ export function applyBatch(sqlite: Database, batch: SyncBatch, sourceDeviceId: s
   const result: ApplyResult = { appliedCount: 0, skippedCount: 0, conflictCount: 0, failedItems: [], results: [] }
   const mark = (item: SyncItemResult): void => {
     if (item.status === 'failed') {
-      // 排障：真机同步失败的每条原因必须可见（2026-11-07 真机 52 条全败取证）。
+      // 排障：真机同步失败的每条原因必须可见。
       console.error(`[sync] failed ${item.entityType} ${item.id}: ${item.reason ?? 'unknown'}`)
     }
     result.results.push(item)
@@ -503,8 +503,8 @@ function applyUpsert(
   }
 
   // PhaseRule 特例：两端默认规则 UUID 各自生成，roastLevel 是自然标识。
-  // 命中既有规则后**必须走同一套冲突检测**（2026-11-07 修复：旧实现直接
-  // 覆盖并把基线记到 iOS UUID 上，基线与行错位，冲突检测从此失效）。
+  // 命中既有规则后**必须走同一套冲突检测**（直接覆盖会把基线记到 iOS
+  // UUID 上，基线与行错位，冲突检测从此失效）。
   if (!existing && entityType === 'phaseRule') {
     const matched = phaseRuleIdByRoastLevel(sqlite, toColumns(upsert.payload))
     if (matched) targetId = matched

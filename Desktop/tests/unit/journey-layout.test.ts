@@ -9,7 +9,7 @@ import {
 } from '@shared/domain/journey-layout'
 
 /**
- * Journey 确定性布局（R6-4.1 §8）的纯函数单测。
+ * Journey 确定性布局（§8）的纯函数单测。
  *
  * 这里守住三件事：
  * 1. **确定性**——同一份输入永远得到同一份坐标（重开画布不能跳位）；

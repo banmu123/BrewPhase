@@ -11,7 +11,7 @@ import { mcpGrants, mcpRefreshTokens, mcpSessions } from "../../src/db/schema.js
 import type { Database } from "../../src/db/client.js";
 
 /**
- * Grant 撤销 × Session 创建的并发收口（Phase 1.3.1-C1）。
+ * Grant 撤销 × Session 创建的并发收口。
  *
  * ## 这一组为什么不能靠 sleep
  *

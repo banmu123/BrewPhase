@@ -1,5 +1,5 @@
 /**
- * Journey 在 Canvas 上的**确定性布局**（R6-4.1 §8）。
+ * Journey 在 Canvas 上的**确定性布局**（§8）。
  *
  * 纯函数、无 IO、无随机：同一份 events + edges 永远算出同一份坐标，
  * 这样「重新打开画布」不会跳位置，测试也能直接断言数值。
@@ -35,7 +35,7 @@ export type JourneyLayoutEdge = {
 const FORK_RELATIONSHIPS = new Set(['branch_from', 'revises', 'retries'])
 
 /**
- * 事件卡片尺寸。R6-4.1.1 从 240×140 提到 264×160：
+ * 事件卡片尺寸。从 240×140 提到 264×160：
  * 卡内要放「序号+类型字形 / 标题两行 / 摘要三行 / 状态 Chip + 时间」四层，
  * 140 高会让摘要只剩一行多一点，层级挤在一起。
  */

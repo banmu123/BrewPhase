@@ -13,7 +13,7 @@ import { mcpRefreshTokenHash, revokeMcpSession } from "../../src/mcp-oauth/sessi
 import { mcpResourceFor } from "../../src/mcp-oauth/constants.js";
 
 /**
- * `POST /mcp/oauth/revoke`（Phase 1.3.1-C3b）。
+ * `POST /mcp/oauth/revoke`。
  *
  * 本阶段最核心的判据只有一条：**撤销的是 Session，不是 Grant**。
  * 因此 B 组用「同一个 Grant 下的两个 Session」来钉死它——如果实现图省事走了

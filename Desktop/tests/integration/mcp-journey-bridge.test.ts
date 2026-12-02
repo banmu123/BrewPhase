@@ -32,7 +32,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 
 /**
- * Agent Journey 的 **真实 Local Bridge** 集成测试（R6-2 §十一 C–F）。
+ * Agent Journey 的 **真实 Local Bridge** 集成测试（§十一 C–F）。
  *
  * 与 `mcp-work-context.integration.test.ts` 同一套夹具：真实 `BridgeServer` +
  * 真实 Token 认证 + 真实 scope 校验 + 真实幂等/审计 + 真实 SQLite。
@@ -664,7 +664,7 @@ describe('F. 真实 Local MCP 端到端', () => {
   })
 })
 
-// MARK: - F2. Edge 关系（R6-2.1 映射回归）
+// MARK: - F2. Edge 关系（映射回归）
 
 describe('F2. edges 的 snake_case → camelCase 映射', () => {
   it('按 MCP 契约写入关系：from 指向新事件、to 指向被依赖事件', async () => {
@@ -781,7 +781,7 @@ describe('F2. edges 的 snake_case → camelCase 映射', () => {
   })
 })
 
-// MARK: - F3. 结构化执行详情（R6-4.2）
+// MARK: - F3. 结构化执行详情
 
 describe('F3. 结构化执行详情经真实 MCP 往返', () => {
   /** 一份最小但完整的 `details`：一个文件的修改 + 一条验证。 */
@@ -977,7 +977,7 @@ describe('F3. 结构化执行详情经真实 MCP 往返', () => {
   })
 })
 
-// MARK: - G. 质量门经真实 MCP 往返（R6-4.2.1 §12.G）
+// MARK: - G. 质量门经真实 MCP 往返（§12.G）
 
 describe('G. 质量门经真实 MCP 往返', () => {
   const LEGAL_DETAIL = {

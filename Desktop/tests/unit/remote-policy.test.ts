@@ -18,7 +18,7 @@ import {
 import { TOOL_DEFINITIONS } from '../../src/shared/mcp/tool-schemas'
 
 /**
- * Remote 权限面（Phase 1.1B）。
+ * Remote 权限面。
  *
  * 这里测的是「Cloud 说给了什么」到「本机实际允许什么」的收敛：
  * 工具面是常量、scope 逐 grant、错误码必须翻译。

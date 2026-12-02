@@ -7,7 +7,7 @@ import { LocalWorkspaceService } from '../../src/main/application/local-workspac
 import { ReplyIntelligenceService } from '../../src/main/application/reply-intelligence/reply-intelligence-service'
 
 /**
- * ReplyIntelligenceService（Phase 2）：导入 → 解析 → 分段 → 草稿。
+ * ReplyIntelligenceService：导入 → 解析 → 分段 → 草稿。
  * 真实 SQLite（mkdtemp + openDatabase）；electron mock 只覆盖剪贴板——
  * 测试通过 vi.mock 控制「用户复制了什么」。
  */

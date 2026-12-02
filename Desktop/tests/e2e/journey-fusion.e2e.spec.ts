@@ -9,7 +9,7 @@ import { _electron as electronLauncher } from '@playwright/test'
 import { migrations } from '../../src/main/database/migrations'
 
 /**
- * Agent Journey × Records × Canvas 融合的真实端到端验收（R6-4.1 §10）。
+ * Agent Journey × Records × Canvas 融合的真实端到端验收（§10）。
  *
  * 走真实 Electron + 真实渲染 + 真实 SQLite，不 mock 任何一层：
  * - 场景 B：Journey 进画布 → 展开成流程分组 → **重开画布位置保持**
@@ -272,7 +272,7 @@ test('Journey 融合：进画布、共存、连接、笔记、重开保持（场
   })
 
   // ══ 场景 E：Event 级笔记 + Journey 级笔记 ══════════════════
-  // R6-4.1.1 §7.4：笔记输入从单行 input 改为多行 textarea（显式编辑区），
+  // ：笔记输入从单行 input 改为多行 textarea（显式编辑区），
   // 断言语义不变——「笔记编辑区可见 + 能写入 + 保存落库」。
   const noteInput = page.locator('.node-panel textarea[placeholder*="经验"]')
   await expect(noteInput).toBeVisible()

@@ -50,7 +50,7 @@ const rawSchema = z.object({
   RATE_LIMIT_MAX_TOKEN: z.coerce.number().int().positive().default(20),
   RATE_LIMIT_MAX_AUTH: z.coerce.number().int().positive().default(30),
   /**
-   * `POST /mcp`（Phase 1.3.2）的**独立**限流桶。
+   * `POST /mcp`的**独立**限流桶。
    *
    * 与浏览器授权（30/min）、token（20/min）分开：MCP 客户端在一个会话里会
    * 连续 `server/discover` → `tools/list` → 多次 `tools/call`，正常频率高一个
@@ -151,7 +151,7 @@ export type Env = {
     maxAuthorize: number;
     maxToken: number;
     maxAuth: number;
-    /** `POST /mcp` 独立桶（Phase 1.3.2）。 */
+    /** `POST /mcp` 独立桶。 */
     maxMcp: number;
     /** 桶数量硬上限（生产恒为 DEFAULT_MAX_BUCKETS，仅供测试注入小值）。 */
     maxBuckets: number;
@@ -199,7 +199,7 @@ function warn(message: string): void {
  * 不吞掉错误、不做归一化：形态不合规意味着部署配置与设计不符，改配置比让
  * 三处 issuer 各自解释同一个字符串安全得多。
  *
- * **校验必须落在原始字符串上**（Phase 1.3.1-C3c-1-R1）。`new URL()` 会先做
+ * **校验必须落在原始字符串上**。`new URL()` 会先做
  * 路径规范化，于是 `/api/..`、`/..`、`/%2e%2e`、`/a/%2E%2E` 的 `pathname`
  * 全都是 `/` ——只查 `pathname` 会把「带路径的 BASE_URL」当成纯 origin 放行。
  * 而 `loadEnv()` 保留的是**原始字符串**，它会原样变成 JWT 的 `iss`、授权响应
@@ -433,7 +433,7 @@ export function loadEnv(input: Record<string, string | undefined>): Env {
   const baseUrl = parsed.BASE_URL.replace(/\/+$/, "");
 
   /**
-   * Issuer 形态校验（Phase 1.3.1-C3c-1）。
+   * Issuer 形态校验。
    *
    * `baseUrl` 同时充当三处**必须逐字符相同**的值：JWT 的 `iss`、OAuth 授权
    * 响应里的 `iss` 参数、以及 Discovery 元数据的 `issuer`。RFC 8414 还要求

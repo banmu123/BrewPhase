@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { AIChatTaskState } from '../../main/ai-chat/automation/types'
 
 /**
- * 真实 WebCard 驱动的圆桌问答契约（Phase 4.2）。
+ * 真实 WebCard 驱动的圆桌问答契约。
  *
  * 身份规则：**tabId 是参与者身份，platformId 只是能力标签**。
  * 同一平台可以有多张卡（多个独立参与者）；同平台不同卡的状态与回答
@@ -16,7 +16,7 @@ export const ROUNDTABLE_AI_MAX_PARTICIPANTS = 12
 /**
  * Multi-AI 提问条（「开始讨论」）的 UI 开关。
  *
- * **暂时屏蔽**（用户要求，2026-11-15）：圆桌当前聚焦多网页工作空间，
+ * **暂时屏蔽**（用户要求）：圆桌当前聚焦多网页工作空间，
  * 真实平台的并行问答等稳定后随测试接缝一起回归。恢复时改回 `true`
  * 即可——停靠区块与独立窗口底部的提问条 / 讨论抽屉都由它控制，
  * 底层链路（participant-service / IPC / 持久化 / 事件广播）原样保留。

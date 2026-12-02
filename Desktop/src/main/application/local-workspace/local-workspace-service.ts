@@ -157,7 +157,7 @@ export class LocalWorkspaceService {
   }
 
   /**
-   * Journey 授权校验（R6-4.3.1）：存在 + 当前 `available` + 根目录可解析。
+   * Journey 授权校验：存在 + 当前 `available` + 根目录可解析。
    *
    * **只返回显示名**——调用方（`AgentJourneyService`）拿不到绝对路径，
    * 因此 MCP 侧永远无法借这条链路读到机器上的目录位置。错误信息同样

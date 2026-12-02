@@ -679,8 +679,8 @@ describe('HTTP 路由 wire format（与 iOS 客户端逐字段对齐）', () => 
   it('/api/pair 收 iOS 客户端形状的 body（pairingCode 字段）→ 200，响应字段与 PairResponse 对齐', async () => {
     await startServer()
     const { code } = server.pairingPayload()
-    // 与 SyncNetworkClient.pair 的 body 逐字段一致——这正是 2026-11-07
-    // 真机扫码 401（server 读 code、iOS 发 pairingCode）的回归防线。
+    // 与 SyncNetworkClient.pair 的 body 逐字段一致——真机扫码 401
+    // （server 读 code、iOS 发 pairingCode）的回归防线。
     const response = await tlsFetch(`${baseUrl}/api/pair`, pairBody({ pairingCode: code, deviceName: 'iPhone' }))
     expect(response.status).toBe(200)
     const payload = (await response.json()) as {

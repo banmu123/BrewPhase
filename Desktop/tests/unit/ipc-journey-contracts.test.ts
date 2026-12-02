@@ -5,7 +5,7 @@ import { IPC, ipcRequestSchemas } from '../../src/shared/contracts/validation/ip
 import { JOURNEY_LINK_TYPES } from '../../src/shared/contracts/entities/agent-journey'
 
 /**
- * R6-4.1 的 IPC 契约边界测试。
+ * IPC 契约边界测试。
  *
  * IPC 是 Renderer 与主进程之间**唯一**的口子：通道名必须在 `IPC` 常量表里、
  * 每个通道必须有对应的 zod schema、preload 必须逐条暴露。任何一环漏了，
@@ -21,11 +21,11 @@ const FUSION_CHANNELS = [
   'agentJourneyNoteRemove',
   'agentJourneyLinkCreate',
   'agentJourneyLinkRemove',
-  /** R6-4.3.1：工作区绑定（绑定 / 换绑 / 解绑）。 */
+  /** 工作区绑定（绑定 / 换绑 / 解绑）。 */
   'agentJourneyWorkspaceBind',
-  /** R6-4.3.3：只读证据查询（P3）。 */
+  /** 只读证据查询（P3）。 */
   'agentJourneyEvidence',
-  /** R6-4.3.4：按需取单文件 Diff Artifact（P4）。 */
+  /** 按需取单文件 Diff Artifact（P4）。 */
   'agentJourneyEvidenceArtifact',
   'canvasJourneys',
   'canvasJourneyAdd',

@@ -332,7 +332,7 @@ describe('CB-15 工具清单', () => {
   })
 })
 
-/** R6-2：`context` 是必填的可信调用者上下文（这里用 Local 形态）。 */
+/** `context` 是必填的可信调用者上下文（这里用 Local 形态）。 */
 const LOCAL_CONTEXT: ToolExecutionContext = {
   channel: 'local',
   actor: { kind: 'mcp_client', clientId: 'client-test-0000-4000-8000-000000000001' }

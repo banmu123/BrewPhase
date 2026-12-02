@@ -27,7 +27,7 @@ export const MCP_SCOPES = [
   // 没有 confirm 类 scope——确认动作只存在于应用界面，MCP 无权授出。
   'direction:read',
   'direction:propose',
-  // Agent Journey（R6-2）：读历史 / 写过程记录。**只对 Local MCP 生效**——
+  // Agent Journey：读历史 / 写过程记录。**只对 Local MCP 生效**——
   // Remote 的工具面是写死的只读白名单，不因新增 scope 而扩张。
   'agent_journey:read',
   'agent_journey:write'
@@ -37,7 +37,7 @@ export const mcpScopeSchema = z.enum(MCP_SCOPES)
 export type McpScope = (typeof MCP_SCOPES)[number]
 
 /**
- * 一次工具调用的**可信**调用上下文（R6-2）。
+ * 一次工具调用的**可信**调用上下文。
  *
  * ## 为什么必须显式传
  *

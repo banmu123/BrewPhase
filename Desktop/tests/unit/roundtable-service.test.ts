@@ -3,7 +3,7 @@ import { RoundtableService } from '../../src/main/roundtable/roundtable-service'
 import type { RoundtableSnapshot } from '../../src/shared/roundtable'
 
 /**
- * RoundtableService（Phase 3）：主进程唯一状态。
+ * RoundtableService：主进程唯一状态。
  *
  * 两个 Renderer（主窗口 + 圆桌独立窗口）订阅同一份快照，所以这里最重要
  * 的断言是：写入护栏（join 校验真实标签、draft 版本并发控制）、对账

@@ -308,7 +308,7 @@ final class PersistenceTests: XCTestCase {
         XCTAssertEqual(max(loaded.size.width, loaded.size.height), 800, accuracy: 1)
     }
 
-    // MARK: - 缓存契约（v1.2 审查）
+    // MARK: - 缓存契约
 
     /// 保存后的展示图必须能从**缓存**命中：删掉磁盘上的两个文件再读，
     /// 读得到就说明走的是缓存。旧实现把展示图缓存在裸文件名下，而读取

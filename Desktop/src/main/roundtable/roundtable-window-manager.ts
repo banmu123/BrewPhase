@@ -6,7 +6,7 @@ import { ROUNDTABLE_WINDOW_MIN_HEIGHT, ROUNDTABLE_WINDOW_MIN_WIDTH } from '../..
 import { FLOAT_TITLEBAR_HEIGHT } from '../browser/float-window'
 
 /**
- * 圆桌独立窗口（Phase 3）：**唯一实例**的 BrowserWindow。
+ * 圆桌独立窗口：**唯一实例**的 BrowserWindow。
  *
  * 与浏览器浮窗同一套规则：
  * - 加载本应用自己的 Renderer，hash 路由 `#bpRoundtable=<id>`（与

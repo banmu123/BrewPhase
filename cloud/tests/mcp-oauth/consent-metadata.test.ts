@@ -18,7 +18,7 @@ import { clientIdentifierDisplay } from "../../src/mcp-oauth/consent-page.js";
 import type { CimdTransportResponse } from "../../src/mcp-oauth/cimd.js";
 
 /**
- * Consent 四条件实时复核（Phase 1.3.1-C3c-3B-3，设计 §8.3 方案 B）。
+ * Consent 四条件实时复核。
  *
  * ## 这一组的被测对象
  *
@@ -707,7 +707,7 @@ describe("STALE 放行与同意页身份展示（§8.3 / §16）", () => {
 });
 
 /* ========================================================================== *
- * deny / 空 scope 的事务与真实锁（C3c-3B-3-R1，任务书 §六）
+ * deny / 空 scope 的事务与真实锁（C3c-3B-3-R1，§六）
  *
  * 修复前：deny / 空 scope 走「普通 SELECT 快照查四条件 → 条件 DELETE → 302」，
  * 检查与重定向之间不持锁——刷新可以在窗口内把本次 redirect_uri 移出注册集合，

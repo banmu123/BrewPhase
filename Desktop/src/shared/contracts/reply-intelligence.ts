@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /**
- * AI Reply Intelligence（Phase 2）：用户主动交接的 AI 回复 → 本地解析 →
+ * AI Reply Intelligence：用户主动交接的 AI 回复 → 本地解析 →
  * 分类分段 → 操作任务草稿。
  *
  * 三条合规铁律（规格 §八/§九）：

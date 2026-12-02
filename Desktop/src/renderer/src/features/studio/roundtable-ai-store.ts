@@ -8,7 +8,7 @@ import { api } from '../../shared/api'
 import { useRoundtableStore } from './roundtable-store'
 
 /**
- * 圆桌真实 WebCard 问答的状态（Phase 4.2）。
+ * 圆桌真实 WebCard 问答的状态。
  *
  * **tabId 是参与者身份**：成员识别（describe）与任务快照（task）都按
  * tabId 组织，同平台多张卡是多个独立成员。Renderer 不传平台名——

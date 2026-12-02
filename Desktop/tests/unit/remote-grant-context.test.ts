@@ -11,7 +11,7 @@ import { makeHelloOk } from '../helpers/mock-gateway'
 import type { RemoteGrant, RemoteGrantUpdate } from '../../src/shared/contracts/remote'
 
 /**
- * Grant 上下文表（Phase 1.1B）：安装、隔离、撤销、epoch、闭合键集。
+ * Grant 上下文表：安装、隔离、撤销、epoch、闭合键集。
  *
  * 覆盖安全矩阵 ST-18 ~ ST-24 的「上下文侧」。
  */

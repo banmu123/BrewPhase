@@ -49,7 +49,7 @@ const defaultFetch: FetchLike = (url, init) => net.fetch(url, init)
 
 /**
  * GitHub Releases 兜底发现：Stable + 平台资产 + 版本比较的规则都在
- * `selectUpdate` 里（Phase 1 起有完整单测）。这里只负责取数与超时。
+ * `selectUpdate` 里。这里只负责取数与超时。
  */
 export function createReleaseDiscovery(params: {
   currentVersion: string
@@ -343,7 +343,7 @@ export class UpdateService {
       transferred: null,
       total: null
     })
-    // 2026-11-28：检查失败后安排短间隔自动重试——之前失败要等 24 小时的
+    // 检查失败后安排短间隔自动重试——否则要等 24 小时的
     // 整点 interval 才再试一次，用户看到的体验是「自动提示不见了」。
     // 下载失败不自动重试（大文件 + 用户已看到错误条，由用户决定重试时机）。
     if (scope === 'check' && this.autoCheckEnabled) {

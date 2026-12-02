@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { NonceStore } from "../../src/link/nonce-store.js";
 
 /**
- * NonceStore 的六条边界（任务书 §7 逐条对应）。
+ * NonceStore 的六条边界（§7 逐条对应）。
  *
  * 全部用注入的单调时钟：这个类的语义就是「在 120 秒窗口内记住一个串」，
  * 靠 `setTimeout` 去等真实时间既慢又不稳定。

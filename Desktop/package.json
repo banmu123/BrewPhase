@@ -19,6 +19,7 @@
     "mcp:dev": "vite build --config vite.mcp.config.ts --watch",
     "db:generate": "drizzle-kit generate",
     "dist": "pnpm mcp:build && electron-vite build && electron-builder && pnpm verify:mcp-runtime",
+    "dist:mac": "bash scripts/package-mac-notarized.sh",
     "dist:dir": "pnpm mcp:build && electron-vite build && electron-builder --dir && pnpm verify:mcp-runtime",
     "verify:mcp-runtime": "node scripts/verify-mcp-runtime.mjs"
   },

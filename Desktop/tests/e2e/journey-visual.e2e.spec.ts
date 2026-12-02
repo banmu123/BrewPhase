@@ -17,7 +17,7 @@ import {
 } from '../../src/shared/domain/journey-layout'
 
 /**
- * Agent Journey 视觉验收（R6-4.1.1 §11，仅 `VISUAL_CHECK=1` 时跑）。
+ * Agent Journey 视觉验收（§11，仅 `VISUAL_CHECK=1` 时跑）。
  *
  * 夹具刻意覆盖 spec 要求的全部形态：
  * - **九类事件各一条**（user_input / plan / decision / execution / observation /
@@ -52,7 +52,7 @@ type EventSeed = {
   title: string
   summary: string
   reason?: string
-  /** 结构化执行详情（R6-4.2）。不给 = 旧事件，用来验「尚无详细执行信息」。 */
+  /** 结构化执行详情。不给 = 旧事件，用来验「尚无详细执行信息」。 */
   details?: JourneyDetailV1
 }
 
@@ -595,7 +595,7 @@ async function worldToScreen(
 }
 
 /**
- * 可编程视觉审计（R6-4.1.1 §11）。
+ * 可编程视觉审计（§11）。
  *
  * 截图之外，把「看得到的问题」翻译成可断言的几何与对比度检查：
  * - 横向溢出：文字把容器撑宽 = 截断或错位的直接信号；
@@ -686,7 +686,7 @@ async function auditDom(
       ['.record-tile__journey-summary', 4.5],
       ['.journey-inspector__hint', 4.5],
       ['.journey-inspector__empty', 4.5],
-      // R6-4.2 结构化详情
+      // 结构化详情
       ['.journey-detail__label', 4.5],
       ['.journey-file-card__path', 4.5],
       ['.journey-file-card__summary', 4.5],

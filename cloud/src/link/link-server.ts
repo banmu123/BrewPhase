@@ -165,7 +165,7 @@ export interface LinkServer {
    * 「直接操作连接」的代码，而所有跨用户校验都在这一层之后。
    */
   dispatchToolCall(input: DispatchToolCallInput): Promise<DispatchResult>;
-  /** 把一条 grant 增量下发给在线设备（Phase 1.3 的 OAuth 授权路径会调用它）。 */
+  /** 把一条 grant 增量下发给在线设备。 */
   installGrant(input: Parameters<Forwarder["installGrant"]>[0]): Promise<GrantSyncOutcome>;
   /** 撤销一条 grant：先停路由、再发帧、再等 ack。 */
   revokeGrant(input: Parameters<Forwarder["revokeGrant"]>[0]): Promise<GrantSyncOutcome>;
@@ -1247,7 +1247,7 @@ export function createLinkServer(options: LinkServerOptions): LinkServer {
 /**
  * Host 归一化：小写 + 剥端口 + 剥 IPv6 方括号。
  *
- * **导出给 `/mcp` HTTP 端点复用**（Phase 1.3.2）：WSS 握手与 HTTP 端点必须
+ * **导出给 `/mcp` HTTP 端点复用**：WSS 握手与 HTTP 端点必须
  * 用同一套 Host 判据，否则会出现「WSS 能连、/mcp 被拒」（设计 §4.5）。
  */
 export function normalizeHost(host: string): string {

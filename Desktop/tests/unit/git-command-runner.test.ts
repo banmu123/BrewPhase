@@ -12,7 +12,7 @@ import {
 } from '../../src/main/application/agent-journey/git-command-runner'
 
 /**
- * 只读命令执行封装的安全边界（R6-4.3.2 §四）：
+ * 只读命令执行封装的安全边界（§四）：
  * 白名单、argv 安全旗标、受控环境、结构化错误与消息脱敏。
  */
 

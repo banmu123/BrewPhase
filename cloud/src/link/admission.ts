@@ -3,7 +3,7 @@ import type { Database } from "../db/client.js";
 import { mcpDevices } from "../db/schema.js";
 
 /**
- * 握手准入：**在设备行锁的保护下**重新验证并建立路由（Phase 1.2B.1.2）。
+ * 握手准入：**在设备行锁的保护下**重新验证并建立路由。
  *
  * ## 它修的是什么
  *
@@ -28,7 +28,7 @@ import { mcpDevices } from "../db/schema.js";
  * | **PostgreSQL 行锁（采用）** | **没有任何人**——`UPDATE mcp_devices SET status` 自动持有行锁 | 写路径根本无法绕过；除非有人显式 `SET LOCAL ... ` 降级隔离级别 |
  *
  * 也就是说：行锁把「必须参与互斥」从一个**约定**变成了一个**数据库事实**。
- * 这正是任务书要求「不能只在握手内部加锁」的落地方式。
+ * 这正是「不能只在握手内部加锁」的落地方式。
  *
  * ## 线性化顺序
  *

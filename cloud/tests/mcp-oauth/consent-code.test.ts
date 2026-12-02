@@ -13,7 +13,7 @@ import { resetRateLimiter } from "../../src/security/rate-limit.js";
 import { mcpAuthCodeHash } from "../../src/mcp-oauth/authorize-flow.js";
 
 /**
- * Authorization Code 的签发语义（Phase 1.3.1-C2b）。
+ * Authorization Code 的签发语义。
  *
  * 授权码是**唯一**会把「用户同意」变成「客户端拿到数据访问权」的那一步。
  * 所以这一组盯的不是「有没有生成一个字符串」，而是四条不可让步的性质：

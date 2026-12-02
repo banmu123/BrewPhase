@@ -14,7 +14,7 @@ import {
 import { rotateMcpRefreshToken } from "../../src/mcp-oauth/sessions.js";
 
 /**
- * `POST /mcp/oauth/token` 的 `refresh_token` 分支（Phase 1.3.1-C3a）。
+ * `POST /mcp/oauth/token` 的 `refresh_token` 分支。
  *
  * ## 这一组真正在防的两件事
  *

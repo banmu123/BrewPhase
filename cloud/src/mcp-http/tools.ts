@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpScope } from "../mcp-oauth/constants.js";
 
 /**
- * Remote MCP 的**只读工具面**（Phase 1.3.2，设计 §5.8）。
+ * Remote MCP 的**只读工具面**。
  *
  * ## 唯一事实来源与一致性
  *

@@ -75,12 +75,12 @@ d1a8f81b36a225524a69e588db7047e7adae8dd74db02d98df0238e2ccfa9437  BrewPhase-0.1.
 
 ### 2.4 首次启动与 Gatekeeper
 
-`desktop-v0.1.1`、`desktop-v0.1.3`、`desktop-v0.1.4` 都是 **Developer ID 签名、Apple 公证、已 staple**。
+`desktop-v0.2.5`、`desktop-v0.1.1`、`desktop-v0.1.3`、`desktop-v0.1.4` 都是 **Developer ID 签名、Apple 公证、已 staple**。
 双击就能开：不用右键，不用删 `xattr`，不用去系统设置里点「仍要打开」。
 
 | 构建 | 签名状态 | 首次启动 |
 |---|---|---|
-| 0.1.4 / 0.1.3 / 0.1.1 | 已签名 + 已公证 + 已 staple | 双击 |
+| 0.2.5 / 0.1.4 / 0.1.3 / 0.1.1 | 已签名 + 已公证 + 已 staple | 双击 |
 | 0.1.2 | 已签名，**未公证** | 右键 → **打开**，仅一次——或者干脆用 0.1.4 |
 | 0.1.0 | 已签名 + 已公证 + 已 staple | 双击 |
 

@@ -1,5 +1,5 @@
 /**
- * Git Snapshot Engine 的纯函数层（R6-4.3.2）：输出解析、哈希、
+ * Git Snapshot Engine 的纯函数层：输出解析、哈希、
  * 以及**内存内自实现的 Unified Diff**。
  *
  * 为什么 Diff 自己算而不是 `git diff`：
@@ -226,7 +226,7 @@ export function countTrackedPaths(text: string): number {
 }
 
 /**
- * mode → 合法 type 的对应表（R6-4.3.2.4 §二）：组合不匹配 = malformed，
+ * mode → 合法 type 的对应表（§二）：组合不匹配 = malformed，
  * 绝不产生有效 TreeEntry（也顺带杜绝未知 type「降级成 blob」）。
  * 100664 是 git 容忍的遗留模式（非规范但真实存在于老仓库）。
  */
@@ -289,10 +289,10 @@ export function parseLsTree(text: string): { mode: string; type: string; sha: st
 }
 
 /**
- * `git ls-tree -r -z --full-tree <commit>` 全量解析（R6-4.3.2.1 修复一）。
+ * `git ls-tree -r -z --full-tree <commit>` 全量解析。
  * 按 NUL 切分——中文 / 空格 / Tab / 换行等文件名原样保留（§4.4）。
  *
- * R6-4.3.2.2 修复二：**无法解析的记录逐条计数**（`malformed`），绝不静默
+ * **无法解析的记录逐条计数**（`malformed`），绝不静默
  * 跳过后还让调用方把清单标记为「完整」——已解析的 entries 照常可用
  * （能确定的路径仍可比较），完整性由调用方按 malformed 降级。
  */
@@ -320,7 +320,7 @@ export function parseLsTreeAll(text: string): {
 }
 
 /**
- * lstat 结果 → git 规则的 mode 字符串（修复三）：
+ * lstat 结果 → git 规则的 mode 字符串：
  * symlink → `120000`；可执行位（任一 x 位）→ `100755`；普通 → `100644`。
  * 与 porcelain 的 mH/mI/mW 同一坐标系，可直接比较。
  */
@@ -330,7 +330,7 @@ export function gitModeFromStat(statMode: number, symlink: boolean): string {
 }
 
 /**
- * Symlink 目标脱敏（R6-4.3.2.1 修复二 §四.7-9）：
+ * Symlink 目标脱敏（§四.7-9）：
  * - **绝对目标一律替换为占位符**——绝不把机器绝对路径写进对外 Diff；
  * - 相对目标是链接文本本身（不含机器信息），过一遍 `redactSecrets` 兜底。
  */

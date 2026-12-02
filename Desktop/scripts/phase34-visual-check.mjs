@@ -1,4 +1,4 @@
-/** Phase 3.4 编辑卡视觉快照（手动运行）：浅色 / 深色 / 悬浮操作层。 */
+/** 编辑卡视觉快照（手动运行）：浅色 / 深色 / 悬浮操作层。 */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

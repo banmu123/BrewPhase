@@ -6,7 +6,7 @@ import { pinLocale } from './locale'
 import { CLOUD_ACCOUNT_VISIBLE } from '../../src/renderer/src/shared/feature-visibility'
 
 /**
- * Cloud Account E2E（Phase 1.2）。
+ * Cloud Account E2E。
  *
  * 只覆盖「不需要真实 Google/GitHub 凭据」的部分——点击登录会打开系统浏览器，
  * 自动化里不能真去开：

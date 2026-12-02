@@ -18,7 +18,7 @@ import {
 import type { EvidenceFileInsert } from '../../src/main/database/repositories/agent-journey-evidence'
 
 /**
- * Diff Artifact codec（R6-4.3.4）单元测试：
+ * Diff Artifact codec单元测试：
  * 版本化编码 / 全类型映射 / 空正文拒绝 / UTF-8 字节预算 / 三级容量闸门。
  * 纯函数——不碰 SQLite、git 或文件系统。
  */

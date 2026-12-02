@@ -5,7 +5,7 @@ import { pkceChallengeFromVerifier } from "../../src/security/crypto.js";
 import { startConsentFlow, submitConsent } from "./mcp-consent.js";
 
 /**
- * Token Endpoint 测试的共用原语（Phase 1.3.1-C3a）。
+ * Token Endpoint 测试的共用原语。
  *
  * 起点是「用户已经批准，客户端手里有 code」——浏览器那半段已有 100+ 条用例，
  * 这里不再重复。所有 helper 都走真实路由，不直接调业务层，除非某个用例专门

@@ -15,7 +15,7 @@ import {
 import { isMcpScope, orderMcpScopes, type McpScope } from "./constants.js";
 
 /**
- * MCP OAuth 会话与 Refresh Token 服务（Phase 1.3.1-B）。
+ * MCP OAuth 会话与 Refresh Token 服务。
  *
  * 这一层是**两层模型**的实现：`mcp_sessions` 是长期身份（`id` 就是 JWT 的
  * `sid`，授权时生成一次、跨刷新不变），`mcp_refresh_tokens` 是每代凭据。
@@ -161,7 +161,7 @@ export interface CreateMcpSessionInput {
   ipHash?: string | undefined;
   userAgent?: string | undefined;
   /**
-   * 是否创建第一代 Refresh Token（Phase 1.3.1-C3c-3B-3，设计 §8.4 / §12 #10）。
+   * 是否创建第一代 Refresh Token。
    *
    * **只有注册 `grant_types` 显式声明 `refresh_token` 的客户端才允许获得
    * Refresh Token**——CIMD 文档的缺省是 `["authorization_code"]`，不能因为
@@ -198,7 +198,7 @@ export interface CreatedMcpSession {
  * 这样「Session 的 client/resource 与 Grant 一致」不是一条需要校验的规则，
  * 而是一个不可能被违反的结构事实——少一条能写错的路径。
  *
- * ## 为什么 Grant 必须 `FOR UPDATE`（Phase 1.3.1-C1 修复）
+ * ## 为什么 Grant 必须 `FOR UPDATE`
  *
  * 不加锁时存在这样一条真实路径：
  *
@@ -409,7 +409,7 @@ export async function createMcpSession(
 export interface RotateMcpRefreshTokenInput {
   refreshToken: string;
   /**
-   * 请求声称的客户端（Phase 1.3.1-C3a）。
+   * 请求声称的客户端。
    *
    * 传入时会在**改动任何 Refresh Token 状态之前**校验：它与 Session 的
    * `client_id` 必须一致。不传 = 不做这项校验（旧的内部调用与既有测试）。
@@ -473,7 +473,7 @@ type RotationOutcome =
   | { kind: "rejected"; reason: RejectReason };
 
 /**
- * 客户端 / 资源的绑定判据（Phase 1.3.1-C3a）。
+ * 客户端 / 资源的绑定判据。
  *
  * 只在调用方显式传入时才校验：不传 = 旧行为（内部调用与既有测试）。
  * 返回 null 表示通过；否则给出拒绝原因。

@@ -38,7 +38,7 @@ export type ThemeColors = {
   mediaScrim: string
   mediaControl: string
   mediaControlInk: string
-  /* Agent Journey（R6-4.1.1）：分组托盘、事件卡片、三条连接线、状态与九类事件强调色。
+  /* Agent Journey：分组托盘、事件卡片、三条连接线、状态与九类事件强调色。
      同样只从 app.css 读——这里不持有任何色值。 */
   journeyInk: string
   journeySurface: string

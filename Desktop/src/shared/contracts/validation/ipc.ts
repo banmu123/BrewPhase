@@ -103,7 +103,7 @@ export const IPC = {
   mcpClientRevoke: 'mcp:client:revoke',
   mcpBridgeStatus: 'mcp:bridge:status',
 
-  // ---- Remote MCP（Phase 1.1B）----
+  // ---- Remote MCP----
   // 刻意**没有** `remote:call`：远程调用只能由 Cloud 发起，本地不开
   // 「手动触发一次远程工具」的入口——那会绕过所有 UI 确认。
   remoteStatus: 'remote:status',
@@ -137,7 +137,7 @@ export const IPC = {
   canvasStrokeSave: 'canvas:stroke:save',
   canvasStrokeRemove: 'canvas:stroke:remove',
 
-  // ---- Agent Journey × Records × Canvas 融合（R6-4.1）----
+  // ---- Agent Journey × Records × Canvas 融合----
   // 全部 Local-only：Journey 不进 iOS 同步 / change_log / Cloud，
   // 这些通道也只在本机 Renderer ↔ 主进程之间存在。
   agentJourneysList: 'agent-journeys:list',
@@ -147,11 +147,11 @@ export const IPC = {
   agentJourneyNoteRemove: 'agent-journey:note:remove',
   agentJourneyLinkCreate: 'agent-journey:link:create',
   agentJourneyLinkRemove: 'agent-journey:link:remove',
-  /** R6-4.3.1：绑定 / 换绑 / 解绑 Journey 的工作区（null = 解绑）。 */
+  /** 绑定 / 换绑 / 解绑 Journey 的工作区（null = 解绑）。 */
   agentJourneyWorkspaceBind: 'agent-journey:workspace:bind',
-  /** R6-4.3.3：只读证据查询（P3：快照 + 文件级变化摘要，P4 起不含 Diff 正文）。 */
+  /** 只读证据查询（P3：快照 + 文件级变化摘要，P4 起不含 Diff 正文）。 */
   agentJourneyEvidence: 'agent-journey:evidence',
-  /** R6-4.3.4：按需取单文件 Diff Artifact（三元组归属校验，正文唯一读取入口）。 */
+  /** 按需取单文件 Diff Artifact（三元组归属校验，正文唯一读取入口）。 */
   agentJourneyEvidenceArtifact: 'agent-journey:evidence:artifact',
   canvasJourneys: 'canvas:journeys',
   // Canvas Activity（Phase 1）：Renderer 拉取 Main 内存缓存的最近事件
@@ -163,7 +163,7 @@ export const IPC = {
   canvasJourneyCollapse: 'canvas:journey:collapse',
   canvasJourneyRemove: 'canvas:journey:remove',
 
-  // 内置浏览器（Phase 2）：Chrome 书签导入。入参只有 Profile 目录名，
+  // 内置浏览器：Chrome 书签导入。入参只有 Profile 目录名，
   // 从不接受文件路径——路径解析全部留在主进程。
   browserChromeDetect: 'browser:chrome:detect',
   browserBookmarksPreview: 'browser:bookmarks:preview',
@@ -171,7 +171,7 @@ export const IPC = {
   browserBookmarksTree: 'browser:bookmarks:tree',
   browserShowStart: 'browser:show-start',
   browserShowCurrent: 'browser:show-current',
-  // 内置浏览器（Phase 1）：只有「壳」的操作，网页渲染在主进程的 WebContentsView。
+  // 内置浏览器：只有「壳」的操作，网页渲染在主进程的 WebContentsView。
   browserState: 'browser:state',
   browserOpen: 'browser:open',
   browserHide: 'browser:hide',
@@ -226,7 +226,7 @@ export const IPC = {
   aiChatConversation: 'ai-chat:conversation',
   aiChatDeleteConversation: 'ai-chat:conversation:delete',
 
-  // 可拆卸浏览器窗口（Phase 0.5）
+  // 可拆卸浏览器窗口
   browserCreateTab: 'browser:tab:create',
   browserActivateTab: 'browser:tab:activate',
   browserCloseTab: 'browser:tab:close',
@@ -284,7 +284,7 @@ export const IPC = {
   roundtableAILastTask: 'roundtable-ai:last-task',
   roundtableAIDescribe: 'roundtable-ai:describe',
 
-  // AI Card Workspace Bridge（Phase 1）：本地工作区 + 卡片绑定 + 只读文件
+  // AI Card Workspace Bridge：本地工作区 + 卡片绑定 + 只读文件
   // 访问 + 上下文打包。文件访问只接受 workspaceId + POSIX 相对路径——
   // 绝对路径与写操作没有对应通道。
   workspaceList: 'workspace:list',
@@ -300,7 +300,7 @@ export const IPC = {
   // 结构化上下文「复制到 AI 对话」：主进程写剪贴板（无焦点窗口也可靠）。
   clipboardCopy: 'app:clipboard:copy',
 
-  // AI Reply Intelligence（Phase 2）：回复导入 / 分类 / 草稿。剪贴板
+  // AI Reply Intelligence：回复导入 / 分类 / 草稿。剪贴板
   // 只在 captureFromClipboard 时读取一次——没有监听或轮询通道。
   replyCaptureClipboard: 'reply:capture:clipboard',
   replyCapturePaste: 'reply:capture:paste',
@@ -314,7 +314,7 @@ export const IPC = {
   replyDraftRemove: 'reply:draft:remove',
   replyDraftList: 'reply:draft:list',
 
-  // Cloud Account（Phase 1.2）：只有四个意图。**登录不接收任何凭据**——
+  // Cloud Account：只有四个意图。**登录不接收任何凭据**——
   // 入参只有一个 provider 名字；授权码、state、PKCE 全在主进程内产生与消费。
   accountStatus: 'account:status',
   accountLogin: 'account:login',
@@ -368,7 +368,7 @@ export const ipcRequestSchemas = {
   [IPC.recordImportImage]: z.void(),
   [IPC.recordResolveMetadata]: z.object({ id: z.string().uuid(), force: z.boolean().default(false) }),
 
-  // 设备同步（Phase 2）
+  // 设备同步
   [IPC.syncStatus]: z.void(),
   [IPC.syncEnable]: z.boolean(),
   [IPC.syncStartPairing]: z.void(),
@@ -414,7 +414,7 @@ export const ipcRequestSchemas = {
   [IPC.canvasStrokeSave]: canvasStrokeSchema,
   [IPC.canvasStrokeRemove]: z.object({ id: z.string().uuid() }),
 
-  // Agent Journey × Records × Canvas 融合（R6-4.1）
+  // Agent Journey × Records × Canvas 融合
   [IPC.agentJourneysList]: z
     .object({
       search: z.string().max(200).default(''),
@@ -442,16 +442,16 @@ export const ipcRequestSchemas = {
     relationshipType: z.enum(['references', 'supports', 'produces', 'validates', 'related_to'])
   }),
   [IPC.agentJourneyLinkRemove]: z.object({ id: z.string().uuid() }),
-  // R6-4.3.1 工作区绑定：`workspaceId` 必须显式给出——uuid = 绑定/换绑，
+  // 工作区绑定：`workspaceId` 必须显式给出——uuid = 绑定/换绑，
   // null = 解绑。存在性、可用性与**生命周期**（执行是否已开始）由主进程
   // Service 校验，下拉框选项不是权限。
   [IPC.agentJourneyWorkspaceBind]: z.object({
     journeyId: z.string().uuid(),
     workspaceId: z.string().uuid().nullable()
   }),
-  // R6-4.3.3：只读证据查询——入参只有 journeyId（绝对路径无从谈起）。
+  // 只读证据查询——入参只有 journeyId（绝对路径无从谈起）。
   [IPC.agentJourneyEvidence]: z.object({ journeyId: z.string().uuid() }),
-  // R6-4.3.4：按需 Artifact——三个 UUID 全量校验归属链；不接受任何路径参数。
+  // 按需 Artifact——三个 UUID 全量校验归属链；不接受任何路径参数。
   [IPC.agentJourneyEvidenceArtifact]: z.object({
     journeyId: z.string().uuid(),
     snapshotId: z.string().uuid(),
@@ -652,7 +652,7 @@ export const ipcRequestSchemas = {
     .object({ screenX: z.number().finite().optional(), screenY: z.number().finite().optional() })
     .optional(),
 
-  // ---- AI Card Workspace Bridge（Phase 1）----
+  // ---- AI Card Workspace Bridge----
   [IPC.workspaceList]: z.void(),
   [IPC.workspaceAdd]: z.void(),
   [IPC.workspaceRename]: z.object({ id: z.string().uuid(), name: z.string().min(1).max(LOCAL_WORKSPACE_NAME_MAX) }),
@@ -680,7 +680,7 @@ export const ipcRequestSchemas = {
   }),
   [IPC.clipboardCopy]: z.object({ text: z.string().min(1).max(400_000) }),
 
-  // ---- AI Reply Intelligence（Phase 2）----
+  // ---- AI Reply Intelligence----
   [IPC.replyCaptureClipboard]: z.object({ tabId: z.string().min(1).max(64) }),
   [IPC.replyCapturePaste]: z.object({
     tabId: z.string().min(1).max(64),
@@ -712,7 +712,7 @@ export const ipcRequestSchemas = {
     limit: z.number().int().min(1).max(200).optional()
   }).optional(),
 
-  // ---- Cloud Account（Phase 1.2）----
+  // ---- Cloud Account----
   // 登录入参刻意只有 provider：没有 code / state / token 的入口，
   // Renderer 也就无法「代用户完成登录」或把外部拿到的 token 塞进主进程。
   [IPC.accountStatus]: z.void(),
@@ -721,7 +721,7 @@ export const ipcRequestSchemas = {
   [IPC.accountRefresh]: z.void(),
   [IPC.accountSignOut]: z.void(),
 
-  // ---- Remote MCP（Phase 1.1B）----
+  // ---- Remote MCP----
   // 全部无入参：开启时的「授权范围确认」在 Renderer 完成，
   // 主进程不做「接受一组 scope」的设计——远程 scope 是常量，
   // 允许 Renderer 传 scope 等于让它自己扩大授权面。

@@ -3,7 +3,7 @@ import type { BrowserPreview, BrowserPreviewEvent } from '@shared/contracts'
 import { api } from '../../shared/api'
 
 /**
- * 网页缩略图的渲染层缓存（Phase 2）。
+ * 网页缩略图的渲染层缓存。
  *
  * 真相在主进程：这里只是一份「最近一次采集成功」的本地副本，供卡片 `<img>`
  * 与圆桌参与者展示。它不参与网页身份、不持久化、不写数据库——标签关闭时

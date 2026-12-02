@@ -22,7 +22,7 @@ export type ErrorCode =
   | "account_suspended"
   | "rate_limited"
   | "server_error"
-  // ---- Remote MCP 设备管理（Phase 1.2A，协议 §3.2–§3.5）----
+  // ---- Remote MCP 设备管理----
   | "invalid_public_key"
   | "device_limit"
   | "device_exists"
@@ -72,7 +72,7 @@ export const invalidGrant = (description: string, meta?: Record<string, unknown>
   new AppError("invalid_grant", 400, description, { meta });
 
 /**
- * 客户端身份不成立（Phase 1.3.1-C3a）。
+ * 客户端身份不成立。
  *
  * 本服务只有公共客户端（`token_endpoint_auth_method = none`），所以这里
  * **不是**「client_secret 错了」，而是「这次请求声称的 client 与凭据归属
@@ -83,7 +83,7 @@ export const invalidClient = (description = "client is not valid") =>
   new AppError("invalid_client", 401, description);
 
 /**
- * 客户端**没有被授权使用**这个授权方式（Phase 1.3.1-C3c-3B-3，设计 §8.4）。
+ * 客户端**没有被授权使用**这个授权方式。
  *
  * 与 `invalid_client` 分开：后者是「身份不成立」（行不存在 / 绑定不符），
  * 这里是「身份成立，但注册的 `grant_types` 不含所请求的那一种」——RFC 6749
@@ -94,7 +94,7 @@ export const unauthorizedClient = (description = "client is not authorized to us
   new AppError("unauthorized_client", 400, description);
 
 /**
- * 请求的 scope 超出已有授权（Phase 1.3.1-C3a）。
+ * 请求的 scope 超出已有授权。
  *
  * 与 `invalid_request` 分开：它能让客户端知道「参数语法没问题，是权限范围
  * 越界了」，从而正确地降级重试，而不是去改请求格式。
@@ -102,7 +102,7 @@ export const unauthorizedClient = (description = "client is not authorized to us
 export const invalidScope = (description = "requested scope exceeds the authorization") =>
   new AppError("invalid_scope", 400, description);
 
-/** 未实现的 Grant（Phase 1.3.1-C3a）。文案只列已支持的两个取值。 */
+/** 未实现的 Grant。文案只列已支持的两个取值。 */
 export const unsupportedGrantType = () =>
   new AppError(
     "unsupported_grant_type",
@@ -111,7 +111,7 @@ export const unsupportedGrantType = () =>
   );
 
 /**
- * Token 是真的，但本端点不支持按这个类型撤销（Phase 1.3.1-C3b）。
+ * Token 是真的，但本端点不支持按这个类型撤销。
  *
  * RFC 7009 §2.2.1 为这种情况定义了 `unsupported_token_type`，HTTP 400。
  * 它与「无效 Token」是两回事：后者必须回 200（否则端点变成存在性探针），

@@ -41,7 +41,7 @@ const IDEMPOTENT_TOOLS: ReadonlySet<ToolName> = new Set([
   'create_canvas_note',
   'create_work_context',
   'link_work_context_resource',
-  // Agent Journey（R6-2）：两者都要求 idempotency_key。
+  // Agent Journey：两者都要求 idempotency_key。
   'start_agent_journey',
   'append_agent_journey_event'
 ])
@@ -228,7 +228,7 @@ function replayIdempotent(
         resource: ctx.workContexts.resourceForMcp(entityId),
         created: false
       })
-    // ---- Agent Journey（R6-2）：DTO 与首次执行**同一套构造函数** ----
+    // ---- Agent Journey：DTO 与首次执行**同一套构造函数** ----
     case 'agentJourney':
       // 用 Service 读回（顺带校验存在）：实体没了就明确 NOT_FOUND，
       // 不伪造一个「成功」。

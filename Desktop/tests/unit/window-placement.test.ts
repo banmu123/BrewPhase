@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { fitRectIntoBounds } from '../../src/shared/window-placement'
 
 /**
- * 多窗口摆放几何（Phase 3）。
+ * 多窗口摆放几何。
  *
  * Electron 的屏幕坐标是虚拟桌面坐标系：扩展显示器在主显示器左边或上方时，
  * 坐标是**负的**。Phase 2 的浮窗用 `Math.max(0, …)` 修正位置，多显示器下

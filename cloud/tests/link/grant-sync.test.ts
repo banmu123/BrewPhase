@@ -18,7 +18,7 @@ import {
 } from "../helpers/forward.js";
 
 /**
- * Grant 在线同步（Phase 1.2B.2.2，里程碑 D / 协议运行时 §6.5.2）。
+ * Grant 在线同步。
  *
  * ## 这一组要钉死的是一条 fail-closed 链
  *

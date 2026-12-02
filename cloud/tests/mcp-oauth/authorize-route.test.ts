@@ -16,7 +16,7 @@ import { mcpAuthRequests } from "../../src/db/schema.js";
 import { MCP_BROWSER_COOKIE_PATH } from "../../src/mcp-oauth/constants.js";
 
 /**
- * `GET /mcp/oauth/authorize`（Phase 1.3.1-C2a）。
+ * `GET /mcp/oauth/authorize`。
  *
  * 这一组只测「参数是否被严格校验」与「浏览器 Cookie 是否被正确复用/新建」。
  * 参数校验之所以要逐项测，是因为**任何一项放宽都等于授权码可被投递到

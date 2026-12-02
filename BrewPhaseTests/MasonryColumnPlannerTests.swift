@@ -67,7 +67,7 @@ final class MasonryColumnPlannerTests: XCTestCase {
         XCTAssertEqual(planner.totalHeight(of: .right), 0)
     }
 
-    /// 任务书里的场景：左 520 / 右 360 → 下一条去右列。
+    /// 场景：左 520 / 右 360 → 下一条去右列。
     func testSecondRecordGoesToTheShorterColumn() {
         var planner = makePlanner()
         let a = MasonryLayoutItem(id: UUID(), height: 520)
@@ -479,7 +479,7 @@ final class MasonryColumnPlannerTests: XCTestCase {
         XCTAssertEqual(mutable.totalHeight(of: .right), 100, accuracy: 0.001)
     }
 
-    // MARK: - insertNewest（Phase 2：新记录顶部插入）
+    // MARK: - insertNewest（新记录顶部插入）
 
     /// 手算轨迹：rebuild [A200, B300, C150, D400] → 左 [A,C]=362，右 [B,D]=712。
     /// 新记录 N180：右列更短（712 > 362? 不——左 362 < 右 712 → 左列），插在 A 上面。

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveWebSocketAllowedOrigins } from "../../src/link/allowed-origins.js";
 
 /**
- * `BASE_URL Origin ∪ CORS_ORIGINS` 的白名单构造（Phase 1.3.3-A-R2）。
+ * `BASE_URL Origin ∪ CORS_ORIGINS` 的白名单构造。
  *
  * 这一层是**纯函数**，所以边界可以逐条钉死而不用起真实服务器：
  * 通配、path、query、端口、子域名冒充——任何一条漏掉，都会变成

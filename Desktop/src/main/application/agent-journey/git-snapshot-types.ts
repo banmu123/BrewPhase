@@ -1,5 +1,5 @@
 /**
- * Git Snapshot Engine 的共享类型与容量预算（R6-4.3.2）。
+ * Git Snapshot Engine 的共享类型与容量预算。
  *
  * 对应设计文档 §7（快照数据模型）/ §8（Dirty 归因）/ §9（Diff 配额）/
  * §13（隐私边界）。本阶段**只存在内存**：不落 SQLite、不进 Renderer、
@@ -42,9 +42,9 @@ export type GitErrorCode =
   | 'command_not_allowed'
   /** 参数含 NUL（execFile 无法安全传递）。 */
   | 'invalid_argument'
-  /** 采集期间 HEAD/Index/Status 发生变化且重试后仍不稳定（R6-4.3.2.2 修复一/五）。 */
+  /** 采集期间 HEAD/Index/Status 发生变化且重试后仍不稳定。 */
   | 'snapshot_unstable'
-  /** Tree 清单含无法解析的记录——绝不静默跳过后仍标「完整」（修复二）。 */
+  /** Tree 清单含无法解析的记录——绝不静默跳过后仍标「完整」。 */
   | 'tree_malformed'
 
 // MARK: - Snapshot（capture 输出）
@@ -57,14 +57,14 @@ export type GitChangeKind =
   | 'renamed'
   | 'type_changed'
   | 'conflicted'
-  /** 仅权限/可执行位变化（内容 hash 相同或不可知），内容未变（修复三）。 */
+  /** 仅权限/可执行位变化（内容 hash 相同或不可知），内容未变。 */
   | 'mode_changed'
 
 /**
  * 变化来源。设计文档 §7.2 的 `status_origin` 扩展出 `both` 与 `untracked`：
  * 同一文件可能 staged 与 unstaged 同时变化，**必须分列**，不能压成一种。
  *
- * `committed`（R6-4.3.2.1 新增，向后兼容的超集）：两侧 status 清单里都
+ * `committed`（新增，向后兼容的超集）：两侧 status 清单里都
  * **没有**该路径——变化只能由 HEAD Tree 清单观察到（例如窗口内发生了
  * commit）。绝不能把它错标成普通 index/worktree 变化。
  */
@@ -76,7 +76,7 @@ export type GitUnreadReason =
   | 'too_large'
   | 'unreadable'
   | 'symlink_escape'
-  /** 读取期间文件身份/大小/时间元数据变化（修复五），拒绝采用撕裂内容。 */
+  /** 读取期间文件身份/大小/时间元数据变化，拒绝采用撕裂内容。 */
   | 'torn_read'
 
 /**
@@ -99,7 +99,7 @@ export type GitBaselineContentRef =
   | { kind: 'absent' }
 
 /**
- * HEAD Tree 清单元数据（R6-4.3.2.1 修复一）：来自
+ * HEAD Tree 清单元数据：来自
  * `git ls-tree -r -z --full-tree HEAD`——**只存 path/mode/type/sha**，
  * 不复制文件内容，因此窗口内 commit 掉的变化不会从 status 清单里消失后
  * 就无从发现。
@@ -123,7 +123,7 @@ export type GitHeadTree = {
   error_code: GitErrorCode | null
   entries: GitTreeEntry[]
   /**
-   * 无法解析的记录数（R6-4.3.2.2 修复二）：**parser 绝不静默跳过**——
+   * 无法解析的记录数：**parser 绝不静默跳过**——
    * 只要 > 0，该侧 Tree 就不算「完整」，全局完整性降级为 partial/unavailable。
    * 已解析出的 entries 仍可用于文件级比较（能确定的路径照常产出 Diff）。
    */
@@ -211,7 +211,7 @@ export type GitWorkspaceSnapshot = {
   counts: GitSnapshotCounts
   files: GitFileSnapshot[]
 
-  /** HEAD Tree 清单（R6-4.3.2.1）：commit 过的文件变化靠它不丢。 */
+  /** HEAD Tree 清单：commit 过的文件变化靠它不丢。 */
   head_tree: GitHeadTree
 
   /**
@@ -225,7 +225,7 @@ export type GitWorkspaceSnapshot = {
    */
   baselineStore: Map<string, Uint8Array>
   /**
-   * **预算语义**（R6-4.3.2.1 重新定义，原 `baseline_complete` 改名）：
+   * **预算语义**（重新定义，原 `baseline_complete` 改名）：
    * 所有应驻留的脏**文本**基线内容都在内存预算内（没有发生预算溢出）。
    *
    * 它**不**表示「所有文件都能重建」——单文件能否重建看每条
@@ -245,7 +245,7 @@ export type GitWorkspaceSnapshot = {
  *   能算则给（敏感/二进制不读内容 → null），**绝不写 0 冒充「没有变化」**；
  * - `unavailable`：基线内容无法重建（未存 / blob 已被 gc），明确不可用。
  */
-/** 不可重建 / 不可观测的原因（R6-4.3.2.1 扩展：分侧、stale、不可观测）。 */
+/** 不可重建 / 不可观测的原因（扩展：分侧、stale、不可观测）。 */
 export type GitUnavailableReason =
   /** 基线侧内容没驻留内存且无 blob 可重建。 */
   | 'baseline_not_stored'
@@ -265,12 +265,12 @@ export type GitDiffArtifact =
   | { kind: 'binary' }
   | { kind: 'sensitive' }
   /**
-   * 仅 mode 变化（R6-4.3.2.2 修复三）：内容 hash 相同、只有权限/可执行位
+   * 仅 mode 变化：内容 hash 相同、只有权限/可执行位
    * 变了——**不产出伪造的内容 Diff**，只陈述 mode 事实。
    */
   | { kind: 'mode_only'; mode_before: string; mode_after: string }
   /**
-   * Symlink 变化（R6-4.3.2.1 修复二）：只展示**链接事实**（两侧目标字符串，
+   * Symlink 变化：只展示**链接事实**（两侧目标字符串，
    * 绝对目标已替换为占位符），绝不读取、也绝不展示链接外部的目标内容。
    */
   | {
@@ -281,7 +281,7 @@ export type GitDiffArtifact =
   | {
       kind: 'over_budget'
       /**
-       * `journey_budget`（R6-4.3.4）：由持久化层在**事务内**按 Journey 总量
+       * `journey_budget`：由持久化层在**事务内**按 Journey 总量
        * 预算追加——引擎本身不知道跨快照的累积用量。其余 reason 由引擎产生。
        */
       reason:
@@ -301,7 +301,7 @@ export type GitDiffArtifact =
     }
 
 /**
- * 判定三态（R6-4.3.2.1 修复四）：
+ * 判定三态：
  * - `confirmed_unchanged`：有足够证据确认内容一致 → **不产生条目**；
  * - `changed`：可以确定净变化 → 条目 `observation='changed'`；
  * - `unavailable`：无法确定 → 条目 `observation='unavailable'`
@@ -351,7 +351,7 @@ export type GitDiffStats = {
 }
 
 /**
- * Tree 对比完整性（R6-4.3.2.2 修复二）——与 `stats.undetermined` **相互独立**：
+ * Tree 对比完整性——与 `stats.undetermined` **相互独立**：
  * undetermined 统计的是「有路径但判不了」的文件条目；没有路径可枚举的未知
  * 变化只能由这个全局字段表达，绝不写进任何文件计数。
  *
@@ -390,7 +390,7 @@ export const GIT_DIFF_MAX_BYTES_PER_FILE = 64 * 1024
 /** 单次 Snapshot 的 Diff 总量上限（超出的文件依次省略，但保留统计）。 */
 export const GIT_DIFF_MAX_BYTES_PER_SNAPSHOT = 512 * 1024
 /**
- * 单 Journey 的 Diff Artifact 总量上限（R6-4.3.4，设计文档 §9.3）。
+ * 单 Journey 的 Diff Artifact 总量上限（设计文档 §9.3）。
  *
  * 与上面两层不同：它跨快照累积，只能由持久化层在**写入事务内**统计
  * SQLite 已落库的 artifact 字节（UTF-8），先查后写的竞态由事务消除。

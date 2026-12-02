@@ -678,7 +678,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS agent_journey_layouts_uidx ON agent_journey_la
 
 // MARK: - Agent Journey × Canvas 融合（migration 015）
 //
-// R6-4.1：把 Journey 放进现有 Canvas，同时保持 Journey 领域独立。
+// 把 Journey 放进现有 Canvas，同时保持 Journey 领域独立。
 //
 // 为什么不能复用 `agent_journey_layouts`（迁移 14）：
 //   它的唯一键是 `(journey_id, event_id)`，**没有 canvas_id**——
@@ -758,7 +758,7 @@ CREATE INDEX IF NOT EXISTS agent_journey_notes_event_idx
 `
 
 /**
- * R6-4.3.1：Journey ↔ Local Workspace 绑定。
+ * Journey ↔ Local Workspace 绑定。
  *
  * - 只追加列，不动 Migration 1–15；旧 Journey 升级后 `workspace_id` 恒为 NULL
  *   （`ADD COLUMN` 无 DEFAULT 即 NULL，无需回填）。
@@ -772,7 +772,7 @@ CREATE INDEX agent_journeys_workspace_idx ON agent_journeys (workspace_id);
 `
 
 /**
- * R6-4.3.3：Journey 工作区观察证据（P3）。只追加，不改 1–16。
+ * Journey 工作区观察证据（P3）。只追加，不改 1–16。
  *
  * - `trigger_key` 非空 + `UNIQUE(journey_id, trigger_key)` 是真正的防重键：
  *   SQLite 的 UNIQUE 对 NULL 不生效，而 baseline/journey_final 的
@@ -842,7 +842,7 @@ create unique index uq_journey_snapshot_file
 `
 
 /**
- * Migration 18（R6-4.3.4.2）：把**观察确定性**与 artifact 可用性分开存。
+ * Migration 18：把**观察确定性**与 artifact 可用性分开存。
  *
  * `observation_status` 来自引擎 `GitFileDiff.observation` 的真实输出：
  * `changed` = 净变化已确定 / `unavailable` = 不可判定。

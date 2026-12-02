@@ -20,7 +20,7 @@ import { MCP_BROWSER_COOKIE_NAME, MCP_BROWSER_COOKIE_PATH } from "../../src/mcp-
 import { seedClient } from "./oauth-db.js";
 
 /**
- * MCP 浏览器授权路由的测试夹具（Phase 1.3.1-C2a）。
+ * MCP 浏览器授权路由的测试夹具。
  *
  * ## 为什么 Provider 用 Mock Adapter
  *
@@ -138,7 +138,7 @@ export interface CreateHarnessOptions {
   /** 用真实适配器替代 Mock（只用于 URL 拼装测试）。 */
   useRealProviders?: boolean;
   /**
-   * 注入可控的 CIMD 抓取器（Phase 1.3.1-C3c-3B-3）。
+   * 注入可控的 CIMD 抓取器。
    *
    * Registry 接入后 `GET /authorize` 会经 `resolveClientForAuthorize` 抓取
    * 未注册的 URL 形式 client_id；不注入时用生产同款 `createCimdDeps(proxy)`

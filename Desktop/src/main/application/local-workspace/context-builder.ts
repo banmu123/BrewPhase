@@ -11,7 +11,7 @@ import { ApplicationError } from '../errors'
 import { WorkspaceFileService } from './workspace-file-service'
 
 /**
- * ContextBuilder：把用户挑选的文件整理成结构化 AI 上下文（Phase 1）。
+ * ContextBuilder：把用户挑选的文件整理成结构化 AI 上下文。
  *
  * - 每个 entry 保留**相对路径**（交给 AI 的内容里没有工作区绝对路径）；
  * - 单文件超 WORKSPACE_FILE_MAX_CHARS 截断并标记，总量超

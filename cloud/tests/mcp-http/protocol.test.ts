@@ -14,7 +14,7 @@ import {
 } from "../helpers/mcp-http.js";
 
 /**
- * A. 协议面（Phase 1.3.2，设计 §1.3 / §3 / §4.6）。
+ * A. 协议面。
  *
  * 双时代全部由 SDK `createMcpHandler(..., { legacy: "stateless" })` 产出——
  * 本组是「Cloud 没有重新实现一套 Transport」的直接证据：`-32020` / `-32022` /

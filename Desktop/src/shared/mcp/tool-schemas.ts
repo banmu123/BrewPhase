@@ -443,7 +443,7 @@ export const TOOL_DEFINITIONS = {
     })
   },
 
-  // MARK: - Agent Journey（R6-2，Local MCP only）
+  // MARK: - Agent Journey（Local MCP only）
 
   /**
    * 六个 Journey 工具的共同约定：
@@ -471,7 +471,7 @@ export const TOOL_DEFINITIONS = {
       title: z.string().trim().min(1).max(200),
       goal: z.string().max(2_000).optional(),
       work_context_id: uuid.optional(),
-      // R6-4.3.1：只收「用户已在 BrewPhase 登记」的工作区 UUID——**绝不收
+      // 只收「用户已在 BrewPhase 登记」的工作区 UUID——**绝不收
       // 路径**，Agent 因此无法借这个参数取得任意目录的访问权；未传时行为
       // 与旧版本完全一致（不关联任何工作区）。
       workspace_id: uuid.optional(),
@@ -532,7 +532,7 @@ export const TOOL_DEFINITIONS = {
       model: z.string().max(120).optional(),
       occurred_at: z.number().int().optional(),
       /**
-       * 结构化执行详情（R6-4.2）。可选——**旧客户端一个参数都不用加**。
+       * 结构化执行详情。可选——**旧客户端一个参数都不用加**。
        *
        * 存进 `metadata.journey_detail_v1`（命名空间让 v1/v2 可共存，
        * 也让 `metadata` 的旧用法原样保留）。`.strict()`：多写一个字段直接

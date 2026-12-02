@@ -157,7 +157,7 @@ export class FloatWindowManager {
     window.once('ready-to-show', () => window.show())
     if (near) {
       // 落点所在显示器的工作区：扩展屏在主屏左/上时坐标是负的，
-      // 绝不能 Math.max(0, …)——那会把窗口拽到主显示器上（Phase 3 修的真实缺陷）。
+      // 绝不能 Math.max(0, …)——那会把窗口拽到主显示器上。
       const point = { x: Math.round(near.screenX), y: Math.round(near.screenY) }
       const display = screen.getDisplayNearestPoint(point)
       const rect = fitRectIntoBounds(point, width, height, display.workArea)

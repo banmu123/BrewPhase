@@ -59,7 +59,7 @@ export function shouldBypassProxy(hostname: string, noProxy: string | undefined)
 }
 
 /* ------------------------------------------------------------------------- *
- * 已解析的出网代理配置（Phase 1.3.1-C3c-3B-1，设计 §9.2）
+ * 已解析的出网代理配置
  *
  * 由 `loadEnv()` **唯一**从环境变量解析一次；Provider fetch 与 CIMD pinned
  * 请求都消费这个结构。业务代码不再各自读 `process.env`——那正是 R2v-F10 的
@@ -506,7 +506,7 @@ export function resolveProviderFetch(
 }
 
 /* ------------------------------------------------------------------------- *
- * 固定目标请求（Phase 1.3.1-C3c-2，CIMD 专用）
+ * 固定目标请求
  *
  * 与上面的 Provider 通道**刻意分开**：那条路要的是「能出网」，这条路要的是
  * 「只能到达刚才校验过的那个 IP」。两者的失败语义也不同——Provider 通道在

@@ -89,9 +89,9 @@ final class ImageStore: @unchecked Sendable {
 
     /// 唯一构造缓存 Key 的地方。展示图与缩略图各占一个键位、互不借用。
     ///
-    /// v1.2 审查修复：`save` 曾把展示图缓存在裸文件名下，而读取路径全部走
-    /// `name|…`——那份缓存永远命不中，只是白占 NSCache 的名额，保存后的
-    /// 第一次读取仍然要进磁盘。现在读写共用这一个函数，拼法不会再分叉。
+    /// 读写必须共用这一个函数：一旦 `save` 用裸文件名写缓存、读取走
+    /// `name|…`，那份缓存永远命不中，只是白占 NSCache 的名额，保存后的
+    /// 第一次读取仍然要进磁盘。
     private static func cacheKey(_ name: String, thumbnail: Bool) -> NSString {
         "\(name)|\(thumbnail)" as NSString
     }

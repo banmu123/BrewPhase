@@ -2,7 +2,7 @@ import CoreGraphics
 import XCTest
 @testable import BrewPhase
 
-/// Gravity Cards（Phase 2）：物理引擎、行程边界、姿态控制器与生命周期。
+/// Gravity Cards：物理引擎、行程边界、姿态控制器与生命周期。
 ///
 /// 这些用例全部用**模拟输入**驱动，不碰真实传感器——真机上的手感与方向
 /// 只能人工验收（见 `docs/testing/IOS_GRAVITY_CARDS_PHASE2_MANUAL_CHECKLIST.md`），

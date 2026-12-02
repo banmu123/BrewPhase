@@ -7,7 +7,7 @@ import CryptoKit
 /// 指纹字段序与桌面端 `snapshot-importer.ts` 的 `localFingerprint` 逐一对应
 /// （SYNC_PROTOCOL.md §指纹）；**不含时间戳**——`createdAt` 只进 payload（桌面
 /// 端保留原始创建时间），不进指纹。媒体路径（文件名）两端同名，进 payload
-/// 与指纹（2026-11-07 起，之前缺失会让已上传文件与记录脱钩）。
+/// 与指纹（缺失会让已上传文件与记录脱钩）。
 struct SyncSnapshotBuilder {
     let context: ModelContext
 

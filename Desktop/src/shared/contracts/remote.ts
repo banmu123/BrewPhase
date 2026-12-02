@@ -211,7 +211,7 @@ export type RemoteUnserviceableReason = (typeof REMOTE_UNSERVICEABLE_REASONS)[nu
 /**
  * `hello`（Desktop → Cloud）。闭合键集：未知键一律 PROTOCOL_VIOLATION。
  *
- * ## 字段为什么是这 12 个（Phase 1.1B.1 定稿）
+ * ## 字段为什么是这 12 个
  *
  * 旧文档写的是 `min_version` / `max_version` / `app_version` / `platform` /
  * `capabilities`，旧代码写的是 `client_version` / `serviceable`——两边各缺一半，

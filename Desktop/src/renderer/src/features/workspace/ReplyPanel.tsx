@@ -9,7 +9,7 @@ import { api } from '../../shared/api'
 import { useI18n } from '../../i18n'
 
 /**
- * ReplyPanel —— AI 回复整理（Phase 2）。
+ * ReplyPanel —— AI 回复整理。
  *
  * 三个子视图：
  * 1. **导入**：来源信息 + 手动粘贴 / 剪贴板一次性导入（用户明确点击，

@@ -11,7 +11,7 @@ import {
 } from "../helpers/mcp-http.js";
 
 /**
- * C. Session / Grant 实时回查（Phase 1.3.2，设计 §8.3 / 任务书 §5.2–§5.3）。
+ * C. Session / Grant 实时回查。
  *
  * 全部真实 PostgreSQL：Bearer 走完整 OAuth 流程拿真 token，撤销 / 收窄 /
  * 归属不符都在真表上做，断言「下一次请求立即失败」——**没有进程缓存**。

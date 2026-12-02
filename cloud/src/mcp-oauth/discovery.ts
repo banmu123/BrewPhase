@@ -2,7 +2,7 @@ import type { Env } from "../env.js";
 import { MCP_SCOPES, mcpResourceFor } from "./constants.js";
 
 /**
- * OAuth Discovery 元数据（Phase 1.3.1-C3c-1）。
+ * OAuth Discovery 元数据。
  *
  * 两份文档，字段**只描述当前已经实现的能力**：
  *

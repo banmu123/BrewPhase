@@ -15,7 +15,7 @@ import { CardWorkspaceToolbar } from '../workspace/CardWorkspaceToolbar'
  *
  * 「回主窗口」= reattach 当前标签：标签移动但页面实例不动，浮窗空了会自己关。
  *
- * AI Card Workspace Bridge（Phase 1）：标题栏一个 📁 按钮，点开在**右侧**
+ * AI Card Workspace Bridge：标题栏一个 📁 按钮，点开在**右侧**
  * 展开工作区竖栏（宽度挤压 stage，高度不动）——stage 尺寸变化由
  * ResizeObserver 捕获并自动重报 bounds，原生视图跟随，页面实例不动。
  */

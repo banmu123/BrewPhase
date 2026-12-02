@@ -142,8 +142,8 @@ struct SyncNetworkClient {
 
     func apply(_ batch: SyncBatch) async throws -> ApplyOutcome {
         // SyncBatch 是 Swift struct：必须走 JSONEncoder。JSONSerialization
-        // 遇到 Swift struct 会抛无法捕获的 NSException（2026-11-07 真机
-        // 「开始同步即崩溃」的根因）。
+        // 遇到 Swift struct 会抛无法捕获的 NSException（真机「开始同步
+        // 即崩溃」即源于此）。
         let payload = try JSONEncoder().encode(batch)
         return try await post("api/sync/apply", bodyData: payload, authenticated: true)
     }
@@ -162,8 +162,8 @@ struct SyncNetworkClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/octet-stream", forHTTPHeaderField: "content-type")
-        // 身份头必须与签名头同在：桌面端先验 Bearer 再验 HMAC（2026-11-07 修复：
-        // 之前漏了 Bearer，媒体分块全部 401）。
+        // 身份头必须与签名头同在：桌面端先验 Bearer 再验 HMAC（漏了 Bearer
+        // 会让媒体分块全部 401）。
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         sign(&request, body: data)
         request.httpBody = data

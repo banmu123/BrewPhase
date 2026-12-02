@@ -75,7 +75,7 @@ final class BeanDeckTests: XCTestCase {
         }
     }
 
-    // MARK: - Focus（v1.2 审查）
+    // MARK: - Focus
 
     private var ids: [UUID] { (0..<6).map { _ in UUID() } }
 
@@ -108,7 +108,7 @@ final class BeanDeckTests: XCTestCase {
     }
 
     /// 焦点豆离架后又被恢复：deck 继续跟着用户正在看的豆走，**不跳回**旧豆。
-    /// 这是本次修复要钉死的核心场景。
+    /// 核心场景。
     func testARestoredBeanDoesNotStealTheFocus() {
         let a = UUID(), b = UUID(), c = UUID(), d = UUID()
         // 用户在看 C（位置 2）；C 离架，替补 D 上位并获得焦点。

@@ -8,7 +8,7 @@ import {
 import { AI_PROVIDERS } from '../../src/main/ai-chat/automation/types'
 
 /**
- * 平台 Adapter 的硬约束（Phase 4.1.4）：
+ * 平台 Adapter 的硬约束：
  * 1. 域名白名单只放平台自家 + （测试接缝的）本地夹具前缀；
  * 2. submitScript 里**基线统计必须在点击发送之前**——AI 响应快时，
  *    基线取晚了会把本轮回答计入旧基线，完成判定就永远不成立；

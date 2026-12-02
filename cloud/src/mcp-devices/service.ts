@@ -17,7 +17,7 @@ import { findDeviceByToken, isDeviceTokenExpired } from "./device-token.js";
 import { rawPublicKeyByteLength, toDeviceSummary, type DeviceSummary } from "./schemas.js";
 
 /**
- * Remote MCP 设备服务（Phase 1.2A）。
+ * Remote MCP 设备服务。
  *
  * 这一层只做「数据 + 状态机」，不碰 HTTP。路由层负责鉴权与响应形状，
  * 所以同一套状态转换将来可以被 Web 设置页或运维脚本复用。
