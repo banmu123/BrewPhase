@@ -176,6 +176,29 @@ final class SyncManager: ObservableObject {
         return (host, port, credentials.string(forKey: "desktop.deviceId") ?? "", token)
     }
 
+    // MARK: - 品饮记录的来源
+
+    /// 这条品饮记录是否来自桌面端。
+    ///
+    /// Desktop 来源的记录是**只读**的：iOS 删除它会被出站删除检测当成「本地
+    /// 删除」回推墓碑，把 Mac 上的那条也删掉。所以 UI 必须据此隐藏删除入口。
+    ///
+    /// 判据只有 `CoffeeLogInboundState.desktopOwnedIDs` 一处。读不到入站状态
+    /// （未配对 / 换过 Mac / 已清理）时返回 false —— 这时记录只可能是 iOS
+    /// 本机创建的，删除是安全的。
+    func isDesktopOwned(_ id: UUID) -> Bool {
+        desktopOwnedCoffeeLogIDs().contains(id.uuidString)
+    }
+
+    /// 一次取出全部桌面来源 ID，供列表批量判断——
+    /// 逐张卡片调用 `isDesktopOwned` 会把同一份 JSON 解码几十次。
+    func desktopOwnedCoffeeLogIDs() -> Set<String> {
+        guard let deviceId = credentials.string(forKey: "desktop.deviceId"),
+              !deviceId.isEmpty else { return [] }
+        let state = CoffeeLogInboundStore.load(defaults: defaults, desktopDeviceId: deviceId)
+        return Set(state.desktopOwnedIDs)
+    }
+
     // MARK: - 配对
 
     /// 扫码后调用：多地址探测 → 验证一次配对 → 校验协议版本 → 保存凭据。

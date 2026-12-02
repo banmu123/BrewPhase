@@ -33,6 +33,8 @@ struct CoffeeHomeView: View {
 
     @State private var detailBean: Bean?
     @State private var detailLog: CoffeeLog?
+    @State private var logPendingDelete: CoffeeLog?
+    @State private var deleteError: String?
     @State private var isAddingBean = false
     @State private var isEditingLog = false
     @State private var showsAddChoices = false
@@ -78,7 +80,9 @@ struct CoffeeHomeView: View {
                 BeanDetailView(bean: bean)
             }
             .navigationDestination(item: $detailLog) { log in
-                CoffeeLogDetailView(log: log)
+                CoffeeLogDetailView(log: log) { _ in
+                    reconcileAfterReturn()
+                }
             }
             .sheet(isPresented: $isAddingBean) {
                 BeanEditorView(mode: .create)
@@ -94,6 +98,33 @@ struct CoffeeHomeView: View {
                 Button(L("记录一杯")) { isEditingLog = true }
                 Button(L("添加咖啡豆")) { isAddingBean = true }
                 Button(L("取消"), role: .cancel) {}
+            }
+            // 长按卡片的删除意图：与详情页共用同一套「先删库、成功后才删图片」。
+            .confirmationDialog(
+                L("删除这条记录？"),
+                isPresented: Binding(
+                    get: { logPendingDelete != nil },
+                    set: { if !$0 { logPendingDelete = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: logPendingDelete
+            ) { log in
+                Button(L("删除"), role: .destructive) {
+                    deleteLog(log)
+                    logPendingDelete = nil
+                }
+                Button(L("取消"), role: .cancel) { logPendingDelete = nil }
+            } message: { log in
+                Text(L("「%@」会从这台 iPhone 上移除；已配对时会同步删除 Mac 上的同一条记录。",
+                       log.name))
+            }
+            .alert(L("没能删除"), isPresented: Binding(
+                get: { deleteError != nil },
+                set: { if !$0 { deleteError = nil } }
+            )) {
+                Button(L("好"), role: .cancel) { deleteError = nil }
+            } message: {
+                Text(deleteError ?? "")
             }
             .sheet(item: $brewingBean) { bean in
                 QuickBrewLogView(bean: bean)
@@ -192,7 +223,9 @@ struct CoffeeHomeView: View {
                 onMeasure: { id, height in measure(id: id, height: height) },
                 onOpenBean: { detailBean = $0 },
                 onOpenLog: { detailLog = $0 },
-                onWidthChange: { adjustToWidth($0) }
+                onWidthChange: { adjustToWidth($0) },
+                desktopOwnedIDs: desktopOwnedIDs,
+                onDeleteLog: { logPendingDelete = $0 }
             )
         } else {
             emptyState
@@ -272,6 +305,11 @@ struct CoffeeHomeView: View {
 
     private var effectiveColumnWidth: CGFloat { columnWidth > 0 ? columnWidth : 170 }
 
+    /// Desktop 来源的品饮记录：只读。入站状态是唯一判据，界面只消费结论。
+    private var desktopOwnedIDs: Set<String> {
+        SyncManager.shared.desktopOwnedCoffeeLogIDs()
+    }
+
     private func reloadForCurrentQuery() {
         dataSource.reload(beans: beans, logs: coffeeLogs, query: currentQuery)
         planner.rebuild(with: dataSource.items.map(layoutItem))
@@ -310,6 +348,25 @@ struct CoffeeHomeView: View {
         dataSource.removeStale()
         let after = Set(dataSource.items.map(\.layoutID))
         for id in before.subtracting(after) { planner.remove(id: id) }
+    }
+
+    /// 本机记录的删除：**先删库，保存成功后**才删图片文件。
+    /// 失败就 rollback 并如实报错，绝不留下「界面没了、库里还在」的假删除。
+    private func deleteLog(_ log: CoffeeLog) {
+        let imagePath = log.imagePath
+        let layoutID = CoffeeItem.coffeeLog(log).layoutID
+        context.delete(log)
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            deleteError = L("没能删除，请再试一次")
+            return
+        }
+        ImageStore.shared.delete(imagePath)
+        // 立刻撤下卡片，不等 @Query 下一轮刷新。
+        dataSource.remove(at: layoutID)
+        planner.remove(id: layoutID)
     }
 
     // MARK: - 加号

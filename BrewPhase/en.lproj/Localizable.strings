@@ -1221,3 +1221,6 @@
 "奶泡很细，温度刚好。" = "Fine microfoam, just the right temperature.";
 "朋友家的冷萃" = "Cold brew at a friend's";
 "可可、莓果" = "Cocoa, berries";
+"这条记录来自 Mac，只能在 Mac 上修改或删除。" = "This tasting came from your Mac. Edit or delete it there.";
+"「%@」会从这台 iPhone 上移除；已配对时会同步删除 Mac 上的同一条记录。" = "“%@” will be removed from this iPhone; if paired, the same record is deleted on your Mac too.";
+"这张照片读不出来，可以换一张试试" = "This photo could not be read. Try a different one.";

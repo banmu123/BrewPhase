@@ -130,6 +130,13 @@ final class CoffeeDataSource {
         return true
     }
 
+    /// 立即撤下一条（删除后调用）：不等 @Query 下一轮刷新，
+    /// 避免列表里留一张点不开的残影。
+    func remove(at layoutID: UUID) {
+        items.removeAll { $0.layoutID == layoutID }
+        byLayoutID.removeValue(forKey: layoutID)
+    }
+
     /// 从详情页返回后撤下已失效的项（被删或不再匹配查询）。
     /// 存活性必须显式判断：已 delete + save 的 @Model 仍留在内存数组里，
     /// 只查 `matches` 会把它当成有效项继续展示。

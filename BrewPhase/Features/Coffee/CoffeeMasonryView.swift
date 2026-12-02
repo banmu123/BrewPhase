@@ -14,6 +14,10 @@ struct CoffeeMasonryView: View {
     var onOpenBean: (Bean) -> Void
     var onOpenLog: (CoffeeLog) -> Void
     var onWidthChange: (CGFloat) -> Void
+    /// Desktop 来源的记录 ID：只读，不给删除菜单，卡片上标「Mac」。
+    var desktopOwnedIDs: Set<String> = []
+    /// 本机记录的删除意图（长按菜单）；二次确认由调用方负责。
+    var onDeleteLog: ((CoffeeLog) -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: Metric.Space.sm) {
@@ -69,13 +73,33 @@ struct CoffeeMasonryView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(bean.name.trimmed.isEmpty ? L("咖啡豆") : bean.name)
             case .coffeeLog(let log):
-                Button { onOpenLog(log) } label: {
-                    CoffeeLogCard(log: log)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(log.name.trimmed.isEmpty ? L("品饮记录") : log.name)
+                coffeeLogCard(log)
             }
+        }
+    }
+
+    /// 品饮卡片：本机记录带长按删除；Desktop 来源只读，连菜单都不给——
+    /// 空的 contextMenu 仍会吞掉长按手势，反而更像「坏了」。
+    @ViewBuilder
+    private func coffeeLogCard(_ log: CoffeeLog) -> some View {
+        let isDesktopOwned = desktopOwnedIDs.contains(log.id.uuidString)
+        let card = Button { onOpenLog(log) } label: {
+            CoffeeLogCard(log: log, isFromDesktop: isDesktopOwned)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(log.name.trimmed.isEmpty ? L("品饮记录") : log.name)
+
+        if isDesktopOwned {
+            card
+        } else if let onDeleteLog {
+            card.contextMenu {
+                Button(role: .destructive) { onDeleteLog(log) } label: {
+                    Label(L("删除这条记录"), systemImage: "trash")
+                }
+            }
+        } else {
+            card
         }
     }
 }

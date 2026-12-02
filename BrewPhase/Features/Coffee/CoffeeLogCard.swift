@@ -4,6 +4,8 @@ import SwiftUI
 /// 名称 → 类型 → 咖啡厅 → 日期 → 风味预览，长文本限行，卡片高度自然。
 struct CoffeeLogCard: View {
     let log: CoffeeLog
+    /// 来自桌面端（只读）。给一个轻量标识，用户就不会疑惑「为什么这条删不掉」。
+    var isFromDesktop = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -22,6 +24,10 @@ struct CoffeeLogCard: View {
                     }
                     Text(verbatim: Fmt.short(log.tastedAt, calendar: DateMath.calendar))
                         .foregroundStyle(Palette.inkFaint)
+                    if isFromDesktop {
+                        Spacer(minLength: 2)
+                        desktopBadge
+                    }
                 }
                 .font(TypeScale.micro)
                 .lineLimit(1)
@@ -46,6 +52,16 @@ struct CoffeeLogCard: View {
 
     private var displayName: String {
         log.name.trimmed.isEmpty ? L("未命名品饮") : log.name
+    }
+
+    /// 「Mac」小标签：只用排版表达来源，不加图标、不抢视线。
+    private var desktopBadge: some View {
+        Text(verbatim: "Mac")
+            .font(TypeScale.micro)
+            .foregroundStyle(Palette.inkFaint)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule(style: .continuous).fill(Palette.well))
     }
 
     @ViewBuilder

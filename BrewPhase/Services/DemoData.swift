@@ -348,14 +348,39 @@ enum DemoData {
             ("朋友家的冷萃", .coldBrew, "", logDay(6),
              "可可、莓果", ""),
         ]
-        for (name, type, place, date, flavor, notes) in entries {
+        /// 首条带一张本机生成的封面（不联网）：否则看不出「卡片与详情页是否
+        /// 真的按图片原始比例展示」。3:2 横幅，和真实手机照片一样会撑出
+        /// 非方形的高度；只挂在这条示例记录上，删示例时由孤儿清理收走。
+        func sampleCover() -> String? {
+            let size = CGSize(width: 900, height: 600)
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                guard let context = UIGraphicsGetCurrentContext(),
+                      let gradient = CGGradient(
+                        colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                        colors: [UIColor(red: 0.78, green: 0.66, blue: 0.52, alpha: 1).cgColor,
+                                 UIColor(red: 0.42, green: 0.30, blue: 0.22, alpha: 1).cgColor] as CFArray,
+                        locations: [0, 1]) else { return }
+                context.drawLinearGradient(gradient,
+                                           start: .zero,
+                                           end: CGPoint(x: size.width, y: size.height),
+                                           options: [])
+            }
+            return try? ImageStore.shared.save(image)
+        }
+        let cover = sampleCover()
+
+        for (index, entry) in entries.enumerated() {
+            let (name, type, place, date, flavor, notes) = entry
             context.insert(CoffeeLog(
                 name: L(name),
                 drinkType: type,
                 placeName: place.isEmpty ? "" : L(place),
                 tastedAt: date,
                 flavorNotes: L(flavor),
-                notes: notes.isEmpty ? "" : L(notes)
+                notes: notes.isEmpty ? "" : L(notes),
+                imagePath: index == 0 ? cover : nil
             ))
         }
     }
