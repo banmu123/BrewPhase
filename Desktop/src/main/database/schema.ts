@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
+  check,
   index,
   integer,
   primaryKey,
@@ -342,6 +343,65 @@ export const canvasEdges = sqliteTable(
   (table) => [
     index('edges_canvas_idx').on(table.canvasId),
     uniqueIndex('edges_pair_idx').on(table.canvasId, table.fromNodeId, table.toNodeId)
+  ]
+)
+
+/**
+ * 全局 Record ↔ Record 知识关系（Knowledge Network P0）。
+ *
+ * 与 Canvas 解耦：两端直接指向 records，不依赖 canvas_nodes / canvas_edges；
+ * 删画布或节点不影响本表。`canvas_edges` 仍是画布展示层的连线，两套不互转。
+ *
+ * 约束与 Migration 21 的 DDL 一一对应：自关联、类型、状态、来源、非空原因
+ * 五条 CHECK，加上 `(source, target, relationship_type)` 唯一索引。
+ * 对称关系由仓储写入边界规范化端点；有向关系保留原始方向。
+ */
+export const recordRelations = sqliteTable(
+  'record_relations',
+  {
+    id: text('id').primaryKey(),
+    sourceRecordId: text('source_record_id')
+      .notNull()
+      .references(() => records.id, { onDelete: 'cascade' }),
+    targetRecordId: text('target_record_id')
+      .notNull()
+      .references(() => records.id, { onDelete: 'cascade' }),
+    relationshipType: text('relationship_type').notNull(),
+    status: text('status').notNull().default('proposed'),
+    source: text('source').notNull(),
+    reason: text('reason').notNull(),
+    /** JSON 数组（RelationEvidence[]）；NULL = 没有证据。 */
+    evidenceJson: text('evidence_json'),
+    /** MCP 客户端 id；刻意不设外键（撤销客户端不销毁知识资产）。 */
+    createdByClientId: text('created_by_client_id'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    reviewedAt: integer('reviewed_at')
+  },
+  (table) => [
+    index('record_relations_source_idx').on(table.sourceRecordId),
+    index('record_relations_target_idx').on(table.targetRecordId),
+    index('record_relations_status_idx').on(table.status),
+    uniqueIndex('record_relations_pair_type_uidx').on(
+      table.sourceRecordId,
+      table.targetRecordId,
+      table.relationshipType
+    ),
+    check('record_relations_no_self', sql`${table.sourceRecordId} <> ${table.targetRecordId}`),
+    check(
+      'record_relations_type',
+      sql`${table.relationshipType} in ('references','supports','produces','validates','contradicts','related_to')`
+    ),
+    check('record_relations_status', sql`${table.status} in ('proposed','confirmed','rejected')`),
+    check('record_relations_source', sql`${table.source} in ('agent','user')`),
+    check(
+      'record_relations_reason',
+      sql`length(trim(${table.reason}, char(9) || char(10) || char(13) || ' ')) > 0`
+    ),
+    check(
+      'record_relations_evidence',
+      sql`${table.evidenceJson} is null or json_valid(${table.evidenceJson})`
+    )
   ]
 )
 

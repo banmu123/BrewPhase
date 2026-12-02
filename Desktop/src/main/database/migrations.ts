@@ -902,6 +902,54 @@ create table if not exists coffee_logs (
 create index if not exists coffee_logs_tasted_at_idx on coffee_logs (tasted_at);
 `
 
+/**
+ * Migration 21：全局 Record ↔ Record 知识关系（Knowledge Network P0）。
+ *
+ * 与 Canvas 完全解耦：两端直接指向 records，不经过 canvas_nodes / canvas_edges；
+ * 删画布或删节点不影响本表。旧 `canvas_edges` 保持原样，**不自动转换**成
+ * 全局关系——画布上的连线是展示层创作，不等于用户确认过的知识关系。
+ *
+ * 删除策略：records 是物理删除（`deleteRecord` 与同步删除都直接 DELETE），
+ * 故两端 FK 用 ON DELETE CASCADE，记录没了关系随之消失；不引入软删除。
+ *
+ * 对称关系（contradicts / related_to）在仓储写入边界按字典序规范化两端，
+ * 因此下面的唯一索引对「A→B 与 B→A」只留一条；有向关系保留原始方向，
+ * A produces B 与 B produces A 是两条不同的边。
+ *
+ * 本地知识资产：不写 change_log / sync_meta，不进 iOS 或 Cloud 同步。
+ */
+const RECORD_RELATIONS_SQL = `
+create table if not exists record_relations (
+  id text primary key not null,
+  source_record_id text not null references records(id) on delete cascade,
+  target_record_id text not null references records(id) on delete cascade,
+  relationship_type text not null,
+  status text not null default 'proposed',
+  source text not null,
+  reason text not null,
+  evidence_json text,
+  created_by_client_id text,
+  created_at integer not null,
+  updated_at integer not null,
+  reviewed_at integer,
+  constraint record_relations_no_self check (source_record_id <> target_record_id),
+  constraint record_relations_type check (
+    relationship_type in ('references','supports','produces','validates','contradicts','related_to')
+  ),
+  constraint record_relations_status check (status in ('proposed','confirmed','rejected')),
+  constraint record_relations_source check (source in ('agent','user')),
+  constraint record_relations_reason check (
+    length(trim(reason, char(9) || char(10) || char(13) || ' ')) > 0
+  ),
+  constraint record_relations_evidence check (evidence_json is null or json_valid(evidence_json))
+);
+create index if not exists record_relations_source_idx on record_relations (source_record_id);
+create index if not exists record_relations_target_idx on record_relations (target_record_id);
+create index if not exists record_relations_status_idx on record_relations (status);
+create unique index if not exists record_relations_pair_type_uidx
+  on record_relations (source_record_id, target_record_id, relationship_type);
+`
+
 export const migrations: Migration[] = [
   { version: 1, name: 'init', sql: INIT_SQL },
   { version: 2, name: 'sync-align-ios', sql: SYNC_ALIGN_SQL },
@@ -922,7 +970,8 @@ export const migrations: Migration[] = [
   { version: 17, name: 'journey-workspace-evidence', sql: JOURNEY_EVIDENCE_SQL },
   { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL },
   { version: 19, name: 'canvas-edges', sql: CANVAS_EDGES_SQL },
-  { version: 20, name: 'coffee-logs', sql: COFFEE_LOG_SQL }
+  { version: 20, name: 'coffee-logs', sql: COFFEE_LOG_SQL },
+  { version: 21, name: 'record-relations', sql: RECORD_RELATIONS_SQL }
 ]
 
 /**
