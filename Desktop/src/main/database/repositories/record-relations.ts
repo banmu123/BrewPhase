@@ -1,7 +1,9 @@
 import { and, desc, eq, inArray, or } from 'drizzle-orm'
 import { z, ZodError } from 'zod'
 import {
+  SYMMETRIC_RECORD_RELATION_TYPES,
   createRecordRelationInputSchema,
+  recordRelationStatusSchema,
   recordRelationTypeSchema,
   relationEvidenceSchema,
   relationQueryOptionsSchema,
@@ -25,8 +27,9 @@ import { recordRelations, records } from '../schema'
  * - 对称关系在写入边界规范化端点（与调用方无关），有向关系保留原始方向；
  * - 重复写入返回已存在的那条（`created: false`），数据库唯一索引兜底并发。
  *
- * 本阶段刻意不提供修改状态 / 修改关系的方法：proposed → confirmed/rejected
- * 的审核规则属于 P1，不能用一个通用 update 绕过未来的权限控制。
+ * 本文件**不提供任何修改 status 的方法**：创建一律落 proposed，
+ * proposed → confirmed/rejected 只能走 `RecordRelationService.reviewRelation`
+ * 的状态机（P1），避免一个通用 update 绕过审核权限与并发保护。
  */
 
 export type RecordRelationErrorCode = 'VALIDATION_ERROR' | 'NOT_FOUND'
@@ -129,14 +132,15 @@ export function createRelation(
         sourceRecordId: sourceRecordID,
         targetRecordId: targetRecordID,
         relationshipType: parsed.relationship_type,
-        status: parsed.status,
+        // 创建关系不等于确认关系：写入路径不允许指定状态。
+        status: 'proposed',
         source: parsed.source,
         reason: parsed.reason,
         evidenceJson: parsed.evidence === null ? null : JSON.stringify(parsed.evidence),
         createdByClientId: parsed.created_by_client_id,
         createdAt: now,
         updatedAt: now,
-        reviewedAt: parsed.reviewed_at
+        reviewedAt: null
       })
       .onConflictDoNothing({
         target: [
@@ -174,8 +178,14 @@ export function getRelation(db: Db, id: string): RecordRelation | null {
 /**
  * 按单条记录查关系。
  *
- * direction = incoming 只查入向、outgoing 只查出向、both 两端都算
- * （对称关系规范化后只会落在其中一端，both 才能完整读到）。
+ * 方向语义：
+ * - 有向关系（references / supports / produces / validates）保持真实方向——
+ *   incoming 只匹配 target、outgoing 只匹配 source。
+ * - 对称关系（contradicts / related_to）在存储时被规范成字典序端点，
+ *   那个顺序**只是存储约定、没有语义**，所以它在三个方向上都必须可见，
+ *   否则「A 与 B 相关」会因为 UUID 大小关系而只对其中一端可见。
+ *
+ * 两种条件用 OR 合并后仍是单表单行匹配，同一行不会被返回两次。
  */
 export function listRelationsForRecord(
   db: Db,
@@ -186,15 +196,21 @@ export function listRelationsForRecord(
   const query = parseOrThrow(() => relationQueryOptionsSchema.parse(options))
   const direction = query.direction
 
+  const eitherEndpoint = or(
+    eq(recordRelations.sourceRecordId, parsedRecordID),
+    eq(recordRelations.targetRecordId, parsedRecordID)
+  )
+  const symmetricInvolvingRecord = and(
+    inArray(recordRelations.relationshipType, [...SYMMETRIC_RECORD_RELATION_TYPES]),
+    eitherEndpoint
+  )
+
   const endpoint =
     direction === 'incoming'
-      ? eq(recordRelations.targetRecordId, parsedRecordID)
+      ? or(eq(recordRelations.targetRecordId, parsedRecordID), symmetricInvolvingRecord)
       : direction === 'outgoing'
-        ? eq(recordRelations.sourceRecordId, parsedRecordID)
-        : or(
-            eq(recordRelations.sourceRecordId, parsedRecordID),
-            eq(recordRelations.targetRecordId, parsedRecordID)
-          )
+        ? or(eq(recordRelations.sourceRecordId, parsedRecordID), symmetricInvolvingRecord)
+        : eitherEndpoint
   if (!endpoint) throw new RecordRelationError('VALIDATION_ERROR', 'invalid direction')
 
   const conditions = [endpoint]
@@ -284,6 +300,36 @@ export function findRelationByPair(
     )
     .get()
   return row ? toRelation(row) : null
+}
+
+/**
+ * 按状态跨记录列出关系（待审核列表用）。
+ *
+ * 只读查询：本文件仍然**没有任何修改 status 的方法**——状态推进只能走
+ * Relation Service 的审核状态机。
+ */
+export function listRelationsByStatus(
+  db: Db,
+  status: RecordRelationStatus,
+  options: RelationQueryOptions = {}
+): RecordRelation[] {
+  const parsedStatus = parseOrThrow(() => recordRelationStatusSchema.parse(status))
+  const query = parseOrThrow(() => relationQueryOptionsSchema.parse(options))
+
+  const conditions = [eq(recordRelations.status, parsedStatus)]
+  if (query.relationshipType) {
+    conditions.push(eq(recordRelations.relationshipType, query.relationshipType))
+  }
+
+  return db
+    .select()
+    .from(recordRelations)
+    .where(and(...conditions))
+    .orderBy(desc(recordRelations.createdAt), desc(recordRelations.id))
+    .limit(query.limit)
+    .offset(query.offset)
+    .all()
+    .map(toRelation)
 }
 
 /** 删除一条关系。幂等：id 不存在不报错。 */
