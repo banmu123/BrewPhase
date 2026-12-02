@@ -75,23 +75,25 @@ export const recordRelationSchema = z.object({
 export type RecordRelation = z.infer<typeof recordRelationSchema>
 
 /**
- * 写入参数。
+ * 仓储写入参数。
  *
- * `status` 允许在创建时给出（导入已确认知识 / Agent 提议都走同一条写入路径），
- * 但本阶段**不提供任何改状态接口**——proposed → confirmed/rejected 的审核
- * 规则属于 P1，不能用一个通用 update 绕过未来的权限控制。
+ * **创建关系不等于确认关系**：这里刻意没有 `status` 与 `reviewed_at`。
+ * 所有写入一律落 `proposed` / `reviewed_at = null`，状态只能由
+ * Relation Service 的审核状态机推进（P1）。`strict()` 让「顺便传个
+ * status: 'confirmed'」直接变成 VALIDATION_ERROR，而不是被悄悄忽略。
+ *
+ * `source` 保留在仓储层（调用方已确定来源）；面向 Agent / UI 的
+ * Service 入口不接受 `source`，由可信身份推导。
  */
 export const createRecordRelationInputSchema = z
   .object({
     source_record_id: z.string().uuid(),
     target_record_id: z.string().uuid(),
     relationship_type: recordRelationTypeSchema,
-    status: recordRelationStatusSchema.default('proposed'),
     source: recordRelationSourceSchema,
     reason: z.string().trim().min(1).max(2_000),
     evidence: relationEvidenceSchema.nullable().default(null),
-    created_by_client_id: z.string().min(1).max(200).nullable().default(null),
-    reviewed_at: z.number().int().nullable().default(null)
+    created_by_client_id: z.string().min(1).max(200).nullable().default(null)
   })
   .strict()
   .refine((value) => value.source_record_id !== value.target_record_id, {
@@ -99,6 +101,53 @@ export const createRecordRelationInputSchema = z
     path: ['target_record_id']
   })
 export type CreateRecordRelationInput = z.infer<typeof createRecordRelationInputSchema>
+
+/**
+ * 提议关系的 Service 入口参数：**没有 `source`**。
+ *
+ * 来源由 Service 从可信调用方身份（user / agent）推导，
+ * Agent 因此无法通过输入字段伪造「用户手工建立」的关系。
+ */
+export const proposeRelationInputSchema = z
+  .object({
+    source_record_id: z.string().uuid(),
+    target_record_id: z.string().uuid(),
+    relationship_type: recordRelationTypeSchema,
+    reason: z.string().trim().min(1).max(2_000),
+    evidence: relationEvidenceSchema.nullable().default(null)
+  })
+  .strict()
+  .refine((value) => value.source_record_id !== value.target_record_id, {
+    message: 'a record cannot relate to itself',
+    path: ['target_record_id']
+  })
+export type ProposeRelationInput = z.infer<typeof proposeRelationInputSchema>
+
+/**
+ * 审核决策：第一版只有两种终态。不存在「回到 proposed」的决策——
+ * 状态机不提供重置，重新提议也不会把终态关系拉回待审核。
+ */
+export const RECORD_RELATION_REVIEW_DECISIONS = ['confirm', 'reject'] as const
+export const recordRelationReviewDecisionSchema = z.enum(RECORD_RELATION_REVIEW_DECISIONS)
+export type RecordRelationReviewDecision = z.infer<typeof recordRelationReviewDecisionSchema>
+
+/** decision → 目标状态（唯一映射，Service 与未来的 UI 共用）。 */
+export const RELATION_REVIEW_DECISION_STATUS: Record<
+  RecordRelationReviewDecision,
+  RecordRelationStatus
+> = {
+  confirm: 'confirmed',
+  reject: 'rejected'
+}
+
+/** 审核入口参数。actor 身份不在这里——它必须由可信 Main 进程提供。 */
+export const reviewRelationInputSchema = z
+  .object({
+    relation_id: z.string().uuid(),
+    decision: recordRelationReviewDecisionSchema
+  })
+  .strict()
+export type ReviewRelationInput = z.infer<typeof reviewRelationInputSchema>
 
 export const RECORD_RELATION_DIRECTIONS = ['incoming', 'outgoing', 'both'] as const
 export const recordRelationDirectionSchema = z.enum(RECORD_RELATION_DIRECTIONS)

@@ -15,7 +15,8 @@ import { RecordRelationError } from '../../src/main/database/repositories/record
  * Knowledge Network P0：Record Relation 的真实 SQLite 集成测试。
  *
  * 每个用例一个临时库；不 mock 数据库、不 mock 仓储。覆盖规格里的
- * DB-01~12（约束）、REPO-01~11（仓储）、MIG-01~07（旧库升级）。
+ * DB-01~12（约束）、REPO-01~11（仓储）、MIG-01~07（旧库升级），
+ * 以及 P1 的 P0-FIX-01（DB-13~16）与 P0-FIX-02（REPO-12）。
  */
 
 const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1].version
@@ -132,8 +133,10 @@ describe('Record Relation 约束（DB）', () => {
     expect(countRelations()).toBe(0)
   })
 
-  it('DB-05 非法 status 被拒绝', () => {
+  it('DB-05 创建接口不接受任何 status 取值', () => {
+    // P0-FIX-01 之后 status 不再是创建字段：连合法值也按未知字段拒绝。
     expectValidationError(() => relations.createRelation(db, input({ status: 'pending' })))
+    expectValidationError(() => relations.createRelation(db, input({ status: 'proposed' })))
     expect(countRelations()).toBe(0)
   })
 
@@ -216,6 +219,44 @@ describe('Record Relation 约束（DB）', () => {
     expect(countRelations()).toBe(0)
   })
 
+  it('DB-13 创建接口不接受 status=confirmed', () => {
+    expectValidationError(() => relations.createRelation(db, input({ status: 'confirmed' })))
+    expect(countRelations()).toBe(0)
+  })
+
+  it('DB-14 创建接口不接受 status=rejected', () => {
+    expectValidationError(() => relations.createRelation(db, input({ status: 'rejected' })))
+    expect(countRelations()).toBe(0)
+  })
+
+  it('DB-15 创建接口不接受 reviewed_at', () => {
+    expectValidationError(() =>
+      relations.createRelation(db, input({ reviewed_at: Date.now() }))
+    )
+    expect(countRelations()).toBe(0)
+  })
+
+  it('DB-16 普通创建一律 proposed 且 reviewed_at 为 null（agent / user 两种来源）', () => {
+    const agentCreated = relations.createRelation(db, input())
+    const userCreated = relations.createRelation(
+      db,
+      input({ relationship_type: 'supports', source: 'user' })
+    )
+
+    for (const created of [agentCreated, userCreated]) {
+      expect(created.created).toBe(true)
+      expect(created.relation.status).toBe('proposed')
+      expect(created.relation.reviewed_at).toBeNull()
+    }
+
+    // 直接查库：写入路径不可能留下任何非 proposed 的行。
+    const rows = handle.sqlite
+      .prepare('select status, reviewed_at from record_relations')
+      .all() as Array<{ status: string; reviewed_at: number | null }>
+    expect(rows).toHaveLength(2)
+    expect(rows.every((row) => row.status === 'proposed' && row.reviewed_at === null)).toBe(true)
+  })
+
   it('证据只引用两端时合法，读出为结构化数组', () => {
     const { relation } = relations.createRelation(
       db,
@@ -263,16 +304,20 @@ describe('Record Relation 仓储（REPO）', () => {
   })
 
   it('REPO-04 按状态筛选', () => {
-    relations.createRelation(db, input({ status: 'confirmed', reviewed_at: Date.now() }))
-    relations.createRelation(
-      db,
-      input({ relationship_type: 'supports', status: 'rejected', reviewed_at: Date.now() })
-    )
+    // 写入路径只能创建 proposed（P0-FIX-01），这里直接改库来验证**查询**筛选，
+    // 状态推进本身由 P1 的审核状态机测试覆盖。
+    const produced = relations.createRelation(db, input())
+    relations.createRelation(db, input({ relationship_type: 'supports' }))
+    handle.sqlite
+      .prepare(`update record_relations set status = 'confirmed', reviewed_at = ? where id = ?`)
+      .run(Date.now(), produced.relation.id)
 
     const confirmed = relations.listRelationsForRecord(db, recordA, { status: 'confirmed' })
     expect(confirmed).toHaveLength(1)
     expect(confirmed[0].relationship_type).toBe('produces')
-    expect(relations.listRelationsForRecord(db, recordA, { status: 'proposed' })).toHaveLength(0)
+    expect(relations.listRelationsForRecord(db, recordA, { status: 'proposed' })).toHaveLength(1)
+    expect(relations.listRelationsByStatus(db, 'proposed')).toHaveLength(1)
+    expect(relations.listRelationsByStatus(db, 'rejected')).toHaveLength(0)
   })
 
   it('REPO-05 按关系类型筛选', () => {
@@ -351,6 +396,34 @@ describe('Record Relation 仓储（REPO）', () => {
 
     expect(countRelations()).toBe(0)
     expect(relations.listRelationsForRecord(db, recordB)).toHaveLength(0)
+  })
+
+  it('REPO-12 对称关系在 incoming / outgoing / both 三向都可见且不重复', () => {
+    const { relation } = relations.createRelation(
+      db,
+      input({ relationship_type: 'related_to' })
+    )
+
+    for (const recordID of [recordA, recordB]) {
+      for (const direction of ['incoming', 'outgoing', 'both'] as const) {
+        const rows = relations.listRelationsForRecord(db, recordID, { direction })
+        expect(rows.map((row) => row.id)).toEqual([relation.id])
+      }
+    }
+
+    // 有向关系语义不变：A produces B 只出现在 A 的 outgoing / B 的 incoming。
+    relations.createRelation(db, input())
+    expect(
+      relations
+        .listRelationsForRecord(db, recordB, { direction: 'outgoing' })
+        .map((row) => row.relationship_type)
+    ).toEqual(['related_to'])
+    expect(
+      relations
+        .listRelationsForRecord(db, recordB, { direction: 'incoming' })
+        .map((row) => row.relationship_type)
+        .sort()
+    ).toEqual(['produces', 'related_to'])
   })
 
   it('查询数量超上限被拒绝，避免无边界读取', () => {
