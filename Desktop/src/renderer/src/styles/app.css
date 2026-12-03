@@ -1683,6 +1683,16 @@ textarea {
   overflow: hidden;
 }
 
+/* 标题一律占满两行：一行标题的卡片不会把「来源 · 日期」顶高一截，
+   同排卡片的元信息行因此落在同一条水平线上（之前一行的标题会把
+   下面那行整体抬上去，与旁边的卡片错开一行）。Journey 卡走自己的
+   __journey-body，不受这条约束。 */
+.record-tile__body .record-tile__title {
+  min-height: calc(2 * 1.4em);
+  /* 两行长度尽量接近，避免末行只剩一两个字（「…与关键 / 指标」）。 */
+  text-wrap: balance;
+}
+
 .record-tile__meta {
   font-size: var(--fs-micro);
   color: var(--ink-faint);
