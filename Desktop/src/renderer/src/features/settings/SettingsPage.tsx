@@ -106,8 +106,6 @@ export function SettingsPage({ info }: { info: AppInfo | null }) {
 
           <div className="settings-pane">
             {category === 'general' && <GeneralSection info={info} />}
-            // 防御：分类导航里已没有「账户」，但跨页直达（openSettings('account')）
-            // 仍可能把 category 设成它——那时渲染空面板而不是旧内容。
             {CLOUD_ACCOUNT_VISIBLE && category === 'account' && <AccountSection />}
             {category === 'sync' && <SyncSection />}
             {category === 'browser' && <BrowserSection />}
