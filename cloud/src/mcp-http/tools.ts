@@ -122,8 +122,9 @@ export const REMOTE_TOOLS: readonly RemoteToolDefinition[] = [
     name: "get_canvas",
     scope: "canvas:read",
     description:
-      "Read one canvas: record nodes (with record summaries and positions), notes, and stroke metadata " +
-      "(no point data, no file paths).",
+      "Read one canvas: record nodes (with record title, summary, carrier, source and url, plus positions), " +
+      "notes, relationship edges, and stroke metadata (no point data, no file paths). This is the input for " +
+      "understanding the board before you rearrange it — read the record content, not just the ids.",
     input: z.object({ canvas_id: uuid }),
   },
 ] as const;

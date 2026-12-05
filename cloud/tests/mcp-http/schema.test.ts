@@ -111,4 +111,13 @@ describe("Cloud / Desktop 八个工具深度一致", () => {
       expect(desktop.write, name).toBe(false);
     }
   });
+
+  it("get_canvas 返回语义准确：含 relationship edges，且不宣称审核/确认能力", () => {
+    const tool = REMOTE_TOOLS.find((t) => t.name === "get_canvas");
+    if (!tool) throw new Error("get_canvas missing");
+    // 关系边必须出现在描述里——否则 AI 不知道画布上还有连线。
+    expect(tool.description).toContain("relationship edges");
+    // 读工具不得被描述成能审核、确认或修改关系（远程面没有这类工具）。
+    expect(tool.description).not.toMatch(/confirm|approve|review|moderat|verif|edit|modify/i);
+  });
 });

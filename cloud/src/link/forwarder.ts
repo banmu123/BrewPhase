@@ -984,7 +984,7 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
         userId: input.userId.slice(0, 8),
         grantId: input.grantId,
         tool: input.tool,
-        code: admission.rejection.code,
+        errorCode: admission.rejection.code,
         security: admission.rejection.security,
       });
       return fromRejection(admission.rejection);

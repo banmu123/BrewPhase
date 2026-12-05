@@ -8,7 +8,43 @@ type Level = "debug" | "info" | "warn" | "error";
 
 const LEVEL_ORDER: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
-const SENSITIVE_KEY_PATTERN = /(token|code|secret|authorization|password|refresh|verifier|nonce)/i;
+/**
+ * 敏感键名按 camelCase / snake_case / kebab-case 切段后逐段匹配。
+ *
+ * 旧实现用 `/(token|code|...)/i` 做子串匹配，`errorCode`、`statusCode` 的
+ * 末段 `code` 会被一起脱敏——生产事故里只剩 `[redacted]`，错误分类不可观测。
+ * 切段后仍然是「整段相等」才算命中：`authCode` / `codeVerifier` / `accessToken`
+ * 照常脱敏，脱敏强度不降低。
+ */
+const SENSITIVE_SEGMENTS = new Set([
+  "token",
+  "code",
+  "secret",
+  "authorization",
+  "password",
+  "passwd",
+  "refresh",
+  "verifier",
+  "nonce",
+  "cookie",
+]);
+
+/**
+ * 明确保留的排查字段（整键匹配）。
+ *
+ * 只收录「承载错误/追踪语义、且末段恰好是敏感词」的键；这里不会放宽任何
+ * token、secret、authorization 的脱敏。
+ */
+const PRESERVED_KEYS = new Set(["errorCode", "statusCode", "requestId", "traceId"]);
+
+function isSensitiveKey(key: string): boolean {
+  if (PRESERVED_KEYS.has(key)) return false;
+  const segments = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean);
+  return segments.some((segment) => SENSITIVE_SEGMENTS.has(segment.toLowerCase()));
+}
 
 export function redact(value: unknown, depth = 0): unknown {
   if (depth > 4) return "[depth-limit]";
@@ -20,7 +56,7 @@ export function redact(value: unknown, depth = 0): unknown {
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[k] = SENSITIVE_KEY_PATTERN.test(k) ? "[redacted]" : redact(v, depth + 1);
+    out[k] = isSensitiveKey(k) ? "[redacted]" : redact(v, depth + 1);
   }
   return out;
 }

@@ -84,9 +84,9 @@ export function createApp(ctx: AppContext): AppHono {
   app.onError((err, c) => {
     if (err instanceof AppError) {
       if (err.status >= 500) {
-        ctx.logger.error("request_failed", { code: err.code, status: err.status });
+        ctx.logger.error("request_failed", { errorCode: err.code, status: err.status });
       } else {
-        ctx.logger.info("request_rejected", { code: err.code, status: err.status });
+        ctx.logger.info("request_rejected", { errorCode: err.code, status: err.status });
       }
     } else {
       ctx.logger.error("unhandled_error", {
