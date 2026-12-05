@@ -1,7 +1,7 @@
 import type { z } from "zod";
 
 /**
- * Desktop `TOOL_DEFINITIONS` 的**运行时**加载器（Phase 1.3.2，任务书 §6.1）。
+ * Desktop `TOOL_DEFINITIONS` 的**运行时**加载器。
  *
  * 为什么是动态 import + 手写类型：Cloud 是独立 pnpm 项目（ESM）而 Desktop
  * 的 `package.json` 没有 `"type": "module"`——把 Desktop 源文件纳入 Cloud 的

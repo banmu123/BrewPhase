@@ -76,6 +76,8 @@ export type CanvasNodeWithRecord = CanvasNode & {
   recordSummary: string
   recordProvider: string
   recordPlatformContentID: string | null
+  /** 远程封面（官方缩略图，https）：没有本地预览文件时卡片用它，仍过安全校验。 */
+  recordThumbnailURL: string | null
   /** 「打开原始来源」用它；空串表示没有来源链接。 */
   recordURLString: string
   /** 源记录的更新时间：缩略图缓存失效与列表刷新依赖它。 */
@@ -101,7 +103,24 @@ export const canvasNoteSchema = z.object({
 })
 export type CanvasNote = z.infer<typeof canvasNoteSchema>
 
-/** 视口是**界面状态**，不落库（Phase 1 的取舍，见 CANVAS_SPEC）。 */
+/**
+ * 画布节点之间的关联边：连的是**摆放好的记录卡**（与 agent_journey_edges
+ * 的 Journey 事件边是两套）。两端在落库前已规范化成字典序，
+ * 同一画布同一对节点至多一条。Desktop-only 本地创作（同便签模式）。
+ */
+export const canvasEdgeSchema = z.object({
+  id: z.string().uuid(),
+  canvasID: z.string().uuid(),
+  fromNodeID: z.string().uuid(),
+  toNodeID: z.string().uuid(),
+  /** 短关系标签：related / same-source / references … */
+  relationshipType: z.string().min(1).max(64),
+  createdAt: z.number().int(),
+  updatedAt: z.number().int()
+})
+export type CanvasEdge = z.infer<typeof canvasEdgeSchema>
+
+/** 视口是**界面状态**，不落库。 */
 export type CanvasViewport = { scale: number; offsetX: number; offsetY: number }
 
 export const CANVAS_LIMITS = {

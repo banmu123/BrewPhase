@@ -7,9 +7,9 @@ import { pinLocale } from './locale'
 import { startWebFixture, type WebFixture } from './web-fixture'
 
 /**
- * 网页卡片架 + AI 圆桌的端到端验收（Phase 3：圆桌是主进程唯一状态的真实窗口）。
+ * 网页卡片架 + AI 圆桌的端到端验收。
  *
- * 卡片仍是真实标签（Phase 2 铁律）；圆桌不再是应用内 fixed 浮层——
+ * 卡片仍是真实标签；圆桌不再是应用内 fixed 浮层——
  * 拆出后是一个真正的 Electron BrowserWindow（`#bpRoundtable` 路由），
  * 与主窗口通过主进程 RoundtableService 同步。
  *

@@ -1,5 +1,5 @@
 /**
- * Agent Reported ↔ Workspace Observed 对照（R6-4.3.4，P4，设计文档 §10）。
+ * Agent Reported ↔ Workspace Observed 对照（P4，设计文档 §10）。
  *
  * **纯函数**：不碰数据库、文件系统、Git 子进程或 Renderer 状态；放 shared/
  * 是为了让 Records 时间线与 Canvas Inspector **同源**（一份实现、一份测试），
@@ -246,7 +246,7 @@ function isRenameDeletionOf(
 }
 
 /**
- * 路径 join（§5.2 + R6-4.3.4.1 §三）：**POSIX 精确字符串相等**，无模糊规则
+ * 路径 join（§5.2 + §三）：**POSIX 精确字符串相等**，无模糊规则
  * （不忽略大小写、不删前缀、不按文件名匹配、不跨 Workspace）。重命名规则：
  * - §3.1 双方都不是重命名 → 按新路径精确匹配即可；
  * - §3.2 双方都是重命名 → 新路径与**旧路径都必须明确存在且相等**
@@ -314,7 +314,7 @@ function hasObservedNetChange(file: JourneyEvidenceFile): boolean {
 // MARK: - 置信度
 
 /**
- * 窗口级置信度（§5.4 + R6-4.3.4.1 §五 + R6-4.3.4.2 三轴分离）——
+ * 窗口级置信度（§5.4 + §五 + 三轴分离）——
  * **观察确定性 / artifact 可用性 / 窗口置信度是三种状态，绝不混用**：
  * - 缺 start/end、任一侧采集失败、比较未完成（`comparison_status !== 'complete'`，
  *   含 partial 观察不完整）→ `unconfirmed`；
@@ -337,7 +337,7 @@ function computeConfidence(
 }
 
 /**
- * 文件级**观察确定性**（R6-4.3.4.2 §三.2）：
+ * 文件级**观察确定性**（§三.2）：
  * - 新记录：持久化的 `observation_status` 是唯一权威——`'unavailable'` → 观察
  *   窗口不能确认完整；`'changed'` → 净变化已确定，**哪怕 artifact 是
  *   unavailable 也不降级**（`baseline_not_stored`/`decode_failed` 只是正文

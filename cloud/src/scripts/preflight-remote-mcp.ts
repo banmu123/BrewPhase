@@ -1,12 +1,12 @@
 /**
- * Remote MCP 专用部署预检（Phase 1.3.3-A-R5）。
+ * Remote MCP 专用部署预检。
  *
  * ## 为什么是「专用预检」而不是把密钥改成全局必填
  *
  * `MCP_BROWSER_SESSION_KEY` 在 `loadEnv` 里是**可选**的，这是原有设计：
  * Cloud 同时承担 Desktop 登录服务（`/oauth/*`、`/auth/*`），把 MCP 的密钥
  * 设成进程级必填，会让「只跑登录」的部署因为一个尚未启用的能力起不来
- * （`src/app.ts:110-118` 记录了这条取舍）。**本轮不改 `loadEnv`，也不改
+ * （`src/app.ts:110-118` 记录了这条取舍）。**不改 `loadEnv`，也不改
  * `resolveMcpOAuthEnablement()` 的语义。**
  *
  * 但反过来说：一台**要提供 Remote MCP 的**服务器，如果 `MCP_BROWSER_SESSION_KEY`
@@ -400,7 +400,7 @@ function inspectBaseUrl(raw: string | undefined): PreflightProblem | null {
 /**
  * 部署前置检查（纯函数，不读 `process.env`、不改任何东西）。
  *
- * 覆盖任务书 §3.1 的全部条目。返回**全部**问题而不是第一个——
+ * 覆盖§3.1 的全部条目。返回**全部**问题而不是第一个——
  * 运维一次性拿到完整清单，比「改一个、再跑一次」省一轮部署窗口。
  */
 export function checkRemoteMcpEnv(input: EnvInput): PreflightProblem[] {

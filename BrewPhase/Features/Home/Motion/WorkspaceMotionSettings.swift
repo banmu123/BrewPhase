@@ -27,7 +27,7 @@ enum WorkspaceMotionSettings {
     /// 起算满力的倾角（弧度）。超过它只保留方向、不再加力。
     static let tiltMaxRadians: Double = 25 * .pi / 180
 
-    /// 倾斜响应曲线的指数（Phase 2.1）。
+    /// 倾斜响应曲线的指数。
     ///
     /// 控制器输出 = 归一化强度 ^ 本指数。1.0 是线性；> 1 让大倾角明显快于
     /// 小倾角，同时小倾角仍然给出柔和的起步（进了死区不会直接静止）。
@@ -36,7 +36,7 @@ enum WorkspaceMotionSettings {
     /// 8° 左右的倾斜几乎没反应，手感发死。
     ///
     /// **这条曲线只在这里生效**：物理引擎对强度是纯线性的，两处叠加会让
-    /// 响应过强（Phase 2.1 规格 §3.3 明确要求）。
+    /// 响应过强。
     static let tiltResponseExponent: Double = 1.4
 
     // MARK: 运动范围

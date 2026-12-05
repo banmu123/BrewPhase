@@ -7,7 +7,7 @@ import type { WebSocket } from "ws";
 import { connect, type LinkHarness } from "./link-server.js";
 
 /**
- * 请求转发测试的共用原语（Phase 1.2B.2.2）。
+ * 请求转发测试的共用原语。
  *
  * ## 这里刻意造一个「假 Desktop」
  *

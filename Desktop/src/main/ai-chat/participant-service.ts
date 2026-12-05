@@ -14,7 +14,7 @@ import { pollUntilAnswerStable, probeWithRetry, type EngineTuning } from './auto
 import { isTerminalTaskState, type AIChatTaskState, type PageProbe } from './automation/types'
 
 /**
- * 圆桌的参与者执行服务（Phase 4.2）：**真实 WebCard 驱动**的多平台并行问答。
+ * 圆桌的参与者执行服务：**真实 WebCard 驱动**的多平台并行问答。
  *
  * 与遗留 Multi-AI（ai-chat-service + AgentPageManager）的根本区别：
  * - **身份是 tabId，不是 provider**。同一平台可以有多张卡，每张卡是独立

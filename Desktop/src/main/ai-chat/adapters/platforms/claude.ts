@@ -3,7 +3,7 @@ import { aiTestOrigin } from '../host-match'
 import { createScriptAdapter, literal, PAGE_HELPERS } from '../types'
 
 /**
- * Claude 适配器（Phase 4.2 从 automation/adapters.ts 迁移）。
+ * Claude 适配器。
  * 与 ChatGPT 同一套提交时序纪律：基线先于发送、写入后校验。
  * 选择器随平台改版只改这里。
  */

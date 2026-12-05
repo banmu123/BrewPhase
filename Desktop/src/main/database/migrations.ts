@@ -678,7 +678,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS agent_journey_layouts_uidx ON agent_journey_la
 
 // MARK: - Agent Journey × Canvas 融合（migration 015）
 //
-// R6-4.1：把 Journey 放进现有 Canvas，同时保持 Journey 领域独立。
+// 把 Journey 放进现有 Canvas，同时保持 Journey 领域独立。
 //
 // 为什么不能复用 `agent_journey_layouts`（迁移 14）：
 //   它的唯一键是 `(journey_id, event_id)`，**没有 canvas_id**——
@@ -758,7 +758,7 @@ CREATE INDEX IF NOT EXISTS agent_journey_notes_event_idx
 `
 
 /**
- * R6-4.3.1：Journey ↔ Local Workspace 绑定。
+ * Journey ↔ Local Workspace 绑定。
  *
  * - 只追加列，不动 Migration 1–15；旧 Journey 升级后 `workspace_id` 恒为 NULL
  *   （`ADD COLUMN` 无 DEFAULT 即 NULL，无需回填）。
@@ -772,7 +772,7 @@ CREATE INDEX agent_journeys_workspace_idx ON agent_journeys (workspace_id);
 `
 
 /**
- * R6-4.3.3：Journey 工作区观察证据（P3）。只追加，不改 1–16。
+ * Journey 工作区观察证据（P3）。只追加，不改 1–16。
  *
  * - `trigger_key` 非空 + `UNIQUE(journey_id, trigger_key)` 是真正的防重键：
  *   SQLite 的 UNIQUE 对 NULL 不生效，而 baseline/journey_final 的
@@ -842,7 +842,7 @@ create unique index uq_journey_snapshot_file
 `
 
 /**
- * Migration 18（R6-4.3.4.2）：把**观察确定性**与 artifact 可用性分开存。
+ * Migration 18：把**观察确定性**与 artifact 可用性分开存。
  *
  * `observation_status` 来自引擎 `GitFileDiff.observation` 的真实输出：
  * `changed` = 净变化已确定 / `unavailable` = 不可判定。
@@ -851,6 +851,55 @@ create unique index uq_journey_snapshot_file
  */
 const JOURNEY_FILE_OBSERVATION_SQL = `
 alter table journey_snapshot_files add column observation_status text;
+`
+
+/**
+ * Migration 19：画布节点之间的关联边（普通 Record Node ↔ Record Node）。
+ *
+ * 与 `agent_journey_edges`（Journey 事件之间）是两套东西：这里连的是
+ * 画布上用户/AI 摆放的记录卡。Desktop-only 本地创作（同 canvasNote 模式）：
+ * 写 change_log 仅为 wipe 一致性，iOS 无对应模型不消费。
+ * 同一画布同一对节点只允许一条边——应用层把两端规范化成字典序后写入。
+ */
+const CANVAS_EDGES_SQL = `
+create table if not exists canvas_edges (
+  id text primary key not null,
+  canvas_id text not null references canvases(id) on delete cascade,
+  from_node_id text not null references canvas_nodes(id) on delete cascade,
+  to_node_id text not null references canvas_nodes(id) on delete cascade,
+  relationship_type text not null default 'related',
+  created_at integer not null,
+  updated_at integer not null
+);
+create index if not exists edges_canvas_idx on canvas_edges (canvas_id);
+create unique index if not exists edges_pair_idx
+  on canvas_edges (canvas_id, from_node_id, to_node_id);
+`
+
+/**
+ * Migration 20：独立的咖啡品饮记录。
+ *
+ * 与 beans / brews / tastings 没有任何外键：删豆子或冲煮不级联删除它。
+ * `image_path` 复用现有媒体文件名约定（`<uuid>_thumb.jpg` 等），不存绝对路径。
+ *
+ * 编号说明：canvas-edges 先占用 19（test 线上库已执行过），coffee-logs 顺延
+ * 为 20。两分支复用同一个版本号会让已升级的库直接跳过建表——这正是
+ * 「user_version 已到位但 coffee_logs 不存在」的成因。
+ */
+const COFFEE_LOG_SQL = `
+create table if not exists coffee_logs (
+  id text primary key not null,
+  name text not null,
+  drink_type text not null default '',
+  place_name text not null default '',
+  tasted_at integer not null,
+  flavor_notes text not null default '',
+  notes text not null default '',
+  image_path text,
+  created_at integer not null,
+  updated_at integer not null
+);
+create index if not exists coffee_logs_tasted_at_idx on coffee_logs (tasted_at);
 `
 
 export const migrations: Migration[] = [
@@ -871,7 +920,9 @@ export const migrations: Migration[] = [
   { version: 15, name: 'canvas-journey-fusion', sql: CANVAS_JOURNEY_SQL },
   { version: 16, name: 'journey-workspace-binding', sql: JOURNEY_WORKSPACE_SQL },
   { version: 17, name: 'journey-workspace-evidence', sql: JOURNEY_EVIDENCE_SQL },
-  { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL }
+  { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL },
+  { version: 19, name: 'canvas-edges', sql: CANVAS_EDGES_SQL },
+  { version: 20, name: 'coffee-logs', sql: COFFEE_LOG_SQL }
 ]
 
 /**

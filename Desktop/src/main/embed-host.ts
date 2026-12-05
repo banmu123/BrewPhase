@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { YOUTUBE_VIDEO_ID } from '../shared/link-embed'
 
 /**
- * 内嵌播放器的**回环包装页主机**（YouTube 错误 153 的修复）。
+ * 内嵌播放器的**回环包装页主机**（YouTube 错误 153）。
  *
  * 背景（2026 年起 YouTube 收紧嵌入策略）：打包版桌面应用的渲染进程是
  * `file://` 页面，origin 为 null——YouTube 要求嵌入它的页面有 http(s) origin，
@@ -28,7 +28,7 @@ import { YOUTUBE_VIDEO_ID } from '../shared/link-embed'
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
-  // 2026-11-28 修复：不能是 no-referrer——YouTube 校验「嵌入页 origin」用的
+  // 不能是 no-referrer——YouTube 校验「嵌入页 origin」用的
   // 就是这个请求里的 Referer；no-referrer 让播放器请求裸奔，黑屏拒播
   // （silent fail）。strict-origin-when-cross-origin 跨域恰好发 origin，
   // 与播放器 URL 的 origin 参数互相印证。

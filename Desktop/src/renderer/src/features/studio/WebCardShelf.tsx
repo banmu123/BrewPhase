@@ -16,10 +16,10 @@ import { useRoundtableStore } from './roundtable-store'
 /**
  * 网页卡片架（「正在使用」）：Studio Home 底部第一层。
  *
- * 一张卡 = BrowserTabManager 的一个真实标签（Phase 2 铁律不变）：
+ * 一张卡 = BrowserTabManager 的一个真实标签：
  * 预览是主进程采的真实截图，标题/地址/加载态/窗口归属全部来自快照。
  *
- * 拖拽（Phase 3 重做）：**OS 原生 HTML5 Drag and Drop**。
+ * 拖拽：**OS 原生 HTML5 Drag and Drop**。
  * Phase 2 用 pointer 事件 + document 监听模拟拖动，但真实桌面上光标离开
  * BrowserWindow 后渲染层收不到可靠的 pointermove/pointerup——pointerup
  * 丢失时整个会话挂死，这就是「卡片拖不出去」的根因。HTML5 拖拽是操作

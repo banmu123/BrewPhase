@@ -9,7 +9,7 @@ import { parseJourneyDetail } from '@shared/contracts'
 import { useI18n } from '../../i18n'
 
 /**
- * 画布上的 **Journey Group**（R6-4.1 §4.3 / §4.4，R6-4.1.1 视觉精修）。
+ * 画布上的 **Journey Group**（§4.3 / §4.4， 视觉精修）。
  *
  * 一条 Journey = 一个有明确边界的流程分组：标题条 + 组内事件卡片 + 三类连接。
  * 与普通 Record Node 同一坐标系、同一 Layer，因此能共存、对齐、互相连接。

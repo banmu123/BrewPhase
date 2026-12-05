@@ -7,19 +7,46 @@ import { networkInterfaces } from 'node:os'
  *   VPN（utun/tun/tap）与容器虚拟网卡（docker/veth）排最后——它们通常
  *   不是手机可达的网段；
  * - `0.0.0.0` 只是监听地址，绝不把它当「局域网地址」发给手机。
+ *
+ * 排序只是**建议顺序**，不是可用性判断：一个地址到底能不能监听，由
+ * `SyncServer` 的真实绑定结果决定（网卡名可以骗人，bind 不会）。
  */
-export function lanAddresses(): string[] {
-  const entries: Array<{ name: string; address: string }> = []
+
+export type LanAddressEntry = {
+  name: string
+  address: string
+  /** 小者优先；仅用于排序，不参与可用性判断。 */
+  rank: number
+}
+
+/** 是否是可展示给手机的局域网地址（排除 loopback / 链路本地 / 空值）。 */
+export function isUsableLanAddress(address: string): boolean {
+  const value = address.trim()
+  if (!value || value === '0.0.0.0') return false
+  if (value.startsWith('127.')) return false // 整个 loopback /8 都不发给手机
+  if (value.startsWith('169.254.')) return false
+  return true
+}
+
+/** 带接口名的局域网地址条目（诊断与去重都用它）。 */
+export function lanAddressEntries(): LanAddressEntry[] {
+  const seen = new Set<string>()
+  const entries: LanAddressEntry[] = []
   for (const [name, addresses] of Object.entries(networkInterfaces())) {
     for (const address of addresses ?? []) {
       if (address.internal || address.family !== 'IPv4') continue
-      if (address.address.startsWith('169.254.')) continue
-      entries.push({ name, address: address.address })
+      if (!isUsableLanAddress(address.address)) continue
+      // 同一 IP 出现在多张网卡上（bridge 常见）只保留优先级最高的那条。
+      if (seen.has(address.address)) continue
+      seen.add(address.address)
+      entries.push({ name, address: address.address, rank: rank(name) })
     }
   }
-  return entries
-    .sort((a, b) => rank(a.name) - rank(b.name))
-    .map((entry) => entry.address)
+  return entries.sort((a, b) => a.rank - b.rank)
+}
+
+export function lanAddresses(): string[] {
+  return lanAddressEntries().map((entry) => entry.address)
 }
 
 /** 接口名 → 优先级（小者靠前）。 */

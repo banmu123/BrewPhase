@@ -17,6 +17,11 @@ import { ROUNDTABLE_AI_TASK_CHANGED_CHANNEL } from '../shared/contracts/roundtab
 import { ACCOUNT_CHANGED_CHANNEL } from '../shared/contracts/account'
 import { UPDATE_CHANGED_CHANNEL, type UpdateState } from '../shared/contracts/update'
 import { REMOTE_CHANNELS, type RemoteStatus } from '../shared/contracts/remote'
+import {
+  CANVAS_ACTIVITY_PUSH_CHANNEL,
+  canvasActivityEventSchema,
+  type CanvasActivityEvent
+} from '../shared/contracts'
 import type { RendererApi } from '../shared/contracts'
 
 /**
@@ -87,7 +92,7 @@ const api: RendererApi = {
       return () => ipcRenderer.removeListener(BROWSER_PREVIEW_CHANNEL, wrapped)
     }
   },
-  // 拖拽会话（Phase 3）：只报三个意图；「窗口外」判定在主进程轮询系统光标。
+  // 拖拽会话：只报三个意图；「窗口外」判定在主进程轮询系统光标。
   browserDrag: {
     begin: (tabId) => invoke(IPC.browserDragBegin, { tabId }),
     dropHandled: (tabId) => invoke(IPC.browserDragDropHandled, { tabId }),
@@ -98,7 +103,7 @@ const api: RendererApi = {
       return () => ipcRenderer.removeListener(BROWSER_DRAG_CHANNEL, wrapped)
     }
   },
-  // AI 圆桌（Phase 3）：主进程唯一状态；这里只转发意图与快照。
+  // AI 圆桌：主进程唯一状态；这里只转发意图与快照。
   roundtable: {
     state: () => invoke(IPC.roundtableState),
     join: (tabId) => invoke(IPC.roundtableJoin, { tabId }),
@@ -139,7 +144,7 @@ const api: RendererApi = {
       return () => ipcRenderer.removeListener(channel, wrapped)
     }
   },
-  // 圆桌真实 WebCard 问答（Phase 4.2）：tabId 是参与者身份。
+  // 圆桌真实 WebCard 问答：tabId 是参与者身份。
   // Renderer 只传 tabId 与文本；识别、解析与执行全在主进程。
   roundtableAI: {
     ask: (input) => invoke(IPC.roundtableAIAsk, input),
@@ -153,7 +158,7 @@ const api: RendererApi = {
       return () => ipcRenderer.removeListener(ROUNDTABLE_AI_TASK_CHANGED_CHANNEL, wrapped)
     }
   },
-  // 圆桌自由布局工作空间（Phase 4.2）：布局唯一状态在主进程；渲染层
+  // 圆桌自由布局工作空间：布局唯一状态在主进程；渲染层
   // 表达意图（拖动 / 缩放 / 置顶 / 添加网页）并上报测量到的面板 rects。
   roundtableWorkspace: {
     enter: () => invoke(IPC.roundtableWorkspaceEnter),
@@ -192,7 +197,11 @@ const api: RendererApi = {
     updateBrew: (id, draft) => invoke(IPC.brewUpdate, { id, draft }),
     deleteBrew: (id) => invoke(IPC.brewDelete, { id }),
     listTastings: (beanId) => invoke(IPC.tastingsList, { beanId }),
-    listPhaseRules: () => invoke(IPC.phaseRulesList)
+    listPhaseRules: () => invoke(IPC.phaseRulesList),
+    listCoffeeLogs: () => invoke(IPC.coffeeLogsList),
+    createCoffeeLog: (draft) => invoke(IPC.coffeeLogCreate, draft),
+    updateCoffeeLog: (id, draft) => invoke(IPC.coffeeLogUpdate, { id, draft }),
+    deleteCoffeeLog: (id) => invoke(IPC.coffeeLogDelete, { id })
   },
   records: {
     list: (query) => invoke(IPC.recordsList, query),
@@ -246,6 +255,11 @@ const api: RendererApi = {
     create: (name, note = '') => invoke(IPC.canvasCreate, { name, note }),
     remove: (id) => invoke(IPC.canvasDelete, { id }),
     nodes: (canvasId) => invoke(IPC.canvasNodes, { canvasId }),
+    edges: (canvasId) => invoke(IPC.canvasEdges, { canvasId }),
+    createEdge: (canvasId, fromNodeId, toNodeId, relationshipType) =>
+      invoke(IPC.canvasEdgeCreate, { canvasId, fromNodeId, toNodeId, relationshipType }),
+    removeEdge: (canvasId, fromNodeId, toNodeId) =>
+      invoke(IPC.canvasEdgeRemove, { canvasId, fromNodeId, toNodeId }),
     addNode: (canvasId, recordId) => invoke(IPC.canvasNodeAdd, { canvasId, recordId }),
     moveNode: (id, positionX, positionY) => invoke(IPC.canvasNodeMove, { id, positionX, positionY }),
     resizeNode: (id, width, height) => invoke(IPC.canvasNodeResize, { id, width, height }),
@@ -268,10 +282,23 @@ const api: RendererApi = {
     collapseJourney: (canvasId, journeyId, collapsed) =>
       invoke(IPC.canvasJourneyCollapse, { canvasId, journeyId, collapsed }),
     removeJourney: (canvasId, journeyId) =>
-      invoke(IPC.canvasJourneyRemove, { canvasId, journeyId })
+      invoke(IPC.canvasJourneyRemove, { canvasId, journeyId }),
+    /**
+     * Canvas Activity（Phase 1）：MCP 写操作的事实事件。推送载荷在 preload
+     * 过一次 zod（入站契约校验），无效载荷直接丢弃、不进 Renderer 状态。
+     */
+    recentActivity: (canvasId: string) => invoke(IPC.canvasActivityRecent, { canvasId }),
+    onActivity: (listener: (event: CanvasActivityEvent) => void) => {
+      const wrapped = (_event: unknown, payload: unknown): void => {
+        const parsed = canvasActivityEventSchema.safeParse(payload)
+        if (parsed.success) listener(parsed.data)
+      }
+      ipcRenderer.on(CANVAS_ACTIVITY_PUSH_CHANNEL, wrapped)
+      return () => ipcRenderer.removeListener(CANVAS_ACTIVITY_PUSH_CHANNEL, wrapped)
+    }
   },
   /**
-   * Agent Journey（R6-4.1）。全部走 `agent-journeys:*` / `agent-journey:*`
+   * Agent Journey。全部走 `agent-journeys:*` / `agent-journey:*`
    * 通道——**没有**任何通道能改 Agent 原始事件内容，笔记与关系是独立表。
    */
   agentJourneys: {
@@ -283,12 +310,12 @@ const api: RendererApi = {
     removeNote: (id) => invoke(IPC.agentJourneyNoteRemove, { id }),
     createLink: (input) => invoke(IPC.agentJourneyLinkCreate, input),
     removeLink: (id) => invoke(IPC.agentJourneyLinkRemove, { id }),
-    /** R6-4.3.1：绑定 / 换绑 / 解绑（null = 解绑），返回更新后的卡片。 */
+    /** 绑定 / 换绑 / 解绑（null = 解绑），返回更新后的卡片。 */
     bindWorkspace: (journeyId, workspaceId) =>
       invoke(IPC.agentJourneyWorkspaceBind, { journeyId, workspaceId }),
-    /** R6-4.3.3：只读证据查询（快照 + 文件级变化摘要；不含 Diff 正文）。 */
+    /** 只读证据查询（快照 + 文件级变化摘要；不含 Diff 正文）。 */
     evidence: (journeyId) => invoke(IPC.agentJourneyEvidence, { journeyId }),
-    /** R6-4.3.4：按需取单文件 Diff Artifact（正文唯一读取入口）。 */
+    /** 按需取单文件 Diff Artifact（正文唯一读取入口）。 */
     evidenceArtifact: (journeyId, snapshotId, fileId) =>
       invoke(IPC.agentJourneyEvidenceArtifact, { journeyId, snapshotId, fileId })
   },

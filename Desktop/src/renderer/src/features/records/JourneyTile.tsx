@@ -3,7 +3,7 @@ import { useI18n } from '../../i18n'
 import { EventGlyph } from '../../shared/EventGlyph'
 
 /**
- * Records 网格里的 **Agent Journey 卡片**（R6-4.1 §3.1，R6-4.1.1 §6 精修）。
+ * Records 网格里的 **Agent Journey 卡片**（§3.1）。
  *
  * Journey 在 Records 中始终是**一条完整的执行记录**——不拆成一堆普通 Record，
  * 也不写进 `records` 表。这里只是展示层。

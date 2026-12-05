@@ -10,7 +10,7 @@ import { resolveAuthLocale } from "../../src/mcp-oauth/auth-locale.js";
 import { parseConsentPage } from "../helpers/mcp-consent.js";
 
 /**
- * 登录页 / 同意页 / 错误页的渲染契约（Phase 1.3.3-A-R4）。
+ * 登录页 / 同意页 / 错误页的渲染契约。
  *
  * 这三个页面是用户在一次授权里连续看到的东西，也是**唯一**会把攻击者可控
  * 字符串（客户端名、回调域名）渲染进 HTML 的地方。所以这一组盯两件事：
@@ -94,7 +94,7 @@ describe("登录页 renderLoginPage", () => {
 
   it("登录与授权是两个动作：本页不含 scope 勾选与同意表单", () => {
     const html = renderLoginPage({ ...base });
-    // 登录页不能提前把「能读什么」混进来（任务书：不得把两者合并成一个操作）。
+    // 登录页不能提前把「能读什么」混进来（不得把两者合并成一个操作）。
     expect(html).not.toContain('name="scope"');
     expect(html).not.toContain('action="/mcp/oauth/consent"');
     expect(html).not.toContain('name="decision"');

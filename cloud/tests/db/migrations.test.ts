@@ -606,14 +606,14 @@ describe("Phase 1.3.1-C3c-3B-1 migrations (0004 / 0005)", () => {
     const handle = createDb(migratedUrl);
     try {
       /**
-       * bigint 的**实际**映射（任务书要求实测，2026-11-20）：
+       * bigint 的**实际**映射：
        *
        * - 裸 postgres.js 读 `int8` → **字符串** `"1"`；
        * - Drizzle 列映射器（`bigint(..., { mode: "number" })`）→ **JS number** `1`。
        *
        * 结论：**生产读路径必须走 Drizzle**（`db.select` / `returning`），否则
-       * `version === 1` 这类比较会因为 `"1" !== 1` 而**静默失败**——这正是任务书
-       * 要求「明确 number 还是 bigint、避免运行时类型不一致」的落点。
+       * `version === 1` 这类比较会因为 `"1" !== 1` 而**静默失败**——必须明确
+       * number 还是 bigint、避免运行时类型不一致。
        */
       const rawInserted = await handle.sql<{ metadata_version: unknown }[]>`
         insert into mcp_oauth_clients (client_id, client_name, redirect_uris, registration_source)

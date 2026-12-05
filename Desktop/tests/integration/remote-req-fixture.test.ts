@@ -7,7 +7,7 @@ import { REMOTE_ERROR_CODES, REMOTE_TOOLS, REMOTE_TOOL_SCOPES, remoteReqSchema }
 import { scopeForTool, isRemoteTool } from '../../src/main/remote/remote-policy'
 
 /**
- * Cloud ↔ Desktop 的**请求合同**（Phase 1.2B.2.2）。
+ * Cloud ↔ Desktop 的**请求合同**。
  *
  * 这一组不测任何一端的业务逻辑，只回答一个问题：
  * **两端对「一条 `req` 长什么样」的理解是否一致。**

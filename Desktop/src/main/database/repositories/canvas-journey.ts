@@ -3,7 +3,7 @@ import type { Db } from '../client'
 import { canvasJourneyPlacements } from '../schema'
 
 /**
- * Journey 在画布上的摆位（R6-4.1，`canvas_journey_placements`）。
+ * Journey 在画布上的摆位（`canvas_journey_placements`）。
  *
  * **纯展示层**：这里任何写入都不改 `sequence`、`agent_journey_edges`
  * 或 `journey_record_links`——拖动只挪坐标，业务关系一个字节都不动。

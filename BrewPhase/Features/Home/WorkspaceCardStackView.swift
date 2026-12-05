@@ -9,7 +9,7 @@ import SwiftUI
 /// 首页卡片只是预览，不承担「打开某一条」的职责：真正的列表在空间页里，
 /// 用户要的是先看见这一栏有什么，再进去翻。
 ///
-/// Gravity Cards（Phase 2）：卡片受设备重力独立滑动，但**只改渲染偏移**
+/// Gravity Cards：卡片受设备重力独立滑动，但**只改渲染偏移**
 /// （`.offset` / `.rotationEffect`），布局 frame 与按钮语义原样——卡片滑到
 /// 哪里都不影响点哪里，也不影响 ScrollView 的内容尺寸。分区标题不参与运动。
 /// 物理时间线与引擎步进由宿主（`WorkspaceHomeView`）统一驱动，本视图只按
@@ -35,7 +35,7 @@ struct WorkspaceCardStackView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// 卡片区域的实际宽度。单卡片的横向行程由它推导（Phase 2.1）。
+    /// 卡片区域的实际宽度。单卡片的横向行程由它推导。
     @State private var availableWidth: CGFloat = 0
 
     private var visible: [WorkspaceCard] {
@@ -129,7 +129,7 @@ struct WorkspaceCardStackView: View {
     ///
     /// 单卡片时把它放进**中间**卡位（`WorkspaceStackLayout.cardSlot`）：
     /// 三个卡位等宽且对称，中间卡位的中心就是整行中点，于是卡片天然居中，
-    /// 左右各剩一半空白可供滑动（Phase 2.1）。
+    /// 左右各剩一半空白可供滑动。
     private var cardStack: some View {
         HStack(alignment: .top, spacing: -WorkspaceStackLayout.cardOverlap) {
             ForEach(0..<WorkspaceStackLayout.visibleLimit, id: \.self) { slot in

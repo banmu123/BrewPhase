@@ -39,7 +39,7 @@ import {
 } from '../../src/main/database/repositories/canvas-journey'
 
 /**
- * Agent Journey × Records × Canvas 融合的真实 SQLite 集成测试（R6-4.1 §10）。
+ * Agent Journey × Records × Canvas 融合的真实 SQLite 集成测试（§10）。
  *
  * **不 mock Repository**：外键级联、部分唯一索引、事务回滚、local-first 边界
  * 都只有在真库上才测得出来。每个用例独立临时目录，不碰真实用户数据。
@@ -706,7 +706,7 @@ describe('场景 F：数据边界（local-first）', () => {
 
       migrate(sqlite)
       // 最新版由 `migrations` 数组自己说了算：以后再追加迁移版本时，
-      // 这条「旧数据在升级后原样保留」的断言不用跟着改（R6-4.3.1 起）。
+      // 这条「旧数据在升级后原样保留」的断言不用跟着改（起）。
       expect(sqlite.pragma('user_version', { simple: true })).toBe(
         migrations[migrations.length - 1].version
       )
@@ -753,7 +753,7 @@ describe('Renderer DTO 与共享契约一致（防 camelCase 静默消失）', (
     })
 
     const detail = journeys.getDetailForRenderer(journeyId)
-    // parse 失败 = 字段名或类型与契约不符（曾经的 bug：note.event_id 恒 undefined）
+    // parse 失败 = 字段名或类型与契约不符（如 note.event_id 恒 undefined）
     const parsed = journeyDetailSchema.safeParse(detail)
     expect(
       parsed.success,

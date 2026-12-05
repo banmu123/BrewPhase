@@ -6,7 +6,7 @@ import {
 } from '../../../shared/contracts/reply-intelligence'
 
 /**
- * ReplyParser —— 本地规则解析器（Phase 2）。
+ * ReplyParser —— 本地规则解析器。
  *
  * **纯函数、零副作用**：不调用模型 API、不调用 Shell、不写文件、不执行
  * 任何内容。它只做两件事：

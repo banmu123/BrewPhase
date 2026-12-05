@@ -4,7 +4,7 @@ import { zhCN } from '../../src/renderer/src/i18n/messages/zh-CN'
 import { enUS } from '../../src/renderer/src/i18n/messages/en-US'
 
 /**
- * 设置页「最近错误」的展示规则（Phase 1.3.3-A-R1）。
+ * 设置页「最近错误」的展示规则。
  *
  * 这一层只有两个函数，但它们是**唯一**决定「空值显示什么」的地方：
  * 仓库没有 renderer 测试设施（无 jsdom / testing-library），组件里的

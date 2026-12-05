@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { loadEnv } from "../../src/env.js";
 
 /**
- * 单实例运维约束（协议 §12.2，任务书 §12）。
+ * 单实例运维约束（协议 §12.2，§12）。
  *
  * 这些断言的对象是**启动行为**：不是「会不会警告」，而是「能不能起来」。
  * 多副本下的 Remote 故障形态是随机的 `DEVICE_OFFLINE`（设备明明在线），

@@ -247,8 +247,9 @@ export const TOOL_DEFINITIONS = {
     scope: 'canvas:read',
     write: false,
     description:
-      'Read one canvas: record nodes (with record summaries and positions), notes, and stroke metadata ' +
-      '(no point data, no file paths).',
+      'Read one canvas: record nodes (with record title, summary, carrier, source and url, plus positions), ' +
+      'notes, relationship edges, and stroke metadata (no point data, no file paths). This is the input for ' +
+      'understanding the board before you rearrange it — read the record content, not just the ids.',
     input: z.object({ canvas_id: uuid })
   },
 
@@ -313,6 +314,59 @@ export const TOOL_DEFINITIONS = {
     input: z.object({
       node_id: uuid,
       annotation: z.string().max(2_000)
+    })
+  },
+
+  link_canvas_nodes: {
+    scope: 'canvas:write',
+    write: true,
+    description:
+      'Connect two record nodes on a canvas with a labeled relationship edge. Only link when the record ' +
+      'content justifies it (same source/url host, one cites the other, same theme or project), and make ' +
+      'relationship_type state that reason (e.g. "same-source", "references", "same-topic"). Never link ' +
+      'records just to make the board look connected. Idempotent: linking the same pair again returns the ' +
+      'existing edge.',
+    input: z.object({
+      canvas_id: uuid,
+      from_node_id: uuid,
+      to_node_id: uuid,
+      relationship_type: z.string().trim().min(1).max(64).optional()
+    })
+  },
+
+  unlink_canvas_nodes: {
+    scope: 'canvas:write',
+    write: true,
+    description:
+      'Remove the relationship edge between two record nodes. Idempotent: returns removed=false ' +
+      'when there is no edge.',
+    input: z.object({
+      canvas_id: uuid,
+      from_node_id: uuid,
+      to_node_id: uuid
+    })
+  },
+
+  arrange_canvas_nodes: {
+    scope: 'canvas:write',
+    write: true,
+    description:
+      'Re-lay out record nodes into semantic clusters. First read the record content (get_canvas) and group ' +
+      'by what the records are actually about — theme, project, source, question — never by id order or ' +
+      'insertion time. Provide groups of record_ids with a label naming the theme (BrewPhase computes all ' +
+      'coordinates): each group becomes a compact grid band, bands stack vertically, and nodes not listed ' +
+      'stay in place. Records you cannot classify go into an explicit "Unsorted" group.',
+    input: z.object({
+      canvas_id: uuid,
+      groups: z
+        .array(
+          z.object({
+            label: z.string().trim().max(120).optional(),
+            record_ids: z.array(uuid).min(1).max(200)
+          })
+        )
+        .min(1)
+        .max(50)
     })
   },
 
@@ -389,7 +443,7 @@ export const TOOL_DEFINITIONS = {
     })
   },
 
-  // MARK: - Agent Journey（R6-2，Local MCP only）
+  // MARK: - Agent Journey（Local MCP only）
 
   /**
    * 六个 Journey 工具的共同约定：
@@ -417,7 +471,7 @@ export const TOOL_DEFINITIONS = {
       title: z.string().trim().min(1).max(200),
       goal: z.string().max(2_000).optional(),
       work_context_id: uuid.optional(),
-      // R6-4.3.1：只收「用户已在 BrewPhase 登记」的工作区 UUID——**绝不收
+      // 只收「用户已在 BrewPhase 登记」的工作区 UUID——**绝不收
       // 路径**，Agent 因此无法借这个参数取得任意目录的访问权；未传时行为
       // 与旧版本完全一致（不关联任何工作区）。
       workspace_id: uuid.optional(),
@@ -478,7 +532,7 @@ export const TOOL_DEFINITIONS = {
       model: z.string().max(120).optional(),
       occurred_at: z.number().int().optional(),
       /**
-       * 结构化执行详情（R6-4.2）。可选——**旧客户端一个参数都不用加**。
+       * 结构化执行详情。可选——**旧客户端一个参数都不用加**。
        *
        * 存进 `metadata.journey_detail_v1`（命名空间让 v1/v2 可共存，
        * 也让 `metadata` 的旧用法原样保留）。`.strict()`：多写一个字段直接

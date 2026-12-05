@@ -55,6 +55,8 @@ export function listNodes(db: Db, canvasId: string): CanvasNodeWithRecord[] {
       summary: records.summary,
       provider: records.provider,
       platformContentID: records.platformContentId,
+      /** 远程封面（抓元数据时写入的官方缩略图）：Canvas 卡片没本地预览时用它。 */
+      thumbnailURLString: records.thumbnailUrlString,
       urlString: records.urlString,
       recordUpdatedAt: records.updatedAt
     })
@@ -75,6 +77,7 @@ export function listNodes(db: Db, canvasId: string): CanvasNodeWithRecord[] {
     recordSummary: row.summary,
     recordProvider: row.provider,
     recordPlatformContentID: row.platformContentID,
+    recordThumbnailURL: row.thumbnailURLString,
     recordURLString: row.urlString,
     recordUpdatedAt: row.recordUpdatedAt
   }))
@@ -99,7 +102,8 @@ export function addNode(db: Db, deviceId: string, canvasId: string, recordId: st
     .from(canvasNodes)
     .where(eq(canvasNodes.canvasId, canvasId))
     .all()
-  const origin = nextNodeOrigin({ occupied, width: size.width, height: size.height })
+  // 4 列网格换行：默认参数几乎横着排到第 60 列，MCP 连续添加会排成一条长龙。
+  const origin = nextNodeOrigin({ occupied, width: size.width, height: size.height, maxColumns: 4 })
   const maxZ = db
     .select({ z: sql<number>`coalesce(max(${canvasNodes.zIndex}), 0)` })
     .from(canvasNodes)
@@ -151,6 +155,34 @@ export function moveNode(db: Db, deviceId: string, id: string, positionX: number
       .run()
     touchCanvas(scoped, node.canvasId, at)
     recordChange(scoped, { deviceId, entityType: 'canvasNode', entityId: id, operation: 'update' })
+  })
+}
+
+/** 批量挪动（`arrange_canvas_nodes` 用）：一个事务、一次 touchCanvas、逐行 change。 */
+export function moveNodes(
+  db: Db,
+  deviceId: string,
+  canvasId: string,
+  updates: Array<{ id: string; positionX: number; positionY: number }>
+): void {
+  if (updates.length === 0) return
+  for (const update of updates) {
+    if (!Number.isFinite(update.positionX) || !Number.isFinite(update.positionY)) {
+      throw new Error('invalid position')
+    }
+  }
+  const at = Date.now()
+  db.transaction((tx) => {
+    const scoped = tx as unknown as Db
+    for (const update of updates) {
+      scoped
+        .update(canvasNodes)
+        .set({ positionX: update.positionX, positionY: update.positionY, updatedAt: at })
+        .where(eq(canvasNodes.id, update.id))
+        .run()
+      recordChange(scoped, { deviceId, entityType: 'canvasNode', entityId: update.id, operation: 'update' })
+    }
+    touchCanvas(scoped, canvasId, at)
   })
 }
 

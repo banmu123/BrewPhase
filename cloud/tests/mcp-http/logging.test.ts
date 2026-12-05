@@ -10,7 +10,7 @@ import {
 } from "../helpers/mcp-http.js";
 
 /**
- * F. 日志纪律与 `jti` 语义（Phase 1.3.2，任务书 §九、安全 §3.2.1、生命周期 §15.2）。
+ * F. 日志纪律与 `jti` 语义。
  *
  * - 允许字段只有：tool / status / durationMs / errorCode / `jti` 前 8 位 /
  *   grantId——用**哨兵值**跑一次真实调用，然后对**全部捕获日志**做 0 命中断言；

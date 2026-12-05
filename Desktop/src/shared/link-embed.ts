@@ -74,7 +74,7 @@ export function embedURL(
  * 主进程用它拦 iframe 内部导航：播放器自己跳自己的域名可以，跳去别处不行。
  */
 export function isEmbedFrameURL(raw: string, embedHostOrigin?: string | null): boolean {
-  // 回环包装页（YouTube 错误 153 的修复）：只有**完全等于**主进程 embed host
+  // 回环包装页（YouTube 错误 153）：只有**完全等于**主进程 embed host
   // 的 origin 时放行——端口是主进程随机分配的，渲染端伪造不出这个值。
   if (embedHostOrigin) {
     try {

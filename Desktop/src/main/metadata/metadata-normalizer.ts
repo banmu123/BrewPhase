@@ -98,15 +98,18 @@ export function extractHtmlMetadata(html: string): HtmlMetadata {
 }
 
 /**
- * 只接受 https 的远程图片 URL。`baseUrl` 是**最终响应 URL**：页面里的
+ * 远程图片 URL 归一。`baseUrl` 是**最终响应 URL**：页面里的
  * `/images/cover.jpg` 或 `//cdn.example.com/a.jpg` 这类相对/协议相对地址
- * 会按它解析；解析后仍非 https 的一律拒绝（http 图会被 CSP 拦，也不该降级）。
+ * 会按它解析。http 一律升级为 https（渲染端 CSP img-src 只放 https，
+ * 升级后有图可用；站点不支持 https 时渲染端加载失败自然落 fallback），
+ * 其余非 https 协议（data: 等）一律拒绝。
  */
 export function normalizeThumbnail(raw: string | null | undefined, baseUrl?: string): string | null {
   const text = (raw ?? '').trim()
   if (!text) return null
   try {
     const url = baseUrl ? new URL(text, baseUrl) : new URL(text)
+    if (url.protocol === 'http:') url.protocol = 'https:'
     if (url.protocol !== 'https:') return null
     return url.toString()
   } catch {

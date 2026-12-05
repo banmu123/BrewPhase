@@ -1,8 +1,8 @@
 import type { AIProvider } from '../automation/types'
 
 /**
- * 平台域名匹配与 E2E 测试接缝（Phase 4.2 起是唯一的实现处；
- * 旧 automation/adapters.ts 从这里 re-export，保持历史测试与行为不变）。
+ * 平台域名匹配与 E2E 测试接缝：唯一实现处，旧 automation/adapters.ts
+ * 从这里 re-export，保持既有测试与行为不变。
  *
  * 匹配规则是**严格主机名**：精确相等或以其为后缀（`.allowed`），解析失败
  * 一律拒绝——相似域名（`chatgpt.com.evil.io`、`notchatgpt.com`）冒充不了平台。

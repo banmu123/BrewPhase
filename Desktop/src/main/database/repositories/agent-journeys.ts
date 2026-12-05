@@ -122,7 +122,7 @@ export type AgentJourney = {
   sourceAgent: string
   model: string
   workContextId: string | null
-  /** `local_workspaces.id`；null = 未关联（R6-4.3.1）。 */
+  /** `local_workspaces.id`；null = 未关联。 */
   workspaceId: string | null
   createdAt: number
   startedAt: number | null
@@ -263,7 +263,7 @@ export type InsertJourneyInput = {
   sourceAgent: string
   model: string
   workContextId: string | null
-  /** R6-4.3.1：可省略（省略 = 不关联，与旧行为一致）。 */
+  /** 可省略（省略 = 不关联，与旧行为一致）。 */
   workspaceId?: string | null
   captureMode: AgentJourneyCaptureMode
   now: number
@@ -335,7 +335,7 @@ export type JourneyPatch = Partial<{
   title: string
   goal: string
   status: AgentJourneyStatus
-  /** R6-4.3.1：绑定 / 换绑 / 解绑（null = 解绑）。 */
+  /** 绑定 / 换绑 / 解绑（null = 解绑）。 */
   workspaceId: string | null
   startedAt: number
   completedAt: number | null

@@ -40,7 +40,7 @@ const ALL_SCOPES: McpScope[] = [
   'coffee:read',
   'canvas:read',
   'canvas:write',
-  // Agent Journey（R6-2 / R6-2.1）：原有 8 项一个不少，只追加。
+  // Agent Journey：原有 8 项一个不少，只追加。
   'agent_journey:read',
   'agent_journey:write'
 ]
@@ -151,7 +151,7 @@ describe.skipIf(!platformSupportsBridge())('MCP 协议面 — 真实 stdio，仅
     })
 
     /**
-     * R6-2.1 的核心回归：**真实 STDIO 全链**（官方 SDK → stdio.mjs →
+     * 核心回归：**真实 STDIO 全链**（官方 SDK → stdio.mjs →
      * BridgeClient → BridgeServer → Main → AgentJourneyService → SQLite）。
      *
      * 重点是 C 步——用 MCP 对外的 snake_case 提交 `edges`，断言它真的落库成

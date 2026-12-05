@@ -12,7 +12,7 @@ import {
 } from '../../src/shared/roundtable'
 
 /**
- * 圆桌布局管理器（Phase 4.2 workspace）：
+ * 圆桌布局管理器：
  * 1. 成员对账——新成员级联默认位、离开成员清行（持久化同步删）；
  * 2. 拖动 live 路径只改内存 + 防抖落库，flush 后一定在库里；
  * 3. 置顶 z = max + 1；吸附开关持久化；

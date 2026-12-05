@@ -257,7 +257,8 @@ CI 在 `.github/workflows/desktop-release.yml`。产物落到 `Desktop/release/`
 
 ```bash
 cd Desktop
-pnpm dist              # electron-vite build + electron-builder（当前平台）
+APPLE_KEYCHAIN_PROFILE=BrewPingNotary pnpm dist:mac   # 发布用：签名 + app/DMG 公证 + staple + sha256
+pnpm dist              # 内测用：当前平台构建，不保证公证
 pnpm exec electron-builder --mac --arm64 --publish never
 pnpm exec electron-builder --win --x64  --publish never   # CI 的 windows-latest 已实跑产出；本机需先装好依赖
 ```
@@ -271,7 +272,7 @@ win 出 NSIS `exe`，linux 配置保留 `AppImage`（CI 暂不构建）。
 | --- | --- |
 | 手动 `workflow_dispatch`，`release_tag` 留空 | 跑两个 job，各上传安装包 artifact（保留 14 天），**不发布** |
 | 手动 `workflow_dispatch`，填 `release_tag` | 同上，再把安装包（含 `.sha256`）上传为**该已有 Release** 的资产；默认只传 Windows 资产，同名覆盖，不改 Release 正文与状态 |
-| push tag `desktop-v*` | 同上，再用 `gh release create` 建**草稿 prerelease** Release，附上 dmg/zip/exe |
+| push tag `desktop-v*` | 构建双平台；用 `gh release create --draft` 建草稿 Release，只上传 Windows 资产（macOS 由本机签名/公证后补传） |
 
 手动补发示例：Actions → Desktop Release → Run workflow → `release_tag` 填 `desktop-v0.1.0`，
 `release_assets` 保持 `windows`。Release 必须已存在，否则 `gh release view` 会直接让 job 失败
@@ -303,8 +304,10 @@ e2e（Playwright + 真 Electron）需要图形环境，**不进 CI**，发布前
 - 两个 Windows secret 齐备时走 `signtool` 签名。
 - 任一缺失时明确产出**未签名**包并在日志打 warning；macOS 同时关掉
   `hardenedRuntime`，否则 ad-hoc 签名 + 库校验会让应用起不来。
-- 本机钥匙串若已有 Developer ID 证书，`pnpm dist` 会自动发现并签名（2026-11-09
-  本机验证过），但**签名 ≠ 公证**；没有 Apple 公证凭据的包仍不能对外分发。
+- 本机发布用 `APPLE_KEYCHAIN_PROFILE=BrewPingNotary pnpm dist:mac`：自动发现 Developer ID
+  证书，签名后公证 app 与 DMG、分别 staple，并校验 Gatekeeper；缺少 `APPLE_KEYCHAIN_PROFILE`
+  会直接失败，不会静默产出未公证包。
+- `pnpm dist` 只构建当前平台，不保证公证，仅用于内测。
 - 未签名包会被 macOS Gatekeeper / Windows SmartScreen 拦，**只能内测，不要对外发布**。
 - tag 触发只建草稿 Release：签名/公证状态、下载页可用性要人工核对后再 Publish。
 

@@ -1,5 +1,5 @@
 /**
- * Phase 2 视觉验收脚本（手动运行，不参与 CI）。
+ * 视觉验收脚本（手动运行，不参与 CI）。
  *
  *   env -u ELECTRON_RUN_AS_NODE node scripts/phase2-visual-check.mjs
  *

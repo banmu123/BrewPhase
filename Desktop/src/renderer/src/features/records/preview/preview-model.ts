@@ -1,4 +1,5 @@
 import type { RecordItem } from '@shared/contracts'
+import { isSafeRemoteImage, recordCoverURL } from '@shared/remote-image'
 import { detectPlatform, type PlatformView } from './platform'
 
 /**
@@ -8,9 +9,12 @@ import { detectPlatform, type PlatformView } from './platform'
  * 原则（§统一预览数据模型）：
  * - 原始记录是权威数据，这里只是**展示视图**，不回写、不缓存；
  * - 缺什么就缺什么——绝不伪造 stars/时长/作者/正文；
- * - 远程图一律过 `isSafeRemoteImage`（只放 https，防 data:/file: 注入）；
+ * - 远程图一律过 `isSafeRemoteImage`（http 升级为 https，data:/file: 一律拒绝）；
  *   加载失败由组件落到平台 fallback，不影响记录本身。
  */
+
+/** 远程图校验与 Canvas 卡片共用 `@shared/remote-image`（同一套安全边界）。 */
+export { isSafeRemoteImage }
 
 export type RecordPreview = {
   platform: PlatformView
@@ -36,6 +40,10 @@ export type RecordPreview = {
   body: string | null
   /** 元信息行（域名等） */
   meta: string | null
+  /** 站点名（og:site_name / sourceName）：无图时站点卡的主标签 */
+  siteName: string | null
+  /** 站点图标（按 detailUrl 推导的 favicon，已升级 https）：无图时站点卡的图形 */
+  siteIcon: string | null
   /** 摘要：记录 summary 优先，本地派生 description 补空 */
   description: string | null
   detailUrl: string | null
@@ -50,13 +58,16 @@ export function recordDisplayTitle(item: RecordItem): string {
   return pick(item.title, local?.title) || pick(item.summary, local?.description).split('\n')[0] || ''
 }
 
-/** 只接受 https 的远程图片地址；其余（data:/file:/http:）一律拒绝。 */
-export function isSafeRemoteImage(raw: string | null | undefined): string | null {
-  const text = (raw ?? '').trim()
-  if (!text) return null
+/** 按记录地址推导站点 favicon（根路径 /favicon.ico，http 升级 https）；推不出返回 null。 */
+function faviconOf(raw: string | null): string | null {
+  if (!raw) return null
   try {
-    const url = new URL(text)
-    if (url.protocol !== 'https:') return null
+    const url = new URL(raw)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    url.protocol = 'https:'
+    url.pathname = '/favicon.ico'
+    url.search = ''
+    url.hash = ''
     return url.toString()
   } catch {
     return null
@@ -78,7 +89,7 @@ function splitRepository(item: RecordItem, identityOverride: string): { name: st
   return { name: title, description: item.summary }
 }
 
-/** 记录字段优先，本地派生元数据补空（Phase 3.1 的所有权规则）。 */
+/** 记录字段优先，本地派生元数据补空。 */
 function pick(...values: Array<string | null | undefined>): string {
   for (const value of values) {
     const text = (value ?? '').trim()
@@ -127,6 +138,8 @@ export function buildPreview(
   const title = pick(item.title, local?.title) || summary.split('\n')[0] || platform.label
   const author = pick(item.authorName, local?.authorName) || null
   const detailUrl = pick(item.canonicalURL, local?.canonicalUrl, item.urlString) || null
+  // 站点身份：记录字段优先，本地派生补空（与 Records 详情头同优先级）。
+  const siteName = pick(item.sourceName, local?.sourceName) || null
 
   // 本地媒体与文字：不需要平台识别。
   if (item.carrier === 'image' || item.carrier === 'video') {
@@ -146,6 +159,8 @@ export function buildPreview(
       author,
       body: null,
       meta: null,
+      siteName,
+      siteIcon: null,
       description: summary || null,
       detailUrl: null
     }
@@ -166,6 +181,8 @@ export function buildPreview(
       author,
       body: item.note || null,
       meta: null,
+      siteName,
+      siteIcon: null,
       description: null,
       detailUrl: null
     }
@@ -187,6 +204,8 @@ export function buildPreview(
     author,
     body: null,
     meta: platform.label,
+    siteName,
+    siteIcon: faviconOf(detailUrl),
     description: summary || null,
     detailUrl,
     kind: 'platform-card'
@@ -210,7 +229,13 @@ export function buildPreview(
     }
     case 'youtube': {
       const videoId = contentId || null
-      const thumbnail = remoteImage ?? (videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg` : null)
+      // 封面：记录字段优先，缺失时用官方缩略图兜底（与 Canvas 卡片同一函数）。
+      const thumbnail = recordCoverURL({
+        thumbnailUrl: pick(item.thumbnailURLString, local?.thumbnailUrl),
+        provider: 'youtube',
+        platformContentId: videoId,
+        urlString: item.urlString ?? ''
+      })
       return {
         ...base,
         kind: thumbnail ? 'remote-image' : 'platform-card',

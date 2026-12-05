@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
  * 系统托盘（Windows 常驻）：关闭主窗口 = **隐藏到托盘**，应用继续在后台运行
  * （同步、提醒、自动更新都不停）；托盘点击恢复窗口，菜单提供「打开 / 退出」。
  *
- * 2026-11-28 用户需求：关闭窗口直接退出让 LAN 同步、更新检查全部失效；
+ * 关闭窗口直接退出会让 LAN 同步、更新检查全部失效；
  * 改为托盘常驻后，「关闭」只是收进后台，真正的退出走托盘菜单（会走
  * before-quit 的完整收尾链）。
  *
@@ -33,7 +33,7 @@ export class TrayService {
    * 1. `windowIconPath()` 的 build/icon.* —— dev/preview 下在磁盘上真实存在；
    *    用 readFileSync + createFromBuffer 读，asar 内的路径也能走通；
    * 2. 打包版的 exe 自身图标 —— electron-builder 的 files 白名单不带 build/，
-   *    asar 里没有 icon 文件（2026-11-28 实测 packaged 下 iconPath=null，
+   *    asar 里没有 icon 文件（packaged 下 iconPath=null，
    *    托盘被整块禁用，关窗到托盘失效）；getFileIcon 直接取 shell 图标。
    */
   private async resolveIcon(): Promise<NativeImage | null> {

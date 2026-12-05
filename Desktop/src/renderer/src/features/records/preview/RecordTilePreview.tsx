@@ -95,6 +95,36 @@ function PlatformFallbackCard(props: { preview: RecordPreview }) {
   )
 }
 
+/**
+ * 通用站点卡：网页平台没有（或加载不出）封面时的 fallback。
+ * favicon → 失败退首字母字标，标签用站点名（og:site_name）→ 域名兜底；
+ * 与品牌平台卡同一居中结构，但不伪造任何平台身份。
+ */
+function SiteCard(props: { preview: RecordPreview }) {
+  const { preview } = props
+  const [iconFailed, setIconFailed] = useState(false)
+  const label = preview.siteName || preview.meta || preview.platform.label
+  const initial = (preview.siteName || preview.meta || preview.title || '?').trim().charAt(0)
+  return (
+    <span className="preview-site">
+      <span className="preview-site__icon">
+        {preview.siteIcon && !iconFailed ? (
+          <img
+            src={preview.siteIcon}
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setIconFailed(true)}
+          />
+        ) : (
+          <span className="preview-site__monogram">{initial}</span>
+        )}
+      </span>
+      <span className="preview-site__label">{label}</span>
+    </span>
+  )
+}
+
 /** 播放钮：视频平台的轻量入口（仅视觉，点击行为仍是整卡打开逻辑）。 */
 function PlayOverlay() {
   return (
@@ -259,10 +289,10 @@ function GenericPreview(props: { preview: RecordPreview; mediaUrl: (name: string
         <RemoteThumb
           src={preview.remoteImage}
           alt={preview.title}
-          fallback={<PlatformFallbackCard preview={preview} />}
+          fallback={<SiteCard preview={preview} />}
         />
       ) : (
-        <PlatformFallbackCard preview={preview} />
+        <SiteCard preview={preview} />
       )}
     </span>
   )

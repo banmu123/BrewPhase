@@ -11,7 +11,7 @@ import {
 } from '../../src/main/application/local-workspace/workspace-file-service'
 
 /**
- * WorkspaceFileService 的文件安全（Phase 1）：
+ * WorkspaceFileService 的文件安全：
  * 路径穿越 / 符号链接逃逸 / 敏感文件 / 二进制 / 大文件 / 搜索限制。
  * 真实文件系统（mkdtemp）+ 真实 SQLite。
  */

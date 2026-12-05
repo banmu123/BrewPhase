@@ -1,7 +1,7 @@
 import type { BrowserTabInfo } from './contracts/browser'
 
 /**
- * 网页卡片的**派生模型**（Phase 2）。
+ * 网页卡片的**派生模型**。
  *
  * 卡片不再是本地数据：一张卡就是 BrowserTabManager 里的一个真实标签。
  * 这里只做纯计算——把「标签快照 + 架子顺序」换算成卡片列表与展示状态，

@@ -1,7 +1,7 @@
 import type { PageProbe } from './types'
 
 /**
- * 探测与轮询的**共享引擎**（Phase 4.2 从 TaskCoordinator 抽出）。
+ * 探测与轮询的**共享引擎**。
  *
  * 两条执行路径共用同一套判定，保证行为永不漂移：
  * - 遗留 provider 路径（TaskCoordinator，AgentPageManager 隐藏页）；

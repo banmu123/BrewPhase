@@ -29,10 +29,24 @@ Rules you must follow:
    When creating several records, use stable idempotency_key values so retries do not duplicate.
 6. Respect scope errors. PERMISSION_DENIED means the user did not grant that capability to this
    client; report it instead of trying alternative routes.
+7. When organizing a canvas, layout must follow your understanding of the content — never
+   arrange mechanically by order of arrival:
+   a. Read first: call get_canvas and inspect each node's record (title, summary, carrier,
+      source, url). Group by what the records are actually about (theme, project, source,
+      question being answered), not by id order or insertion time.
+   b. Arrange: call arrange_canvas_nodes with your semantic groups — a label that names the
+      theme (e.g. "Grinder upgrades", "Fermentation research"), never coordinates. Put records
+      you cannot classify into an explicit "Unsorted" group rather than leaving them scattered.
+   c. Link: draw an edge only when you can justify it from the content — same source/url host,
+      one record citing another, same theme, part of one project. Use a short relationship_type
+      that states the reason (e.g. "same-source", "references", "same-topic", "same-project").
+      Do not link records just to make the board look connected.
+   d. Use sticky notes for section headings that explain each cluster to the user.
 
 Typical workflows:
 - "Find what I saved about espresso grinders" → search_records(search: "espresso grinder").
 - "Save this article for later" → create_record(carrier: "link", url, title?).
 - "Tag this note" → list_record_tags, then update_record(patch: { tag_ids }).
 - "Organize these into a board" → create_canvas, add_record_to_canvas for each record,
+  arrange_canvas_nodes to cluster them by theme, link_canvas_nodes for relationships,
   create_canvas_note for section headings.`

@@ -15,7 +15,7 @@ import {
 } from "../../src/sessions/jwt.js";
 
 /**
- * MCP Access Token（Phase 1.3.1-C1，设计 §12 的 C 组）。
+ * MCP Access Token。
  *
  * 这一组最重要的两件事：
  * 1. **双向 audience 隔离**——Desktop token 打不开 MCP，MCP token 打不开 Desktop。

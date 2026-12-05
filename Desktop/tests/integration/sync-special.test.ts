@@ -27,7 +27,7 @@ import {
 } from '../../src/main/sync/snapshot-importer'
 
 /**
- * iOS ↔ Desktop 同步专项（本轮新增）。
+ * iOS ↔ Desktop 同步专项。
  *
  * 与既有 `tests/unit/sync.test.ts` 的分工：那边守**语义单点**（四态合并、
  * 删除冲突、配对限速、媒体分块、wipe/unpair 路由）；这里守**跨轮次与跨进程
@@ -556,7 +556,7 @@ describe('iOS ↔ Desktop 同步专项（真实 HTTP + 真实 SQLite 文件）',
     })
     const outcome = await apply(batchOf([nodeAfterMove]))
 
-    // 现状（本轮只记录，不修）：Desktop 的级联删除是 SQLite 直接做的，
+    // 现状（只记录，不修）：Desktop 的级联删除是 SQLite 直接做的，
     // 没有经过 applyDeletion，因此不会清 canvasNode 的基线；iOS 端节点仍在，
     // 一有变更就以新指纹重推 → 外键失败 → 计入 failed，且每轮都会重试。
     expect(outcome.body.appliedCount).toBe(0)

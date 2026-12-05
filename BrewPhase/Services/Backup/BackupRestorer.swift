@@ -87,7 +87,16 @@ enum BackupRestorer {
             let recordImages = (file.data.records ?? []).flatMap { record -> [String?] in
                 [record.previewPath, (record.mediaPath?.hasSuffix(".jpg") ?? false) ? record.mediaPath : nil]
             }
-            let referenced = Set(file.data.beans.compactMap(\.imagePath) + recordImages.compactMap { $0 })
+            // 品饮记录不在备份格式里（schemaVersion 仍冻结），但它们的图片
+            // 与豆子共用目录：恢复后本地记录仍在引用这些文件，清孤儿必须
+            // 把它们算进来，否则一次「恢复备份」会顺手删掉品饮照片。
+            let localLogImages = ((try? ModelContext(container)
+                .fetch(FetchDescriptor<CoffeeLog>())) ?? []).compactMap(\.imagePath)
+            let referenced = Set(
+                file.data.beans.compactMap(\.imagePath)
+                    + recordImages.compactMap { $0 }
+                    + localLogImages
+            )
             removeOrphans(in: imagesDirectory, keeping: referenced)
             ImageStore.shared.clearCache()
 

@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * Consent 的三条**静态**不变量（Phase 1.3.1-C2b）。
+ * Consent 的三条**静态**不变量。
  *
  * ## 为什么这几条必须用源码扫描，而不是行为测试
  *

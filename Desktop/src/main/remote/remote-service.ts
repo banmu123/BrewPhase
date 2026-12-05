@@ -95,7 +95,7 @@ import type { DeviceClaimResult, DeviceRegistrar, DeviceRegistrarFactory } from 
  * `enabled=false` 时**零出站连接**：不解析凭据、不建 socket、不起定时器。
  * 开关只在用户明确开启后才落盘。
  *
- * ## 连接前只有一道门（Phase 1.1B.1）
+ * ## 连接前只有一道门
  *
  * 旧实现把「用户是否匹配」写在 `start()` 的分支里，于是 `enable()` / `resume()` /
  * 重连定时器都能绕过它——A 用户的设备身份会被 B 用户继续使用。现在所有入口
@@ -1912,8 +1912,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    * 那会把一个 202 当成「网络慢」反复重试，而用户其实还没点确认。
    *
    * 同样硬的是：**只有凭据真的落盘才返回 `ok: true`**。
-   * `ok`曾经在 `await claimOnce()` 之后无条件返回 true，于是「确认成功」
-   * 被当成了「配对完成」，而领取可能 202 / 断网 / 409 / 存储写失败。
+   * 在 `await claimOnce()` 之后无条件返回 true 会把「确认成功」当成
+   * 「配对完成」，而领取可能 202 / 断网 / 409 / 存储写失败。
    */
   const runConfirm = async (): Promise<RemoteConfirmResult> => {
     const pending = pendingRegistration

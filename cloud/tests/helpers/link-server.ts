@@ -146,7 +146,7 @@ export interface UpgradeRejection {
  * 挂在 `error.message` 里（`Unexpected server response: 403`），而 close code
  * 只在**握手成功之后**才有意义。把两者收敛成一个返回类型，是为了让测试
  * 能明确断言「这是 upgrade 拒绝」还是「这是 close frame」——
- * 任务书要求这两者**不许混为一谈**。
+ * 这两者**不许混为一谈**。
  */
 export async function connect(
   h: LinkHarness,

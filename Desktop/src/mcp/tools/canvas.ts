@@ -53,4 +53,22 @@ export function registerCanvasTools(server: McpServer, bridge: BridgeClient): vo
     { description: TOOL_DEFINITIONS.annotate_canvas_node.description, inputSchema: TOOL_DEFINITIONS.annotate_canvas_node.input, annotations: write },
     async (args) => respond(bridge, 'annotate_canvas_node', args)
   )
+
+  server.registerTool(
+    'link_canvas_nodes',
+    { description: TOOL_DEFINITIONS.link_canvas_nodes.description, inputSchema: TOOL_DEFINITIONS.link_canvas_nodes.input, annotations: write },
+    async (args) => respond(bridge, 'link_canvas_nodes', args)
+  )
+
+  server.registerTool(
+    'unlink_canvas_nodes',
+    { description: TOOL_DEFINITIONS.unlink_canvas_nodes.description, inputSchema: TOOL_DEFINITIONS.unlink_canvas_nodes.input, annotations: write },
+    async (args) => respond(bridge, 'unlink_canvas_nodes', args)
+  )
+
+  server.registerTool(
+    'arrange_canvas_nodes',
+    { description: TOOL_DEFINITIONS.arrange_canvas_nodes.description, inputSchema: TOOL_DEFINITIONS.arrange_canvas_nodes.input, annotations: write },
+    async (args) => respond(bridge, 'arrange_canvas_nodes', args)
+  )
 }

@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import type { Server } from 'node:http'
 
 /**
- * 本地网页夹具（Phase 2 E2E 用）。
+ * 本地网页夹具。
  *
  * 为什么必须用本地服务：这一阶段的核心验收是「卡片显示真实网页截图」。
  * 用 chatgpt.com 之类的外网站会让测试依赖网络、登录与地区，失败原因无法
@@ -14,7 +14,7 @@ export type WebFixture = {
   close: () => Promise<void>
 }
 
-/** AI 夹具（Phase 4.1 E2E）：真实链路用的平台仿真页与宿主地址。 */
+/** AI 夹具：真实链路用的平台仿真页与宿主地址。 */
 export type AIFixture = {
   /** 形如 `127.0.0.1:<port>`——BREWPHASE_AI_TEST_HOST 接缝要的就是这个。 */
   host: string
@@ -81,7 +81,7 @@ function render(path: string, seen: number): string {
 }
 
 /* ============================================================
- * AI 平台夹具（Phase 4.1 E2E）。
+ * AI 平台夹具。
  *
  * 通过 BREWPHASE_AI_TEST_HOST 接缝，ChatGPT / Claude 的 Adapter 会在
  * 这两个页面上跑**真实的** probe → submit → poll 链路：

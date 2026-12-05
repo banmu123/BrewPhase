@@ -1,11 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { Bean, BeanDraft, Brew, BrewDraft, PhaseRule, Tasting } from '@shared/contracts'
+import type {
+  Bean,
+  BeanDraft,
+  Brew,
+  BrewDraft,
+  CoffeeLog,
+  CoffeeLogDraft,
+  PhaseRule,
+  Tasting
+} from '@shared/contracts'
+import { COFFEE_DRINK_TYPES } from '@shared/contracts'
 import { dayAfterRoast, defaultRuleFor, phaseFor } from '@shared/domain/phase'
 import { api, ratioText, toDateInput, toEpoch } from '../../shared/api'
 import { Modal } from '../../shared/Modal'
 import { confirmAction } from '../../shared/ConfirmDialog'
 import { useAppStore } from '../../app/store'
 import { useI18n } from '../../i18n'
+
+type CoffeeTab = 'all' | 'beans' | 'logs'
+
+type CoffeeEntry =
+  | { kind: 'bean'; bean: Bean; at: number }
+  | { kind: 'log'; log: CoffeeLog; at: number }
 
 /**
  * Coffee：豆子 → 冲煮 → 品鉴，三段同屏。
@@ -17,18 +33,25 @@ import { useI18n } from '../../i18n'
 export function CoffeePage() {
   const { t, formatDate, formatNumber } = useI18n()
   const [beans, setBeans] = useState<Bean[]>([])
+  const [logs, setLogs] = useState<CoffeeLog[]>([])
   const [rules, setRules] = useState<PhaseRule[]>([])
+  const [tab, setTab] = useState<CoffeeTab>('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedLogId, setSelectedLogId] = useState<string | null>(null)
   const [brews, setBrews] = useState<Brew[]>([])
   const [tastings, setTastings] = useState<Tasting[]>([])
   const [error, setError] = useState<string | null>(null)
   const [creatingBean, setCreatingBean] = useState(false)
   const [loggingBrew, setLoggingBrew] = useState(false)
   const [editingBean, setEditingBean] = useState(false)
+  const [creatingLog, setCreatingLog] = useState(false)
+  const [editingLog, setEditingLog] = useState(false)
 
-  /** 详情浮层按需出现：点收藏架上的卡片打开，✕ 关闭。 */
+  /** 详情浮层按需出现：豆子与品饮记录共用同一个位置，互斥。 */
   const [panelOpen, setPanelOpen] = useState(false)
+  const [logPanelOpen, setLogPanelOpen] = useState(false)
   const selected = beans.find((bean) => bean.id === selectedId) ?? null
+  const selectedLog = logs.find((log) => log.id === selectedLogId) ?? null
 
   // 顶栏「快速添加 → 新增一包豆」：只消费待办，表单仍是本页那一个 Modal。
   const setModule = useAppStore((state) => state.setModule)
@@ -42,34 +65,51 @@ export function CoffeePage() {
     }
   }, [pendingCreate, consumeCreate])
 
-  const loadBeans = useCallback(async () => {
+  const loadCoffee = useCallback(async () => {
     try {
-      const [nextBeans, nextRules] = await Promise.all([api.coffee.listBeans(), api.coffee.listPhaseRules()])
+      const [nextBeans, nextRules, nextLogs] = await Promise.all([
+        api.coffee.listBeans(),
+        api.coffee.listPhaseRules(),
+        api.coffee.listCoffeeLogs()
+      ])
       setBeans(nextBeans)
       setRules(nextRules)
+      setLogs(nextLogs)
       setSelectedId((current) => (nextBeans.some((bean) => bean.id === current) ? current : null))
+      setSelectedLogId((current) => (nextLogs.some((log) => log.id === current) ? current : null))
     } catch (cause) {
       setError((cause as Error).message)
     }
   }, [])
 
   useEffect(() => {
-    void loadBeans()
-  }, [loadBeans])
+    void loadCoffee()
+  }, [loadCoffee])
 
   // 撤销配对并清空（含咖啡数据）后，主进程会广播 sync:changed：
   // 打开着的咖啡页必须自己重读，不然用户会以为清空失败了。
-  useEffect(() => api.sync.onChanged(() => void loadBeans()), [loadBeans])
+  useEffect(() => api.sync.onChanged(() => void loadCoffee()), [loadCoffee])
 
-  // Esc 关闭豆子详情：与 ✕ 同一语义。浮窗打开时优先关浮窗，详情侧栏保持。
+  // Esc 关闭详情：与 ✕ 同一语义；有 Modal 打开时让 Modal 自己处理。
   useEffect(() => {
-    if (!panelOpen || creatingBean || loggingBrew || editingBean) return
+    if (
+      (!panelOpen && !logPanelOpen) ||
+      creatingBean ||
+      loggingBrew ||
+      editingBean ||
+      creatingLog ||
+      editingLog
+    ) {
+      return
+    }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !event.defaultPrevented) setPanelOpen(false)
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      setPanelOpen(false)
+      setLogPanelOpen(false)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [panelOpen, creatingBean, loggingBrew, editingBean])
+  }, [panelOpen, logPanelOpen, creatingBean, loggingBrew, editingBean, creatingLog, editingLog])
 
   const loadBeanDetails = useCallback(async (beanId: string) => {
     try {
@@ -101,8 +141,22 @@ export function CoffeePage() {
   const day = selected ? dayAfterRoast(selected.roastDate) : null
   const phase = rule ? phaseFor(day, rule) : null
 
+  /** 混合列表的排序键：豆子看创建时间，品饮看实际品饮时间。 */
+  const entries = useMemo<CoffeeEntry[]>(() => {
+    if (tab === 'beans') {
+      return beans.map((bean) => ({ kind: 'bean', bean, at: bean.createdAt }))
+    }
+    if (tab === 'logs') {
+      return logs.map((log) => ({ kind: 'log', log, at: log.tastedAt }))
+    }
+    return [
+      ...beans.map((bean) => ({ kind: 'bean' as const, bean, at: bean.createdAt })),
+      ...logs.map((log) => ({ kind: 'log' as const, log, at: log.tastedAt }))
+    ].sort((a, b) => b.at - a.at)
+  }, [beans, logs, tab])
+
   async function refreshAll(): Promise<void> {
-    await loadBeans()
+    await loadCoffee()
     if (selected) await loadBeanDetails(selected.id)
   }
 
@@ -114,18 +168,34 @@ export function CoffeePage() {
             <span aria-hidden="true">←</span> {t.studio.back}
           </button>
           <h1 className="page-title">{t.coffee.title}</h1>
-          <p className="page-sub">{t.coffee.shelfSummary(beans.length)}</p>
+          <p className="page-sub">
+            {tab === 'logs' ? t.coffee.logs.summary(logs.length) : t.coffee.shelfSummary(beans.length)}
+          </p>
         </div>
         <div className="page-header__actions">
-          <button
-            className="button button--primary"
-            onClick={() => {
-              setCreatingBean(true)
-              setPanelOpen(false)
-            }}
-          >
-            {t.coffee.addBean}
-          </button>
+          {tab === 'beans' ? (
+            <button
+              className="button button--primary"
+              onClick={() => {
+                setCreatingBean(true)
+                setPanelOpen(false)
+                setLogPanelOpen(false)
+              }}
+            >
+              {t.coffee.addBean}
+            </button>
+          ) : (
+            <button
+              className="button button--primary"
+              onClick={() => {
+                setCreatingLog(true)
+                setPanelOpen(false)
+                setLogPanelOpen(false)
+              }}
+            >
+              {t.coffee.logCup}
+            </button>
+          )}
         </div>
       </header>
 
@@ -133,58 +203,116 @@ export function CoffeePage() {
         <div className="coffee-flow">
           {error && <div className="error">{error}</div>}
 
-          <section className="coffee-section">
-            <span className="overline">{t.coffee.currentlyBrewing}</span>
+          <div className="chips coffee-tabs" role="tablist" aria-label={t.coffee.title}>
+            {(['all', 'beans', 'logs'] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                className="chip"
+                data-active={tab === key}
+                onClick={() => {
+                  setTab(key)
+                  setPanelOpen(false)
+                  setLogPanelOpen(false)
+                }}
+              >
+                {t.coffee.tabs[key]}
+              </button>
+            ))}
+          </div>
 
-            {beans.length === 0 ? (
-              <div className="empty">{t.coffee.empty.noBeans}</div>
+          <section className="coffee-section">
+            <span className="overline">{t.coffee.tabs[tab]}</span>
+
+            {entries.length === 0 ? (
+              <div className="empty">{tab === 'logs' ? t.coffee.logs.empty : t.coffee.empty.noBeans}</div>
             ) : (
               <div className="shelf">
-                {beans.map((bean) => {
-                  const beanRule =
-                    rules.find((item) => item.roastLevel === bean.roastLevel) ?? defaultRuleFor(bean.roastLevel)
-                  const beanPhase = phaseFor(dayAfterRoast(bean.roastDate), beanRule)
+                {entries.map((entry) => {
+                  if (entry.kind === 'bean') {
+                    const bean = entry.bean
+                    const beanRule =
+                      rules.find((item) => item.roastLevel === bean.roastLevel) ?? defaultRuleFor(bean.roastLevel)
+                    const beanPhase = phaseFor(dayAfterRoast(bean.roastDate), beanRule)
+                    return (
+                      <button
+                        key={`bean-${bean.id}`}
+                        className="shelf-card"
+                        data-active={panelOpen && bean.id === selected?.id}
+                        onClick={() => {
+                          setSelectedId(bean.id)
+                          setSelectedLogId(null)
+                          setPanelOpen(true)
+                          setLogPanelOpen(false)
+                          setCreatingBean(false)
+                        }}
+                      >
+                        {tab === 'all' && <span className="coffee-card-kind">{t.coffee.logs.kindBean}</span>}
+                        <span className="shelf-card__name" title={bean.name || t.coffee.unnamedBean}>
+                          {bean.name || t.coffee.unnamedBean}
+                        </span>
+                        <span className="shelf-card__meta">{bean.roaster || t.coffee.noRoaster}</span>
+                        <span className="shelf-card__stock mono">
+                          {bean.remainingG.toFixed(0)} / {bean.weightG.toFixed(0)}g
+                        </span>
+                        <div className="stock-bar">
+                          <span
+                            style={{
+                              width: `${Math.min(100, Math.max(0, (bean.remainingG / Math.max(1, bean.weightG)) * 100))}%`
+                            }}
+                          />
+                        </div>
+                        {beanPhase && (
+                          <span className={`badge badge--${beanPhase}`}>{t.coffee.phase[beanPhase].title}</span>
+                        )}
+                      </button>
+                    )
+                  }
+
+                  const log = entry.log
+                  const drinkLabel = log.drinkType ? t.coffee.logs.drinkType[log.drinkType] : ''
                   return (
                     <button
-                      key={bean.id}
-                      className="shelf-card"
-                      data-active={panelOpen && bean.id === selected?.id}
+                      key={`log-${log.id}`}
+                      className="shelf-card coffee-log-card"
+                      data-active={logPanelOpen && log.id === selectedLog?.id}
                       onClick={() => {
-                        setSelectedId(bean.id)
-                        setPanelOpen(true)
-                        setCreatingBean(false)
+                        setSelectedLogId(log.id)
+                        setSelectedId(null)
+                        setLogPanelOpen(true)
+                        setPanelOpen(false)
+                        setCreatingLog(false)
                       }}
                     >
-                      <span className="shelf-card__name" title={bean.name || t.coffee.unnamedBean}>
-                        {bean.name || t.coffee.unnamedBean}
+                      <span className="coffee-log-card__media">
+                        {log.imagePath ? (
+                          <img src={api.records.mediaUrl(log.imagePath)} alt="" loading="lazy" />
+                        ) : (
+                          <span className="coffee-log-card__placeholder">{t.coffee.logs.noPhoto}</span>
+                        )}
                       </span>
-                      <span className="shelf-card__meta">{bean.roaster || t.coffee.noRoaster}</span>
-                      <span className="shelf-card__stock mono">
-                        {bean.remainingG.toFixed(0)} / {bean.weightG.toFixed(0)}g
+                      {tab === 'all' && <span className="coffee-card-kind">{t.coffee.logs.kindLog}</span>}
+                      <span className="shelf-card__name" title={log.name || t.coffee.logs.untitled}>
+                        {log.name || t.coffee.logs.untitled}
                       </span>
-                      <div className="stock-bar">
-                        <span
-                          style={{
-                            width: `${Math.min(100, Math.max(0, (bean.remainingG / Math.max(1, bean.weightG)) * 100))}%`
-                          }}
-                        />
-                      </div>
-                      {beanPhase && (
-                        <span className={`badge badge--${beanPhase}`}>{t.coffee.phase[beanPhase].title}</span>
-                      )}
+                      <span className="shelf-card__meta">
+                        {[drinkLabel, log.placeName].filter(Boolean).join(' · ') || t.coffee.logs.noDetail}
+                      </span>
+                      <span className="shelf-card__meta">{formatDate(log.tastedAt)}</span>
                     </button>
                   )
                 })}
               </div>
             )}
-
           </section>
         </div>
       </div>
 
       {panelOpen && selected && (
         <aside className="float-panel" role="dialog" aria-label={t.coffee.beanDetail}>
-          <div className="row row--between" style={{ marginBottom: 14 }}>
+          <div className="row row--between float-panel__header" style={{ marginBottom: 14 }}>
             <span className="overline" style={{ margin: 0 }}>{t.coffee.beanProfile}</span>
             <button
               className="button button--ghost"
@@ -336,11 +464,80 @@ export function CoffeePage() {
               await api.coffee.deleteBean(selected.id)
               setPanelOpen(false)
               setSelectedId(null)
-              await loadBeans()
+              await loadCoffee()
             }}
           >
             {t.coffee.deleteBean}
           </button>
+        </aside>
+      )}
+
+      {logPanelOpen && selectedLog && (
+        <aside className="float-panel" role="dialog" aria-label={t.coffee.logs.detail}>
+          <div className="row row--between" style={{ marginBottom: 14 }}>
+            <span className="overline" style={{ margin: 0 }}>{t.coffee.logs.detail}</span>
+            <button
+              className="button button--ghost"
+              aria-label={t.coffee.closeDetail}
+              onClick={() => setLogPanelOpen(false)}
+            >
+              ✕
+            </button>
+          </div>
+
+          {selectedLog.imagePath && (
+            <img
+              className="coffee-log-detail__image"
+              src={api.records.mediaUrl(selectedLog.imagePath)}
+              alt=""
+            />
+          )}
+
+          <h2 className="detail-title">{selectedLog.name || t.coffee.logs.untitled}</h2>
+          <div className="detail-meta">
+            {selectedLog.drinkType && <span>{t.coffee.logs.drinkType[selectedLog.drinkType]}</span>}
+            {selectedLog.placeName && <span>{selectedLog.placeName}</span>}
+            <span>{formatDateTime(selectedLog.tastedAt)}</span>
+          </div>
+
+          {selectedLog.flavorNotes && (
+            <div className="float-panel__section">
+              <span className="overline">{t.coffee.logs.flavorNotes}</span>
+              <p className="detail-note">{selectedLog.flavorNotes}</p>
+            </div>
+          )}
+          {selectedLog.notes && (
+            <div className="float-panel__section">
+              <span className="overline">{t.coffee.logs.notes}</span>
+              <p className="detail-note">{selectedLog.notes}</p>
+            </div>
+          )}
+
+          <div className="hairline" />
+          <div className="row row--between">
+            <button className="button" onClick={() => setEditingLog(true)}>
+              {t.coffee.logs.edit}
+            </button>
+            <button
+              className="button button--danger"
+              onClick={async () => {
+                const confirmed = await confirmAction({
+                  title: t.coffee.logs.confirmDeleteTitle(selectedLog.name || t.coffee.logs.untitled),
+                  description: t.coffee.logs.confirmDeleteBody,
+                  confirmLabel: t.coffee.logs.delete,
+                  cancelLabel: t.common.cancel,
+                  tone: 'danger'
+                })
+                if (!confirmed) return
+                await api.coffee.deleteCoffeeLog(selectedLog.id)
+                setLogPanelOpen(false)
+                setSelectedLogId(null)
+                await loadCoffee()
+              }}
+            >
+              {t.coffee.logs.delete}
+            </button>
+          </div>
         </aside>
       )}
 
@@ -353,7 +550,7 @@ export function CoffeePage() {
             onSubmit={async (draft) => {
               await api.coffee.createBean(draft)
               setCreatingBean(false)
-              await loadBeans()
+              await loadCoffee()
             }}
           />
         </Modal>
@@ -383,7 +580,34 @@ export function CoffeePage() {
             onSubmit={async (draft) => {
               await api.coffee.updateBean(selected.id, draft)
               setEditingBean(false)
-              await loadBeans()
+              await loadCoffee()
+            }}
+          />
+        </Modal>
+      )}
+
+      {creatingLog && (
+        <Modal title={t.coffee.logs.form.title} onClose={() => setCreatingLog(false)} width="lg">
+          <CoffeeLogForm
+            onCancel={() => setCreatingLog(false)}
+            onSubmit={async (draft) => {
+              await api.coffee.createCoffeeLog(draft)
+              setCreatingLog(false)
+              await loadCoffee()
+            }}
+          />
+        </Modal>
+      )}
+
+      {editingLog && selectedLog && (
+        <Modal title={t.coffee.logs.form.editTitle} onClose={() => setEditingLog(false)} width="lg">
+          <CoffeeLogForm
+            log={selectedLog}
+            onCancel={() => setEditingLog(false)}
+            onSubmit={async (draft) => {
+              await api.coffee.updateCoffeeLog(selectedLog.id, draft)
+              setEditingLog(false)
+              await loadCoffee()
             }}
           />
         </Modal>
@@ -513,6 +737,167 @@ function BeanForm(props: {
   )
 }
 
+function CoffeeLogForm(props: {
+  log?: CoffeeLog
+  onCancel: () => void
+  onSubmit: (draft: CoffeeLogDraft) => Promise<void>
+}) {
+  const { t } = useI18n()
+  const { log } = props
+  const [name, setName] = useState(log?.name ?? '')
+  const [drinkType, setDrinkType] = useState<CoffeeLog['drinkType']>(log?.drinkType ?? '')
+  const [placeName, setPlaceName] = useState(log?.placeName ?? '')
+  const [tastedAt, setTastedAt] = useState(toDateTimeInput(log?.tastedAt ?? Date.now()))
+  const [flavorNotes, setFlavorNotes] = useState(log?.flavorNotes ?? '')
+  const [notes, setNotes] = useState(log?.notes ?? '')
+  const [imagePath, setImagePath] = useState<string | null>(log?.imagePath ?? null)
+  const [importing, setImporting] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function chooseImage(): Promise<void> {
+    setImporting(true)
+    setError(null)
+    try {
+      const imported = await api.records.importImage()
+      if (imported) setImagePath(imported.fileName)
+    } catch (cause) {
+      setError((cause as Error).message)
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  return (
+    <form
+      className="stack"
+      onSubmit={async (event) => {
+        event.preventDefault()
+        const trimmed = name.trim()
+        if (!trimmed) {
+          setError(t.coffee.logs.form.nameRequired)
+          return
+        }
+        setBusy(true)
+        setError(null)
+        try {
+          const at = new Date(tastedAt).getTime()
+          await props.onSubmit({
+            name: trimmed,
+            drinkType,
+            placeName: placeName.trim(),
+            tastedAt: Number.isFinite(at) ? at : Date.now(),
+            flavorNotes,
+            notes,
+            imagePath
+          })
+        } catch (cause) {
+          setError((cause as Error).message)
+          setBusy(false)
+        }
+      }}
+    >
+      <div className="field">
+        <label>{t.coffee.logs.form.name}</label>
+        <input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder={t.coffee.logs.form.namePlaceholder}
+          autoFocus
+        />
+      </div>
+
+      <div className="field-row">
+        <div className="field">
+          <label>{t.coffee.logs.form.drinkType}</label>
+          <select
+            value={drinkType}
+            onChange={(event) => setDrinkType(event.target.value as CoffeeLog['drinkType'])}
+          >
+            <option value="">{t.coffee.logs.form.drinkTypeNone}</option>
+            {COFFEE_DRINK_TYPES.map((type) => (
+              <option key={type} value={type}>
+                {t.coffee.logs.drinkType[type]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>{t.coffee.logs.form.placeName}</label>
+          <input
+            value={placeName}
+            onChange={(event) => setPlaceName(event.target.value)}
+            placeholder={t.coffee.logs.form.placePlaceholder}
+          />
+        </div>
+      </div>
+
+      <div className="field">
+        <label>{t.coffee.logs.form.tastedAt}</label>
+        <input
+          type="datetime-local"
+          value={tastedAt}
+          onChange={(event) => setTastedAt(event.target.value)}
+        />
+      </div>
+
+      <div className="field">
+        <label>{t.coffee.logs.form.flavorNotes}</label>
+        <textarea
+          value={flavorNotes}
+          onChange={(event) => setFlavorNotes(event.target.value)}
+          placeholder={t.coffee.logs.form.flavorPlaceholder}
+        />
+      </div>
+
+      <div className="field">
+        <label>{t.coffee.logs.form.notes}</label>
+        <textarea
+          value={notes}
+          onChange={(event) => setNotes(event.target.value)}
+          placeholder={t.coffee.logs.form.notesPlaceholder}
+        />
+      </div>
+
+      <div className="field">
+        <label>{t.coffee.logs.form.image}</label>
+        {imagePath ? (
+          <div className="coffee-log-form__image">
+            <img src={api.records.mediaUrl(imagePath)} alt="" />
+            <div className="row">
+              <button type="button" className="button" onClick={() => void chooseImage()} disabled={importing}>
+                {t.coffee.logs.form.changeImage}
+              </button>
+              <button type="button" className="button button--ghost" onClick={() => setImagePath(null)}>
+                {t.coffee.logs.form.removeImage}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="button"
+            onClick={() => void chooseImage()}
+            disabled={importing}
+          >
+            {t.coffee.logs.form.chooseImage}
+          </button>
+        )}
+      </div>
+
+      {error && <div className="error">{error}</div>}
+      <div className="dialog-actions">
+        <button className="button" type="button" onClick={props.onCancel}>
+          {t.common.cancel}
+        </button>
+        <button className="button button--primary" type="submit" disabled={busy || importing}>
+          {busy ? t.common.saving : t.coffee.logs.form.save}
+        </button>
+      </div>
+    </form>
+  )
+}
+
 function BrewForm(props: {
   beanId: string
   onCancel: () => void
@@ -613,6 +998,23 @@ function BrewForm(props: {
       </div>
     </form>
   )
+}
+
+/** `datetime-local` 需要本地时间字符串，不能用 UTC 的 toISOString。 */
+function toDateTimeInput(value: number): string {
+  const date = new Date(value)
+  const pad = (n: number): string => `${n}`.padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function formatDateTime(value: number): string {
+  return new Date(value).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
 }
 
 function formatSeconds(seconds: number): string {

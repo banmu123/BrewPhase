@@ -6,7 +6,7 @@ import {
 } from "../mcp-oauth/discovery.js";
 
 /**
- * OAuth Discovery 路由（Phase 1.3.1-C3c-1）。
+ * OAuth Discovery 路由。
  *
  * 只在 MCP OAuth **已启用**时注册（`resolveMcpOAuthEnablement()`，见 app.ts）。
  * 未启用时这三条路由根本不存在——不能对外声明一个实际不可用的授权服务器。

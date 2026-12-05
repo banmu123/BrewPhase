@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type React from 'react'
-import { Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Text } from 'react-konva'
+import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Text } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
 import type {
   Canvas,
+  CanvasActivityEvent,
+  CanvasActivityMove,
+  CanvasEdge,
   CanvasJourney,
   CanvasJourneyPlacement,
   CanvasNote,
@@ -16,11 +19,23 @@ import type {
   RecordItem
 } from '@shared/contracts'
 import { screenToWorld, zoomAt, CANVAS_LIMITS } from '@shared/contracts'
-import { embedURL } from '@shared/link-embed'
+import {
+  canvasPlaybackSource,
+  resolveCanvasPlayback,
+  type CanvasPlaybackInput,
+  type CanvasPlaybackPlan
+} from '@shared/canvas-playback'
 import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
+import { getCanvasEdgeGeometry } from '@shared/domain/canvas-edge-geometry'
+import { linkCoverHeight } from '@shared/domain/canvas-card-layout'
+import { liveDrag } from './canvas-live-drag'
+import { edgePulses, prefersReducedMotion, pulseDots, pulsePhase } from './canvas-edge-pulse'
+import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
-import { previewFileFor } from './canvas-thumbnail-model'
+import { pickerCoverURL, previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
+import { useEmbedHostOrigin } from '../../shared/use-embed-host-origin'
+import { recordCoverURL } from '@shared/remote-image'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../app/store'
 import { refreshThemeColors, themeColors } from '../../shared/tokens'
@@ -70,12 +85,40 @@ const PEN_COLORS = ['#30372f', '#849779', '#97765a', '#9a9f97', '#a8503f']
 const NOTE_COLORS = ['#f6f2df', '#e3e9df', '#e8ebe5', '#f7e8df']
 const PICKER_PAGE = 60
 
-/** 某个节点能否播放、走哪条路径（对标 iOS CanvasNodeCard.canPlay）。 */
+/** 节点播放解析的输入（record* 字段 → 纯函数入参的唯一转换点）。 */
+function playbackInputOf(node: CanvasNodeWithRecord): CanvasPlaybackInput {
+  return {
+    carrier: node.recordCarrier,
+    mediaPath: node.recordMediaPath,
+    provider: node.recordProvider,
+    platformContentId: node.recordPlatformContentID,
+    urlString: node.recordURLString
+  }
+}
+
+/**
+ * 节点可用的远程封面（与 Records 列表同一个函数：记录字段优先，YouTube
+ * 用官方缩略图兜底）。没有本地预览文件时卡片用它，避免只剩一块空占位。
+ */
+function coverURLOf(node: CanvasNodeWithRecord): string | null {
+  return recordCoverURL({
+    thumbnailUrl: node.recordThumbnailURL,
+    provider: node.recordProvider,
+    platformContentId: node.recordPlatformContentID,
+    urlString: node.recordURLString
+  })
+}
+
+/**
+ * 某个节点能否播放、走哪条路径（对标 iOS CanvasNodeCard.canPlay）。
+ *
+ * 与播放面共用 `resolveCanvasPlayback`：显示播放入口和真正产出播放地址
+ * 是同一个判定，不会出现「badge 在、点开黑框」。YouTube 的 EmbedHost
+ * 包装页只在生成 src 时介入（`canvasPlaybackSource`），不影响可播判定。
+ */
 function playbackOf(node: CanvasNodeWithRecord): 'local' | 'embed' | null {
-  if (node.recordCarrier === 'video' && node.recordMediaPath) return 'local'
-  const embed = embedURL(node.recordProvider, node.recordPlatformContentID)
-  if ((node.recordCarrier === 'video' || node.recordCarrier === 'link') && embed) return 'embed'
-  return null
+  const plan = resolveCanvasPlayback(playbackInputOf(node))
+  return plan.kind === 'none' ? null : plan.kind
 }
 
 /** 全部内容的世界坐标矩形（节点 + 便签 + 笔迹逐点）：装窗计算的唯一输入。 */
@@ -158,10 +201,11 @@ export function CanvasPage() {
 
   // ===== Workspace =====
   const [nodes, setNodes] = useState<CanvasNodeWithRecord[]>([])
+  const [edges, setEdges] = useState<CanvasEdge[]>([])
   const [notes, setNotes] = useState<CanvasNote[]>([])
   const [strokes, setStrokes] = useState<CanvasStroke[]>([])
   /**
-   * 画布上的 Journey（R6-4.1）：与 `nodes` 并列的另一类内容。
+   * 画布上的 Journey：与 `nodes` 并列的另一类内容。
    * **不是** CanvasNode——Journey 有自己的领域表，这里只是同屏展示。
    */
   const [journeys, setJourneys] = useState<CanvasJourney[]>([])
@@ -191,10 +235,33 @@ export function CanvasPage() {
   const [playingNodeId, setPlayingNodeId] = useState<string | null>(null)
   /** 右键菜单（DOM，fixed 定位）。 */
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null)
+  /** 手动连线：从节点锚点拖出的进行中连线（起点与当前指针都是世界坐标）。 */
+  const [linkDrag, setLinkDrag] = useState<{
+    fromNodeId: string
+    fromX: number
+    fromY: number
+    x: number
+    y: number
+  } | null>(null)
+  /** 拖到目标节点后、建边前待确认的关系标签。 */
+  const [linkLabelDraft, setLinkLabelDraft] = useState<{
+    fromNodeId: string
+    toNodeId: string
+    value: string
+  } | null>(null)
+  /** 选中的连线：高亮 + Delete / ✕ 删除。 */
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
+  /** 悬停中的节点（连线锚点的显示条件）。 */
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   /** 画布备注编辑态（node-panel 内）。 */
   const [annotationDraft, setAnnotationDraft] = useState<{ id: string; value: string } | null>(null)
   /** 内容加载状态：失败不是空画布——保留上一份内容 + 横幅重试。 */
   const [loadState, setLoadState] = useState<LoadState>('loading')
+
+  // 关系流动脉冲（Phase 1）：只在真实 edge_created 后短暂存在。
+  // activeCount 是纯读快照：脉冲开始/结束各触发一次重渲染，ticker 的逐帧
+  // 版本推进不会改变这个数字，因此不会每帧重渲染整页。
+  const activePulseCount = useSyncExternalStore(edgePulses.subscribe, () => edgePulses.activeCount())
 
   // ===== Picker（分页 + 多选）=====
   const [pickerRecords, setPickerRecords] = useState<RecordItem[]>([])
@@ -202,7 +269,7 @@ export function CanvasPage() {
   const [pickerLoading, setPickerLoading] = useState(false)
   const [pickerLoadingMore, setPickerLoadingMore] = useState(false)
   const [pickerSearch, setPickerSearch] = useState('')
-  /** 可加入画布的 Journey 清单（R6-4.1 §4.2 的画布内选择面板）。 */
+  /** 可加入画布的 Journey 清单（§4.2 的画布内选择面板）。 */
   const [pickerJourneys, setPickerJourneys] = useState<JourneyCard[]>([])
   const [pickerJourneyBusy, setPickerJourneyBusy] = useState<string | null>(null)
   const [pickerCarrier, setPickerCarrier] = useState<'all' | 'image' | 'video' | 'link' | 'text'>('all')
@@ -220,6 +287,8 @@ export function CanvasPage() {
   const [wrapElement, setWrapElement] = useState<HTMLDivElement | null>(null)
   const panRef = useRef<{ pointerX: number; pointerY: number; offsetX: number; offsetY: number } | null>(null)
   const spaceRef = useRef(false)
+  /** 悬停清除定时器：锚点长在节点边界上，指针离开卡片时要延迟卸载才够得着。 */
+  const hoverTimer = useRef(0)
   const saveTimer = useRef(0)
   const pickerSeq = useRef(0)
   /** 内容加载请求序号：只有最新一次请求可以更新页面（防跨画布竞态）。 */
@@ -229,6 +298,24 @@ export function CanvasPage() {
     carrier: 'all',
     offset: 0
   })
+  /**
+   * 节点拖拽的实时坐标走 liveDrag store（内存临时态，见 canvas-live-drag.ts）。
+   * 这两个 ref 只服务于「保存失败回滚」的竞态守卫：
+   * - activeDrags：正在拖拽中的节点——第二次拖拽进行中时，第一次拖拽迟到的
+   *   保存失败**不得**触发 setNodes 回滚（否则 Konva 节点会在拖拽中跳位）。
+   * - dragSeq：每个节点 dragend 的序号——失败回滚只认「自己仍是最新一次
+   *   dragend 且该节点已不在拖拽中」，迟到的失败静默放弃。
+   */
+  const activeDrags = useRef(new Set<string>())
+  const dragSeq = useRef(new Map<string, number>())
+  /**
+   * Canvas Activity（Phase 1）：MCP 写操作的事件流（新→旧保序，上限 50）。
+   * 实时推送 + 打开画布时补拉 Main 内存缓存（去重合并）。
+   */
+  const [activityEvents, setActivityEvents] = useState<CanvasActivityEvent[]>([])
+  const [activityOpen, setActivityOpen] = useState(false)
+  /** AI 自动布局过渡：同一时间至多一个在跑，新事件取消旧的。 */
+  const arrangeTween = useRef<{ frame: number; moves: CanvasActivityMove[] } | null>(null)
 
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null
   const selectedNote = notes.find((note) => note.id === selectedNoteId) ?? null
@@ -236,6 +323,145 @@ export function CanvasPage() {
   const selectedJourney =
     journeys.find((item) => item.placement.journey_id === selectedJourneyId) ?? null
   const addedRecordIds = useMemo(() => new Set(nodes.map((node) => node.recordID)), [nodes])
+
+  /** 悬停节点：立即显示、延迟清除——锚点在节点边界上，指针离开卡片时不能立刻卸载。 */
+  const hoverNode = useCallback((id: string | null) => {
+    window.clearTimeout(hoverTimer.current)
+    if (id) {
+      setHoveredNodeId(id)
+      return
+    }
+    hoverTimer.current = window.setTimeout(() => setHoveredNodeId(null), 220)
+  }, [])
+
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
+
+  // 卸载兜底：清掉拖拽临时坐标与 pending RAF（正常路径 dragend 已逐个 clear）。
+  useEffect(
+    () => () => {
+      liveDrag.clearAll()
+      edgePulses.clearAll()
+      if (arrangeTween.current) {
+        cancelAnimationFrame(arrangeTween.current.frame)
+        arrangeTween.current = null
+      }
+    },
+    []
+  )
+
+  /**
+   * AI 自动布局过渡（nodes_arranged）：事件里的 from/to 都是数据库真实坐标。
+   * React state 直接落到目标（最终状态永远等于数据库），过渡期间用 liveDrag
+   * 的临时坐标逐帧覆盖——节点（按节点订阅）与关联边（整层订阅）读同一来源，
+   * 全程跟随；结束清除临时态，画面即为目标位置。350~600ms ease-in-out。
+   */
+  const runArrangeTransition = useCallback((moves: CanvasActivityMove[]) => {
+    if (prefersReducedMotion()) return // 减少动效：直接落位（state 已是目标），不做运动
+    if (arrangeTween.current) {
+      cancelAnimationFrame(arrangeTween.current.frame)
+      arrangeTween.current = null
+    }
+    const duration = Math.min(600, 350 + moves.length * 12)
+    const easeInOut = (t: number): number => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2)
+    const startAt = performance.now()
+    const tween = { frame: 0, moves }
+    arrangeTween.current = tween
+    // 起点：该节点当前临时位置（连续两次布局不闪跳），否则事件里的 from
+    const fromPositions = new Map(
+      moves.map((move) => [move.nodeId, liveDrag.getNodeSnapshot(move.nodeId) ?? { x: move.fromX, y: move.fromY }])
+    )
+    const step = (): void => {
+      if (arrangeTween.current !== tween) return // 已被新事件取代
+      const now = performance.now()
+      const t = Math.min(1, (now - startAt) / duration)
+      const eased = easeInOut(t)
+      for (const move of tween.moves) {
+        if (activeDrags.current.has(move.nodeId)) continue // 用户正在手动拖：不打架
+        const from = fromPositions.get(move.nodeId) ?? { x: move.fromX, y: move.fromY }
+        liveDrag.set(
+          move.nodeId,
+          from.x + (move.toX - from.x) * eased,
+          from.y + (move.toY - from.y) * eased
+        )
+      }
+      if (t < 1) {
+        tween.frame = requestAnimationFrame(step)
+      } else {
+        for (const move of tween.moves) {
+          if (!activeDrags.current.has(move.nodeId)) liveDrag.clear(move.nodeId)
+        }
+        arrangeTween.current = null
+      }
+    }
+    tween.frame = requestAnimationFrame(step)
+  }, [])
+
+  /**
+   * Activity 订阅（仅 workspace + 当前画布）：实时推送驱动面板与动画；
+   * 打开时补拉 Main 内存缓存（只读当前画布、去重合并），错过页面没开的事件
+   * 也能在面板里看到，但**不为缓存事件补放动画**——动画只属于刚刚发生的操作。
+   */
+  useEffect(() => {
+    if (view !== 'workspace' || !activeId) return
+    const unsubscribe = api.canvas.onActivity((event) => {
+      if (event.canvasId !== activeId) return
+      setActivityEvents((current) => [...current, event].slice(-50))
+      if (event.operation.kind === 'edge_created') {
+        edgePulses.start(event.operation.edgeId)
+      }
+      if (event.operation.kind === 'nodes_arranged') {
+        runArrangeTransition(event.operation.moves)
+      }
+    })
+    void api.canvas
+      .recentActivity(activeId)
+      .then((recent) => {
+        setActivityEvents((current) => {
+          const seen = new Set(current.map((item) => item.eventId))
+          return [...current, ...recent.filter((item) => !seen.has(item.eventId))].slice(-50)
+        })
+      })
+      .catch(() => undefined)
+    return () => unsubscribe()
+  }, [view, activeId, runArrangeTransition])
+
+  /** 世界坐标命中的节点（从最上层往下找；excludeId 排除拖拽起点自身）。 */
+  const nodeAtWorld = (x: number, y: number, excludeId?: string): CanvasNodeWithRecord | null => {
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      const node = nodes[index]
+      if (node.id === excludeId) continue
+      if (
+        x >= node.positionX &&
+        x <= node.positionX + node.width &&
+        y >= node.positionY &&
+        y <= node.positionY + node.height
+      ) {
+        return node
+      }
+    }
+    return null
+  }
+
+  /** 收线：落在另一个节点上就建边（已有连线则改为选中），落在空白处取消。 */
+  const finishLinkDrag = (pointer: { x: number; y: number } | null) => {
+    const drag = linkDrag
+    setLinkDrag(null)
+    if (!drag || !pointer || !active) return
+    const fromNodeId = drag.fromNodeId
+    const world = screenToWorld(pointer, viewport)
+    const target = nodeAtWorld(world.x, world.y, fromNodeId)
+    if (!target) return
+    const existing = edges.find(
+      (edge) =>
+        (edge.fromNodeID === fromNodeId && edge.toNodeID === target.id) ||
+        (edge.fromNodeID === target.id && edge.toNodeID === fromNodeId)
+    )
+    if (existing) {
+      setSelectedEdgeId(existing.id) // 已经连过：选中这条边，不重复建
+      return
+    }
+    setLinkLabelDraft({ fromNodeId, toNodeId: target.id, value: t.canvas.link.defaultLabel })
+  }
 
   const openRecord = useAppStore((state) => state.openRecord)
   const openRecordId = useAppStore((state) => state.openRecordId)
@@ -290,17 +516,19 @@ export function CanvasPage() {
     const seq = ++loadSeq.current
     if (!silent) setLoadState('loading')
     try {
-      const [nextNodes, nextNotes, nextStrokes, nextJourneys] = await Promise.all([
+      const [nextNodes, nextNotes, nextStrokes, nextJourneys, nextEdges] = await Promise.all([
         api.canvas.nodes(canvasId),
         api.canvas.notes(canvasId),
         api.canvas.strokes(canvasId),
-        api.canvas.journeys(canvasId)
+        api.canvas.journeys(canvasId),
+        api.canvas.edges(canvasId)
       ])
       if (seq !== loadSeq.current) return // 过期响应：丢弃
       setNodes(nextNodes)
       setNotes(nextNotes)
       setStrokes(nextStrokes)
       setJourneys(nextJourneys)
+      setEdges(nextEdges)
       // 注意：这里**不清** Journey 选中——loadContent 在每次写入后也会
       // silent 重取（保存笔记、建连、挪分组都会走到），清了会把刚打开的
       // Inspector 关掉。换画布时的清态由 [activeId] 的 effect 负责。
@@ -311,6 +539,40 @@ export function CanvasPage() {
       setLoadState('error')
     }
   }, [])
+
+  /** 删除一条手动连线（removeEdge 幂等；失败以数据库为准回读）。 */
+  const removeEdgeById = useCallback(
+    async (edgeId: string): Promise<void> => {
+      if (!active) return
+      const edge = edges.find((item) => item.id === edgeId)
+      if (!edge) return
+      try {
+        await withSave(() => api.canvas.removeEdge(active.id, edge.fromNodeID, edge.toNodeID))
+        setEdges((current) => current.filter((item) => item.id !== edgeId))
+        setSelectedEdgeId(null)
+      } catch {
+        await loadContent(active.id, true)
+      }
+    },
+    [active, edges, withSave, loadContent]
+  )
+
+  /** 关系标签确认后建边：同一对节点幂等，只在真新建时把边补进 state。 */
+  const confirmLinkLabel = useCallback(async (): Promise<void> => {
+    const draft = linkLabelDraft
+    if (!draft || !active) return
+    const relationshipType = draft.value.trim() || t.canvas.link.defaultLabel
+    setLinkLabelDraft(null)
+    try {
+      const result = await withSave(() =>
+        api.canvas.createEdge(active.id, draft.fromNodeId, draft.toNodeId, relationshipType)
+      )
+      if (result.created) setEdges((current) => [...current, result.edge])
+      setSelectedEdgeId(result.edge.id)
+    } catch {
+      await loadContent(active.id, true)
+    }
+  }, [linkLabelDraft, active, t, withSave, loadContent])
 
   useEffect(() => {
     void loadCanvases()
@@ -348,6 +610,7 @@ export function CanvasPage() {
     setViewport({ scale: 1, offsetX: 0, offsetY: 0 })
     if (!activeId) {
       setNodes([])
+      setEdges([])
       setNotes([])
       setStrokes([])
       setJourneys([])
@@ -355,6 +618,7 @@ export function CanvasPage() {
       return
     }
     setNodes([])
+    setEdges([])
     setNotes([])
     setStrokes([])
     setJourneys([])
@@ -503,6 +767,11 @@ export function CanvasPage() {
       if (event.code === 'Space') spaceRef.current = true
       if (isTyping(event.target)) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') return
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedEdgeId) {
+        event.preventDefault()
+        void removeEdgeById(selectedEdgeId)
+        return
+      }
       switch (event.key.toLowerCase()) {
         case 'v': setTool('select'); break
         case 'h': setTool('hand'); break
@@ -512,13 +781,15 @@ export function CanvasPage() {
         case '0': fitAll(); break
         case '1': markUserAdjusted(); setViewport((current) => zoomAt(current, 1, { x: size.width / 2, y: size.height / 2 })); break
         case 'escape':
-          if (contextMenu) setContextMenu(null)
+          if (linkLabelDraft) setLinkLabelDraft(null)
+          else if (linkDrag) setLinkDrag(null)
+          else if (contextMenu) setContextMenu(null)
           else if (playingNodeId) setPlayingNodeId(null)
           else if (editingNoteId) setEditingNoteId(null)
           else if (dialog) setDialog(null)
           else if (switcherOpen) setSwitcherOpen(false)
           else if (sidePanel) setSidePanel(null)
-          else { setSelectedNodeId(null); setSelectedNoteId(null); setTool('select') }
+          else { setSelectedNodeId(null); setSelectedNoteId(null); setSelectedEdgeId(null); setTool('select') }
           break
       }
     }
@@ -532,7 +803,7 @@ export function CanvasPage() {
       window.removeEventListener('keyup', onKeyUp)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitAll, size, sidePanel, editingNoteId, dialog, switcherOpen, contextMenu, playingNodeId])
+  }, [fitAll, size, sidePanel, editingNoteId, dialog, switcherOpen, contextMenu, playingNodeId, linkLabelDraft, linkDrag, selectedEdgeId, removeEdgeById])
 
   // MARK: - 写操作
 
@@ -959,6 +1230,8 @@ export function CanvasPage() {
           className={`canvas-wrap canvas-cursor--${tool}`}
           ref={setWrapElement}
           data-viewport={`${viewport.scale},${viewport.offsetX},${viewport.offsetY}`}
+          // 关系脉冲活跃数（0/1/…）：真实 edge_created 才短暂 >0；供样式与 E2E 观察生命周期
+          data-activity-pulse={String(activePulseCount)}
         >
           {active ? (
             <Stage
@@ -991,12 +1264,17 @@ export function CanvasPage() {
                 const pointer = stage.getPointerPosition()
                 if (!pointer) return
                 const onBlank = event.target === stage
+                if (linkDrag) {
+                  setLinkDrag(null) // 连线拖到一半又按下：取消，不进平移/画笔分支
+                  return
+                }
                 const wantPan =
                   spaceRef.current || tool === 'hand' || event.evt.button === 1 || (onBlank && tool === 'select')
                 if (wantPan) {
                   if (onBlank) {
                     setSelectedNodeId(null)
                     setSelectedNoteId(null)
+                    setSelectedEdgeId(null)
                   }
                   markUserAdjusted()
                   panRef.current = {
@@ -1026,6 +1304,7 @@ export function CanvasPage() {
                 if (onBlank) {
                   setSelectedNodeId(null)
                   setSelectedNoteId(null)
+                  setSelectedEdgeId(null)
                 }
               }}
               onMouseMove={(event) => {
@@ -1041,15 +1320,22 @@ export function CanvasPage() {
                   }))
                   return
                 }
+                if (linkDrag) {
+                  const world = screenToWorld(pointer, viewport)
+                  setLinkDrag((current) => (current ? { ...current, x: world.x, y: world.y } : current))
+                  return
+                }
                 if (draft) extendStroke(pointer)
               }}
-              onMouseUp={() => {
+              onMouseUp={(event) => {
                 panRef.current = null
                 void endStroke()
+                if (linkDrag) finishLinkDrag(event.target.getStage()?.getPointerPosition() ?? null)
               }}
               onMouseLeave={() => {
                 panRef.current = null
                 void endStroke()
+                setLinkDrag(null) // 指针离开画布：放弃这次拖拽
               }}
             >
               <Layer listening={false}>
@@ -1083,6 +1369,17 @@ export function CanvasPage() {
                   />
                 )}
               </Layer>
+              {/* 节点关联边画在节点层**之下**：线从卡片中心连出、被卡片盖住，
+                  视觉上就是从卡片边缘出发；拖动节点时 edges 层经 liveDrag
+                  store 逐帧跟随（见 canvas-live-drag.ts），dragend 一次性提交。
+                  点边选中 → Delete / 标签旁 ✕ 删除（手动连线的移除入口）。 */}
+              <CanvasEdgesLayer
+                edges={edges}
+                nodes={nodes}
+                selectedEdgeId={selectedEdgeId}
+                onSelect={setSelectedEdgeId}
+                onRemove={(edge) => void removeEdgeById(edge.id)}
+              />
               <Layer>
                 {nodes.map((node) => (
                   <CanvasNodeShape
@@ -1093,9 +1390,11 @@ export function CanvasPage() {
                     isPlaying={playingNodeId === node.id}
                     onSelect={() => {
                       setSelectedNodeId(node.id)
+                      setSelectedEdgeId(null)
                       setSidePanel('inspector')
                       setAnnotationDraft(null)
                     }}
+                    onHoverChange={(hovered) => hoverNode(hovered ? node.id : null)}
                     onOpenRecord={() => {
                       if (playingNodeId === node.id) return // 播放中点击让给播放器
                       openRecord(node.recordID)
@@ -1114,20 +1413,41 @@ export function CanvasPage() {
                       setSelectedNodeId(node.id)
                       setContextMenu({ nodeId: node.id, x, y })
                     }}
+                    onDragStart={(x, y) => {
+                      activeDrags.current.add(node.id)
+                      // dragstart 即写实时坐标：零移动的拖拽也让关联线对齐真实起点
+                      liveDrag.set(node.id, x, y)
+                    }}
+                    onLiveMove={(x, y) => {
+                      // 拖动中只更新内存临时坐标（rAF 合并），不碰 IPC / 数据库
+                      liveDrag.set(node.id, x, y)
+                    }}
                     onMoved={async (positionX, positionY) => {
                       const previous = { x: node.positionX, y: node.positionY }
+                      const seq = (dragSeq.current.get(node.id) ?? 0) + 1
+                      dragSeq.current.set(node.id, seq)
+                      activeDrags.current.delete(node.id)
+                      // 先清临时坐标（连带取消 pending RAF）再提交最终位置：
+                      // edges 层同一帧只渲染一次最终几何，不闪回旧值
+                      liveDrag.clear(node.id)
                       setNodes((current) =>
                         current.map((item) => (item.id === node.id ? { ...item, positionX, positionY } : item))
                       )
                       try {
                         await withSave(() => api.canvas.moveNode(node.id, positionX, positionY))
                       } catch {
-                        // 失败回滚：节点回到拖动前的世界坐标（保存状态已由 withSave 标 error）
-                        setNodes((current) =>
-                          current.map((item) =>
-                            item.id === node.id ? { ...item, positionX: previous.x, positionY: previous.y } : item
+                        // 失败回滚（数据库是事实来源）：仅当本次 dragend 仍是该节点
+                        // 最新一次、且用户没有开始下一次拖拽时执行——迟到的失败
+                        // 静默放弃，不覆盖第二次拖拽，也不让拖拽中的节点跳位
+                        const isLatest = dragSeq.current.get(node.id) === seq
+                        const stillDragging = activeDrags.current.has(node.id)
+                        if (isLatest && !stillDragging) {
+                          setNodes((current) =>
+                            current.map((item) =>
+                              item.id === node.id ? { ...item, positionX: previous.x, positionY: previous.y } : item
+                            )
                           )
-                        )
+                        }
                       }
                     }}
                     onLiveResize={(width, height) => {
@@ -1182,7 +1502,7 @@ export function CanvasPage() {
                   />
                 ))}
                 {/*
-                  * Journey 分组（R6-4.1）：与普通 Record Node 同一坐标系、
+                  * Journey 分组：与普通 Record Node 同一坐标系、
                   * 同一 Layer，因此能共存、对齐、互相连接。
                   * 拖动只写 `canvas_journey_placements`——sequence 与业务 Edge 不动。
                   */}
@@ -1325,6 +1645,22 @@ export function CanvasPage() {
                   />
                 ))}
               </Layer>
+              {/* 手动连线：节点边缘锚点 + 拖拽预览，画在最上层。
+                  锚点是独立 Layer 里的独立命中区，不挂在节点 Group 下——
+                  节点本身 draggable，锚点若做成子元素拖动会连带整张卡一起走。 */}
+              <CanvasLinkLayer
+                nodes={nodes}
+                anchorNodeId={hoveredNodeId ?? selectedNodeId}
+                linkDrag={linkDrag}
+                targetNodeId={
+                  linkDrag ? (nodeAtWorld(linkDrag.x, linkDrag.y, linkDrag.fromNodeId)?.id ?? null) : null
+                }
+                active={tool === 'select' && playingNodeId === null}
+                onHoverNode={hoverNode}
+                onLinkStart={(nodeId, x, y) =>
+                  setLinkDrag({ fromNodeId: nodeId, fromX: x, fromY: y, x, y })
+                }
+              />
             </Stage>
           ) : (
             <div className="canvas-empty">{t.canvas.workspace.noCanvas}</div>
@@ -1352,7 +1688,20 @@ export function CanvasPage() {
             />
           )}
 
-          {active && tool === 'note' && <div className="canvas-hint">{t.canvas.workspace.noteHint}</div>}
+          {active &&
+            (() => {
+              const hint =
+                tool === 'note'
+                  ? t.canvas.workspace.noteHint
+                  : linkDrag
+                    ? t.canvas.link.dropHint
+                    : selectedEdgeId
+                      ? t.canvas.link.edgeHint
+                      : tool === 'select' && hoveredNodeId && !linkLabelDraft
+                        ? t.canvas.link.dragHint
+                        : null
+              return hint ? <div className="canvas-hint">{hint}</div> : null
+            })()}
 
           <StudioToolbar
             tool={tool}
@@ -1405,6 +1754,39 @@ export function CanvasPage() {
               1:1
             </button>
           </div>
+
+          {/* AI Activity（Phase 1）：MCP 整理操作的事实流。紧凑浮动面板，
+              默认折叠为计数胶囊，不遮挡画布；只显示操作事实，不含 prompt/路径。 */}
+          {active && (
+            <CanvasActivityPanel
+              events={activityEvents}
+              open={activityOpen}
+              onToggle={() => setActivityOpen((current) => !current)}
+              onLocate={(event) => {
+                const operation = event.operation
+                if (operation.kind === 'edge_created' || operation.kind === 'edge_removed') {
+                  setSelectedEdgeId(operation.edgeId)
+                  setSelectedNodeId(null)
+                  setSidePanel(null)
+                } else if (operation.kind === 'node_added' || operation.kind === 'node_annotated') {
+                  setSelectedNodeId(operation.nodeId)
+                  setSelectedEdgeId(null)
+                  setSidePanel('inspector')
+                } else if (operation.kind === 'nodes_arranged') {
+                  const first = operation.moves[0]
+                  if (first) {
+                    setSelectedNodeId(first.nodeId)
+                    setSelectedEdgeId(null)
+                    setSidePanel('inspector')
+                  }
+                } else if (operation.kind === 'note_created') {
+                  setSelectedNoteId(operation.noteId)
+                  setSelectedNodeId(null)
+                  setSelectedEdgeId(null)
+                }
+              }}
+            />
+          )}
 
           {/* 添加记录：独立 Picker（搜索走 records.list 数据库谓词 + 分页 + 多选） */}
           {sidePanel === 'picker' && active && (
@@ -1477,24 +1859,16 @@ export function CanvasPage() {
                         })
                       }}
                     >
-                      {record.carrier === 'text' ? (
-                        <span className="add-card__thumb add-card__thumb--text">
-                          {(record.title || record.summary || record.note || t.canvas.carrier[record.carrier]).slice(0, 2)}
-                        </span>
-                      ) : previewFileFor(record.carrier, record.previewPath, record.mediaPath) ? (
-                        <img
-                          className="add-card__thumb"
-                          src={api.records.mediaUrl(
-                            previewFileFor(record.carrier, record.previewPath, record.mediaPath)!
-                          )}
-                          alt=""
-                          loading="lazy"
-                        />
-                      ) : (
-                        <span className="add-card__thumb add-card__thumb--text">
-                          {record.carrier === 'video' ? '▶' : '↗'}
-                        </span>
-                      )}
+                      <PickerThumb
+                        record={record}
+                        fallback={
+                          record.carrier === 'text'
+                            ? (record.title || record.summary || record.note || t.canvas.carrier[record.carrier]).slice(0, 2)
+                            : record.carrier === 'video'
+                              ? '▶'
+                              : '↗'
+                        }
+                      />
                       <span className="add-card__body">
                         <span className="add-card__title">{record.title || t.canvas.untitledRecord}</span>
                         <span className="add-card__meta">
@@ -1806,6 +2180,16 @@ export function CanvasPage() {
               onConfirm={() => void confirmDialog()}
             />
           )}
+
+          {/* 手动建边的关系标签：拖到目标节点松手后弹出，Enter 确认 */}
+          {linkLabelDraft && (
+            <LinkLabelDialog
+              value={linkLabelDraft.value}
+              onChange={(value) => setLinkLabelDraft((current) => (current ? { ...current, value } : current))}
+              onCancel={() => setLinkLabelDraft(null)}
+              onConfirm={() => void confirmLinkLabel()}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -1831,6 +2215,16 @@ function NodePlaySurface(props: {
   const { node, viewport, wrapElement } = props
   const { t } = useI18n()
   const [, forceTick] = useState(0)
+  // EmbedHost 包装页 origin（异步；与 Records 详情共用同一个 hook / 缓存）。
+  const embedHostOrigin = useEmbedHostOrigin()
+  // 播放器浮在节点上：坐标必须与节点、连线共用同一份临时坐标（liveDrag）——
+  // 手动拖动与 AI 自动布局过渡期间，播放器都不能留在旧位置。
+  const livePosition = useSyncExternalStore(
+    (callback) => liveDrag.subscribeNode(node.id, callback),
+    () => liveDrag.getNodeSnapshot(node.id)
+  )
+  const nodeX = livePosition ? livePosition.x : node.positionX
+  const nodeY = livePosition ? livePosition.y : node.positionY
   // 窗口/容器尺寸变化 → 重取 getBoundingClientRect（fixed 坐标随布局走）。
   // handler 在 effect 内定义一次：add 与 remove 必须是同一个引用。
   useEffect(() => {
@@ -1845,45 +2239,68 @@ function NodePlaySurface(props: {
     }
   }, [wrapElement])
   const rect = wrapElement?.getBoundingClientRect()
-  const left = (rect?.left ?? 0) + node.positionX * viewport.scale + viewport.offsetX
-  const top = (rect?.top ?? 0) + node.positionY * viewport.scale + viewport.offsetY
+  const left = (rect?.left ?? 0) + nodeX * viewport.scale + viewport.offsetX
+  const top = (rect?.top ?? 0) + nodeY * viewport.scale + viewport.offsetY
   const width = node.width * viewport.scale
   const height = node.height * viewport.scale
-  const embed = embedURL(node.recordProvider, node.recordPlatformContentID)
-  const wantsLocal = node.recordCarrier === 'video' && !!node.recordMediaPath
-  // 本地文件加载失败 → 回退 Embed；两者都不可用 → 错误 + 打开来源。
+
+  // 播放计划与 src 走共享纯函数（与 Records 详情同一套 ID 校验 / EmbedHost 规则）。
   const [localFailed, setLocalFailed] = useState(false)
-  const useLocal = wantsLocal && !localFailed
   useEffect(() => {
     setLocalFailed(false)
   }, [node.recordMediaPath])
+  const plan: CanvasPlaybackPlan = resolveCanvasPlayback(playbackInputOf(node), {
+    // 本地视频加载失败 → 跳过本地再解析，允许回退到合法的远程 Embed
+    skipLocal: localFailed
+  })
+  const source = canvasPlaybackSource(plan, embedHostOrigin)
+
+  // 打包版渲染进程是 file://（null origin）：YouTube 直链会被拒播（错误 153）。
+  // 此时必须给明确提示，不能静默留一个黑框。
+  const fileOrigin = typeof window !== 'undefined' && window.location.protocol === 'file:'
+  const needsEmbedHostWarning =
+    plan.kind === 'embed' && plan.provider === 'youtube' && !source?.viaEmbedHost && fileOrigin
 
   let body: React.ReactNode
-  if (useLocal) {
+  if (plan.kind === 'local') {
     body = (
       <video
-        key={node.recordMediaPath ?? 'local'}
-        src={api.records.mediaUrl(node.recordMediaPath!)}
+        key={plan.mediaPath}
+        src={api.records.mediaUrl(plan.mediaPath)}
         controls
         autoPlay
         onError={() => setLocalFailed(true)}
       />
     )
-  } else if (embed) {
+  } else if (source) {
     body = (
-      <iframe
-        src={embed}
-        title={t.canvas.player.videoTitle}
-        allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-        allowFullScreen
-      />
+      <>
+        {needsEmbedHostWarning && (
+          <div className="node-play-surface__hint">
+            <span>{t.canvas.player.fallbackWarning}</span>
+            {plan.kind === 'embed' && node.recordURLString && (
+              <button className="button" onClick={() => window.open(node.recordURLString, '_blank')}>
+                {t.canvas.player.openInBrowser}
+              </button>
+            )}
+          </div>
+        )}
+        <iframe
+          src={source.src}
+          title={t.canvas.player.videoTitle}
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowFullScreen
+          referrerPolicy="strict-origin-when-cross-origin"
+        />
+      </>
     )
   } else {
+    const openURL = plan.kind === 'none' ? plan.openURL : node.recordURLString || null
     body = (
       <div className="node-play-surface__error">
         <span>{t.canvas.player.loadFailed}</span>
-        {node.recordURLString && (
-          <button className="button" onClick={() => window.open(node.recordURLString, '_blank')}>
+        {openURL && (
+          <button className="button" onClick={() => window.open(openURL, '_blank')}>
             {t.canvas.player.openInBrowser}
           </button>
         )}
@@ -1895,6 +2312,8 @@ function NodePlaySurface(props: {
     <div
       className="node-play-surface"
       style={{ left, top, width, height }}
+      data-playback={plan.kind}
+      data-via-embed-host={source?.viaEmbedHost ? '1' : '0'}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
@@ -1968,6 +2387,32 @@ function CanvasDialog(props: {
       />
     </Modal>
   )
+}
+
+/**
+ * 添加记录列表的缩略图：本地预览优先，其次远程封面（og:image / YouTube 官方图）。
+ * 远程图失败时退回文字/箭头占位，不留破图，也不让列表项消失。
+ */
+function PickerThumb(props: { record: RecordItem; fallback: React.ReactNode }) {
+  const [remoteFailed, setRemoteFailed] = useState(false)
+  const localFile = previewFileFor(props.record.carrier, props.record.previewPath, props.record.mediaPath)
+  if (localFile) {
+    return <img className="add-card__thumb" src={api.records.mediaUrl(localFile)} alt="" loading="lazy" />
+  }
+  const remote = remoteFailed ? null : pickerCoverURL(props.record)
+  if (remote) {
+    return (
+      <img
+        className="add-card__thumb"
+        src={remote}
+        alt=""
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setRemoteFailed(true)}
+      />
+    )
+  }
+  return <span className="add-card__thumb add-card__thumb--text">{props.fallback}</span>
 }
 
 // MARK: - 工具栏
@@ -2264,26 +2709,44 @@ function CanvasNodeShape(props: {
   onOpenRecord: () => void
   onTogglePlay: () => void
   onContextMenu: (screenX: number, screenY: number) => void
+  /** 悬停进出（连线锚点的显示条件）；不传则不订阅。 */
+  onHoverChange?: (hovered: boolean) => void
   onMoved: (x: number, y: number) => void | Promise<void>
+  /** 拖拽开始（dragstart，世界坐标）：父级登记拖拽态并初始化实时坐标。 */
+  onDragStart?: (x: number, y: number) => void
+  /** 拖拽进行中（dragmove，世界坐标）：父级写入实时坐标 store，连线每帧跟随。 */
+  onLiveMove?: (x: number, y: number) => void
   onLiveResize?: (width: number, height: number) => void
   onResized?: (width: number, height: number) => void | Promise<void>
 }) {
   const { node, isPlaying } = props
   const { t } = useI18n()
   const playback = playbackOf(node)
-  // 按载体选预览文件（视频本体绝不当图片）；播放中封面不需要再加载。
-  const image = useLocalImage(
-    isPlaying && playback
-      ? null
-      : previewFileFor(node.recordCarrier, node.recordPreviewPath, node.recordMediaPath)
+  // 按节点订阅实时坐标：手动拖动 = Konva 原生拖拽（值相同，重渲染无害）；
+  // AI 自动布局过渡 = 程序化写入（只有移动中的节点逐帧重渲染）。
+  const livePosition = useSyncExternalStore(
+    (callback) => liveDrag.subscribeNode(node.id, callback),
+    () => liveDrag.getNodeSnapshot(node.id)
   )
+  const nodeX = livePosition ? livePosition.x : node.positionX
+  const nodeY = livePosition ? livePosition.y : node.positionY
+  // 按载体选预览文件（视频本体绝不当图片）；播放中封面不需要再加载。
+  const coverDisabled = isPlaying && playback !== null
+  const localImage = useLocalImage(
+    coverDisabled ? null : previewFileFor(node.recordCarrier, node.recordPreviewPath, node.recordMediaPath)
+  )
+  // 没有本地预览（同步来的链接、尚未生成缩略图的视频）→ 用记录自带的远程封面。
+  // Records 列表一直这么显示；Canvas 卡片此前只读本地文件，所以只剩空占位。
+  const remoteCoverURL = coverDisabled || localImage ? null : coverURLOf(node)
+  const remoteImage = useRemoteImage(remoteCoverURL)
+  const image = localImage ?? remoteImage
   const colors = themeColors()
   const radius = 14
 
   return (
     <Group
-      x={node.positionX}
-      y={node.positionY}
+      x={nodeX}
+      y={nodeY}
       draggable={props.draggable}
       onClick={props.onSelect}
       onTap={props.onSelect}
@@ -2296,6 +2759,14 @@ function CanvasNodeShape(props: {
       onContextMenu={(event: KonvaEventObject<PointerEvent>) => {
         event.cancelBubble = true
         props.onContextMenu(event.evt.clientX, event.evt.clientY)
+      }}
+      onMouseEnter={() => props.onHoverChange?.(true)}
+      onMouseLeave={() => props.onHoverChange?.(false)}
+      onDragStart={(event) => {
+        props.onDragStart?.(event.target.x(), event.target.y())
+      }}
+      onDragMove={(event) => {
+        props.onLiveMove?.(event.target.x(), event.target.y())
       }}
       onDragEnd={(event) => {
         void props.onMoved(event.target.x(), event.target.y())
@@ -2334,6 +2805,7 @@ function CanvasNodeShape(props: {
         <LinkCardBody
           node={node}
           image={image}
+          hasCover={image !== null || remoteCoverURL !== null}
           isPlaying={isPlaying}
           canPlay={playback === 'embed'}
           colors={colors}
@@ -2488,6 +2960,8 @@ function MediaCover(props: {
 function LinkCardBody(props: {
   node: CanvasNodeWithRecord
   image: HTMLImageElement | null
+  /** 是否预留封面区：有本地预览或远程封面 URL 时为 true（加载中也不跳版）。 */
+  hasCover: boolean
   isPlaying: boolean
   canPlay: boolean
   colors: ReturnType<typeof themeColors>
@@ -2498,7 +2972,9 @@ function LinkCardBody(props: {
 }) {
   const { node, image, colors } = props
   const { t } = useI18n()
-  const coverHeight = Math.max(56, Math.min(140, node.height * 0.46))
+  // 封面占比与下限/上限统一在 `shared/domain/canvas-card-layout`：渲染与 E2E
+  // 读同一份常量。没有封面时返回 0——**不留空白色块**，正文从顶部排起。
+  const coverHeight = linkCoverHeight(node.height, props.hasCover)
   const bodyTop = coverHeight
   const bodyHeight = node.height - coverHeight
   const host = node.recordSourceName || providerHostOf(node)
@@ -2569,12 +3045,12 @@ function LinkCardBody(props: {
           listening={false}
         />
 
-        {node.recordSummary && bodyHeight > 96 && (
+        {node.recordSummary && bodyHeight > 88 && (
           <Text
             x={13}
             y={bodyTop + 66}
             width={node.width - 26}
-            height={bodyHeight - 66 - noteReserve - 8}
+            height={Math.max(0, bodyHeight - 66 - noteReserve - 8)}
             text={node.recordSummary}
             fontSize={10.5}
             fontFamily={KONVA_FONT}
@@ -2643,7 +3119,7 @@ function LinkCardBody(props: {
           onTogglePlay={props.onTogglePlay}
           node={node}
           small
-          centerY={coverHeight / 2}
+          centerY={coverHeight > 0 ? coverHeight / 2 : undefined}
           colors={colors}
         />
       )}
@@ -2967,6 +3443,328 @@ function DotGrid(props: { width: number; height: number; viewport: CanvasViewpor
   )
 }
 
+/**
+ * 节点关联边层（`canvas_edges`）：二次贝塞尔弧 + 关系标签。
+ * 两端取节点**中心**——线层在节点层之下，中心到中心的线段被卡片盖住两端，
+ * 视觉上就是从卡片边缘连出。可交互：点线或标签选中（hitStrokeWidth 放宽命中），
+ * 选中后点标签旁的 ✕ 或按 Delete 删除。nodes 拖动时父级 state 变化 → 整层重算。
+ */
+function CanvasEdgesLayer(props: {
+  edges: CanvasEdge[]
+  nodes: CanvasNodeWithRecord[]
+  selectedEdgeId: string | null
+  onSelect: (edgeId: string | null) => void
+  onRemove: (edge: CanvasEdge) => void
+}) {
+  const colors = themeColors()
+  // 拖动中的节点实时坐标（rAF 合并的临时快照，见 canvas-live-drag.ts）：
+  // 只订阅这一份外部 store，拖动时只有 edges 层重渲染，节点层不动。
+  const livePositions = useSyncExternalStore(liveDrag.subscribe, liveDrag.getSnapshot)
+  // 关系流动脉冲：订阅**帧版本号**——脉冲期间每帧 +1，本层随之重渲染，
+  // 光点位置用 `pulsePhase(pulse, Date.now())` 现算（见下方 dots）。
+  // 页面级订阅不含逐帧通知，CanvasPage 不会因为动画而整页 setState；
+  // 没有活动脉冲时 ticker 停止，快照不再变化 → 本层零重渲染。
+  useSyncExternalStore(edgePulses.subscribeFrame, edgePulses.getFrameSnapshot)
+  const byId = new Map(props.nodes.map((node) => [node.id, node]))
+  // 光点位置（世界坐标）逐帧写到画布容器上：给 E2E / 调试一个**不读 canvas**
+  // 的观测点。整幅 getImageData 的 readback 会阻塞合成器、把 rAF 掐停（实测踩过）。
+  // 只在脉冲期间存在，普通渲染下只是一次 hasAttribute 检查。
+  const pulseWrap = typeof document !== 'undefined' ? document.querySelector('.canvas-wrap') : null
+  if (pulseWrap?.hasAttribute('data-pulse-dot')) pulseWrap.removeAttribute('data-pulse-dot')
+  return (
+    <Layer>
+      {props.edges.map((edge) => {
+        const from = byId.get(edge.fromNodeID)
+        const to = byId.get(edge.toNodeID)
+        if (!from || !to) return null // 节点已不在画布：跳过，线不悬空
+        // 拖动中的端点用实时坐标覆盖 React state；两端任一在拖即整条边重算
+        const fromLive = livePositions.get(edge.fromNodeID)
+        const toLive = livePositions.get(edge.toNodeID)
+        const geometry = getCanvasEdgeGeometry(
+          fromLive ? { ...from, positionX: fromLive.x, positionY: fromLive.y } : from,
+          toLive ? { ...to, positionX: toLive.x, positionY: toLive.y } : to
+        )
+        if (!geometry) return null // 端点重合（异常数据）：不画
+        const { from: start, to: end, control, label: anchor } = geometry
+        const x1 = start.x
+        const y1 = start.y
+        const x2 = end.x
+        const y2 = end.y
+        const cx = control.x
+        const cy = control.y
+        const lx = anchor.x
+        const ly = anchor.y
+        const label = edge.relationshipType
+        // 宽度粗估（fontSize 10）：宁宽勿窄，标签不截断
+        const labelWidth = Math.max(40, label.length * 9 + 16)
+        const selected = edge.id === props.selectedEdgeId
+        // 二次贝塞尔 → 三次等值转换（C1 = P0 + 2/3(C-P0)，C2 = P2 + 2/3(C-P2)）：
+        // 用 Konva Line 的声明式 bezier，几何与 getCanvasEdgeGeometry 完全一致。
+        const cubic1 = { x: x1 + (2 / 3) * (cx - x1), y: y1 + (2 / 3) * (cy - y1) }
+        const cubic2 = { x: x2 + (2 / 3) * (cx - x2), y: y2 + (2 / 3) * (cy - y2) }
+        // 脉冲（Phase 1）：只在真实 edge_created 后短暂存在；span=0 = reduced-motion 静态强调
+        const pulse = edgePulses.get(edge.id)
+        const emphasized = pulse !== null
+        const phase = pulse ? pulsePhase(pulse, Date.now()) : null
+        const dots = phase !== null ? pulseDots(geometry, phase) : []
+        if (dots.length > 0) {
+          pulseWrap?.setAttribute(
+            'data-pulse-dot',
+            `${Math.round(dots[0].x)},${Math.round(dots[0].y)}`
+          )
+        }
+        return (
+          <Group key={edge.id}>
+            <Line
+              points={[x1, y1, cubic1.x, cubic1.y, cubic2.x, cubic2.y, x2, y2]}
+              bezier
+              stroke={selected ? colors.espresso : colors.roast}
+              strokeWidth={selected ? 2.5 : 1.5}
+              opacity={selected ? 0.95 : 0.6}
+              lineCap="round"
+              // 1.5px 的线点不中：命中带放宽到 14px（世界坐标，随缩放变）
+              hitStrokeWidth={14}
+              onClick={() => props.onSelect(selected ? null : edge.id)}
+              onTap={() => props.onSelect(selected ? null : edge.id)}
+            />
+            <Group
+              onClick={(event) => {
+                event.cancelBubble = true
+                props.onSelect(edge.id)
+              }}
+              onTap={(event) => {
+                event.cancelBubble = true
+                props.onSelect(edge.id)
+              }}
+            >
+              <Rect
+                x={lx - labelWidth / 2}
+                y={ly - 9}
+                width={labelWidth}
+                height={18}
+                cornerRadius={9}
+                fill={colors.canvasNode}
+                stroke={selected || emphasized ? colors.espresso : colors.hairline}
+                strokeWidth={1}
+                opacity={0.96}
+              />
+              <Text
+                x={lx - labelWidth / 2}
+                y={ly - 9}
+                width={labelWidth}
+                height={18}
+                text={label}
+                fontSize={10}
+                fill={selected || emphasized ? colors.espresso : colors.roast}
+                align="center"
+                verticalAlign="middle"
+                listening={false}
+              />
+            </Group>
+            {/*
+              流动脉冲（Phase 1）：双向光点沿真实曲线从中点向两端扩散、淡出。
+              位置由 pulseDots 用共享几何公式计算——缩放/平移/节点移动中始终贴线。
+              listening={false}：纯装饰，绝不挡住节点拖拽或边命中。
+            */}
+            {dots.length > 0 && (
+              <Group listening={false}>
+                {dots.map((dot, dotIndex) => (
+                  <Group key={dotIndex}>
+                    <Circle
+                      x={dot.x}
+                      y={dot.y}
+                      radius={dot.radius}
+                      fill={colors.espresso}
+                      opacity={0.22 * dot.opacity}
+                    />
+                    <Circle
+                      x={dot.x}
+                      y={dot.y}
+                      radius={dot.radius * 0.55}
+                      fill={colors.espresso}
+                      opacity={0.65 * dot.opacity}
+                    />
+                  </Group>
+                ))}
+              </Group>
+            )}
+            {selected && (
+              <Group
+                x={lx + labelWidth / 2 + 7}
+                y={ly}
+                onClick={(event) => {
+                  event.cancelBubble = true
+                  props.onRemove(edge)
+                }}
+                onTap={(event) => {
+                  event.cancelBubble = true
+                  props.onRemove(edge)
+                }}
+              >
+                <Circle radius={8} fill={colors.espresso} />
+                <Text
+                  x={-8}
+                  y={-8}
+                  width={16}
+                  height={16}
+                  text="✕"
+                  fontSize={9}
+                  fill="#ffffff"
+                  align="center"
+                  verticalAlign="middle"
+                  listening={false}
+                />
+              </Group>
+            )}
+          </Group>
+        )
+      })}
+    </Layer>
+  )
+}
+
+/**
+ * 手动连线层（画在节点之上）：悬停 / 选中节点的四边锚点，从锚点拖出虚线预览，
+ * 松手落在另一个节点上就弹出关系标签确认。锚点只在 select 工具且未播放时出现。
+ */
+function CanvasLinkLayer(props: {
+  nodes: CanvasNodeWithRecord[]
+  /** 显示锚点的节点（悬停优先；拖拽中固定为起点）。 */
+  anchorNodeId: string | null
+  linkDrag: { fromNodeId: string; fromX: number; fromY: number; x: number; y: number } | null
+  /** 拖拽指针下的目标节点（高亮提示可落点）。 */
+  targetNodeId: string | null
+  active: boolean
+  onHoverNode: (nodeId: string | null) => void
+  onLinkStart: (nodeId: string, x: number, y: number) => void
+}) {
+  const colors = themeColors()
+  const drag = props.linkDrag
+  const anchorNode =
+    props.active && !drag && props.anchorNodeId
+      ? (props.nodes.find((node) => node.id === props.anchorNodeId) ?? null)
+      : null
+  const target = drag && props.targetNodeId ? (props.nodes.find((node) => node.id === props.targetNodeId) ?? null) : null
+  const anchors: Array<[number, number]> = anchorNode
+    ? [
+        [anchorNode.positionX + anchorNode.width / 2, anchorNode.positionY],
+        [anchorNode.positionX + anchorNode.width, anchorNode.positionY + anchorNode.height / 2],
+        [anchorNode.positionX + anchorNode.width / 2, anchorNode.positionY + anchorNode.height],
+        [anchorNode.positionX, anchorNode.positionY + anchorNode.height / 2]
+      ]
+    : []
+  return (
+    <Layer>
+      {target && (
+        <Rect
+          x={target.positionX - 3}
+          y={target.positionY - 3}
+          width={target.width + 6}
+          height={target.height + 6}
+          cornerRadius={17}
+          stroke={colors.espresso}
+          strokeWidth={2}
+          listening={false}
+        />
+      )}
+      {drag && (
+        <Line
+          points={[drag.fromX, drag.fromY, drag.x, drag.y]}
+          stroke={colors.espresso}
+          strokeWidth={1.5}
+          dash={[6, 5]}
+          lineCap="round"
+          listening={false}
+        />
+      )}
+      {anchorNode &&
+        anchors.map(([x, y]) => (
+          <Group
+            key={`${x}:${y}`}
+            x={x}
+            y={y}
+            onMouseEnter={() => props.onHoverNode(anchorNode.id)}
+            onMouseLeave={() => props.onHoverNode(null)}
+            onMouseDown={() => props.onLinkStart(anchorNode.id, x, y)}
+          >
+            {/* 命中圈 13px 比视觉点大一圈：细线边界上也好抓 */}
+            <Circle radius={13} fill="rgba(255,255,255,0.001)" />
+            <Circle
+              radius={5.5}
+              fill={colors.canvasNode}
+              stroke={colors.espresso}
+              strokeWidth={1.5}
+              listening={false}
+            />
+          </Group>
+        ))}
+    </Layer>
+  )
+}
+
+/** 手动建边前的关系标签确认（Modal + 常用标签快选，Enter 提交）。 */
+function LinkLabelDialog(props: {
+  value: string
+  onChange: (value: string) => void
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const { t } = useI18n()
+  return (
+    <Modal
+      title={t.canvas.link.labelTitle}
+      onClose={props.onCancel}
+      width="sm"
+      footer={
+        <>
+          <button className="button" type="button" onClick={props.onCancel}>
+            {t.common.cancel}
+          </button>
+          <button className="button button--primary" type="button" onClick={props.onConfirm}>
+            {t.common.confirm}
+          </button>
+        </>
+      }
+    >
+      {/*
+        说明文字 → 输入框 → 常用标签：统一用 .stack 的 10px 节奏。
+        此前是裸的 <p className="page-sub"> + <input>：page-sub 的 margin 为 0，
+        说明文字的下沿直接贴着输入框上边框，聚焦光环再往外扩 3px，把最后一行
+        压掉一截（截图里「（最多 64 字符）」被框线穿过）。
+      */}
+      <div className="stack">
+        <p className="page-sub">{t.canvas.link.labelHint}</p>
+        <input
+          value={props.value}
+          autoFocus
+          maxLength={64}
+          placeholder={t.canvas.link.labelPlaceholder}
+          onChange={(event) => props.onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') props.onConfirm()
+          }}
+        />
+        <div className="chips">
+          {LINK_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className="chip"
+              data-active={props.value === preset}
+              onClick={() => props.onChange(preset)}
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/** 手动连线的常用关系标签：与 MCP 侧 link_canvas_nodes 的示例保持同一套词。 */
+const LINK_PRESETS = ['same-source', 'references', 'same-topic', 'same-project']
+
 function useLocalImage(fileName: string | null): HTMLImageElement | null {
   const [image, setImage] = useState<HTMLImageElement | null>(null)
   useEffect(() => {
@@ -2983,5 +3781,31 @@ function useLocalImage(fileName: string | null): HTMLImageElement | null {
       element.onerror = null
     }
   }, [fileName])
+  return image
+}
+
+/**
+ * 远程封面（https，已过 `recordCoverURL` 校验）：加载成功才交给 Konva 绘制，
+ * 失败/离线自然回落平台占位，不影响卡片其它内容。
+ *
+ * 不设 crossOrigin：i.ytimg.com 等 CDN 不保证给 CORS 头，设了反而会被拒；
+ * 画布只把这张图画到屏幕上，不做 toDataURL（画廊缩略图是 DOM 渲染）。
+ */
+function useRemoteImage(url: string | null): HTMLImageElement | null {
+  const [image, setImage] = useState<HTMLImageElement | null>(null)
+  useEffect(() => {
+    if (!url) {
+      setImage(null)
+      return
+    }
+    const element = new window.Image()
+    element.src = url
+    element.onload = () => setImage(element)
+    element.onerror = () => setImage(null)
+    return () => {
+      element.onload = null
+      element.onerror = null
+    }
+  }, [url])
   return image
 }

@@ -150,6 +150,7 @@ struct RootView: View {
 
     @Environment(\.modelContext) private var context
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \Bean.createdAt, order: .reverse) private var beans: [Bean]
     @Query(sort: \Brew.date, order: .reverse) private var brews: [Brew]
     @Query private var rules: [PhaseRule]
@@ -199,6 +200,15 @@ struct RootView: View {
                     performDebugBeanAction(action)
                 }
             }
+
+            // 冷启动拉一次 Desktop 品饮记录：即使本机没有任何编辑，也要能看到
+            // 桌面端新建的内容。syncOnForeground 内部有节流，重复进入不会连发。
+            await SyncManager.shared.syncOnForeground(context: context)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            // 前台恢复：复用同一个 SyncManager，不建第二套同步实例。
+            Task { await SyncManager.shared.syncOnForeground(context: context) }
         }
     }
 
@@ -369,6 +379,10 @@ struct RootView: View {
         case .recordEditor:
             RecordEditorView(carrier: DebugLaunch.recordCarrier ?? .link,
                              initialURL: DebugLaunch.linkURL ?? "")
+        case .coffeeLogEditor:
+            CoffeeLogEditorView()
+        case .coffeeLogDetail:
+            CoffeeLogDetailPreview()
         case .tagManager:
             TagManagerView()
         case .recordDetail:
@@ -444,5 +458,25 @@ struct RootView: View {
             .foregroundStyle(Palette.inkSoft)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.paper)
+    }
+}
+
+/// 详情页截图入口：取最近一条品饮记录直接渲染详情。
+/// 调试专用——生产路径进入详情一律从 Coffee 页的卡片点进去。
+private struct CoffeeLogDetailPreview: View {
+    @Query(sort: \CoffeeLog.tastedAt, order: .reverse) private var logs: [CoffeeLog]
+
+    var body: some View {
+        NavigationStack {
+            if logs.indices.contains(DebugLaunch.coffeeLogIndex) {
+                CoffeeLogDetailView(log: logs[DebugLaunch.coffeeLogIndex])
+            } else {
+                Text("没有品饮记录可以展示")
+                    .font(TypeScale.body)
+                    .foregroundStyle(Palette.inkSoft)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Palette.paper)
+            }
+        }
     }
 }

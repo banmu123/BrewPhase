@@ -2,7 +2,7 @@ import type { AppContext } from "../context.js";
 import { orderMcpScopes } from "./constants.js";
 
 /**
- * Grant → 在线 Desktop 的同步收口（Phase 1.3.1-C2b）。
+ * Grant → 在线 Desktop 的同步收口。
  *
  * ## 它在整条链路里的位置
  *

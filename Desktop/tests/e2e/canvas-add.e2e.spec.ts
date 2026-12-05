@@ -381,11 +381,26 @@ test('画布：链接节点的 Embed 播放（iframe 只由内容 ID 拼白名�
 
   /**
    * Embed 配对验证（顺序无关）：面板显示哪个标题，iframe src 就必须是那条
-   * 记录的 embedURL 产物。两条各验一次——src 只能由内容 ID 拼（安全边界），
+   * 记录的播放地址。两条各验一次——src 只能由内容 ID 拼（安全边界），
    * 绝不是记录里的 watch URL。
+   *
+   * YouTube 走主进程回环 EmbedHost 包装页（错误 153 修复）：打包版渲染进程
+   * 是 file://（null origin），YouTube 会拒播。只有 embed host 未运行时
+   * 才回退官方直链——两条路径都如实断言，不允许静默黑框。
    */
+  const appInfo = await page.evaluate(() => window.brewphase.app.info())
+  // 包装页也 stub（YouTube 现在走 EmbedHost）：断言 iframe 真的加载成功，
+  // 而不只是 src 字符串对——本地包装页同样在 route 的拦截范围内。
+  if (appInfo.embedHostOrigin) {
+    await page.route(`${appInfo.embedHostOrigin}/youtube/**`, (route) =>
+      route.fulfill({ status: 200, body: stub, contentType: 'text/html' })
+    )
+  }
+  const youtubeSrc = appInfo.embedHostOrigin
+    ? `${appInfo.embedHostOrigin}/youtube/dQw4w9WgXcQ`
+    : 'https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0&playsinline=1'
   const EXPECTED_SRC: Record<string, string> = {
-    'Coffee Brewing Basics': 'https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0&playsinline=1',
+    'Coffee Brewing Basics': youtubeSrc,
     'Bilibili 演示': 'https://player.bilibili.com/player.html?bvid=BV1GJ411x7h7&page=1&high_quality=1&danmaku=0'
   }
   for (const title of ['Coffee Brewing Basics', 'Bilibili 演示']) {
@@ -467,7 +482,14 @@ test('画布：本地视频真实播放、生命周期单实例与播放器定�
   await expect(page.locator('.node-play-surface iframe')).toHaveCount(1)
   await expect(page.locator('.node-play-surface video')).toHaveCount(0)
   const embedSrc = await page.locator('.node-play-surface iframe').getAttribute('src')
-  expect(embedSrc).toBe('https://www.youtube.com/embed/aaaaaaaaaaa?rel=0&playsinline=1')
+  // YouTube 走主进程回环 EmbedHost 包装页（错误 153 修复）：打包版 file:// origin
+  // 会被 YouTube 拒播。只有包装页不可用（embed host 未运行）时才回退官方直链。
+  const appInfo = await page.evaluate(() => window.brewphase.app.info())
+  expect(embedSrc).toBe(
+    appInfo.embedHostOrigin
+      ? `${appInfo.embedHostOrigin}/youtube/aaaaaaaaaaa`
+      : 'https://www.youtube.com/embed/aaaaaaaaaaa?rel=0&playsinline=1'
+  )
 
   // 4) Escape 停止播放
   await page.keyboard.press('Escape')

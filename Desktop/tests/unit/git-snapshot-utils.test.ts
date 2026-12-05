@@ -17,7 +17,7 @@ import {
 } from '../../src/main/application/agent-journey/git-snapshot-utils'
 
 /**
- * 纯函数层（R6-4.3.2）：porcelain/ls-files/ls-tree 解析（含特殊文件名）、
+ * 纯函数层：porcelain/ls-files/ls-tree 解析（含特殊文件名）、
  * Myers 差分与 Unified Diff 格式、配额、敏感路径判定、哈希与身份。
  * 这里全部离线构造输入——真实仓库行为由 `git-snapshot-engine.test.ts` 覆盖。
  */
@@ -251,7 +251,7 @@ describe('Myers 差分与 Unified Diff（§八）', () => {
   })
 })
 
-// MARK: - R6-4.3.2.2：mode 解析与 Tree malformed（修复二/三）
+// MARK: - mode 解析与 Tree malformed
 
 describe('porcelain v2 的 mH / mI / mW 解析（修复三）', () => {
   it('type 1 记录：三个 mode 字段与 hash 字段不混', () => {
@@ -402,7 +402,7 @@ describe('ls-tree 记录严格校验（规格 §四）', () => {
   })
 })
 
-// MARK: - R6-4.3.2.4 修复二：mode/type 对应与路径规则（规格 §二）
+// MARK: - 修复二：mode/type 对应与路径规则（规格 §二）
 
 describe('ls-tree mode/type 对应与路径规则（R6-4.3.2.4 §二）', () => {
   const SHA = 'a'.repeat(40)

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /**
- * AI Card Workspace Bridge（Phase 1）：本地工作区 + 卡片绑定 + 文件上下文。
+ * AI Card Workspace Bridge：本地工作区 + 卡片绑定 + 文件上下文。
  *
  * **本地数据铁律**：工作区授权登记与卡片绑定只存本地库，不进 change_log、
  * 不进 iOS 同步协议——这是「这台机器授权过哪些文件夹」的本机事实。

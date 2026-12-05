@@ -39,7 +39,7 @@ import {
 import { AgentJourneyError } from './agent-journey-service'
 
 /**
- * 工作区证据服务（R6-4.3.3 → 收尾 R6-4.3.3.1，P3）：把 R6-4.3.2 的
+ * 工作区证据服务（→ 收尾 ，P3）：把 
  * Git Snapshot Engine 接入 Agent Journey 生命周期，并把结果持久化到本地 SQLite。
  *
  * 边界（继承 P3）：
@@ -53,7 +53,7 @@ import { AgentJourneyError } from './agent-journey-service'
  *   **不接受任何来自 MCP / Renderer / URL 的绝对路径**，也不把
  *   LocalWorkspaceService 的文件读取能力暴露给 Agent。
  *
- * 可靠性不变量（R6-4.3.3.1 的核心验收）——**无论正常完成、采集失败、
+ * 可靠性不变量（的核心验收）——**无论正常完成、采集失败、
  * Workspace 删除、应用退出或重启，都不得把未完成的证据伪装成完整成功，
  * 也不得静默丢失已经发生过的采集尝试**：
  * - **预留**：每个触发入口在入队时同步写一条 `capture_status='pending'` 的
@@ -121,7 +121,7 @@ const ZERO_STATS: { changedFiles: number; insertions: number; deletions: number 
 }
 
 /**
- * 观察窗口是否完整（R6-4.3.4.1 §五）：**manifest 可枚举且没有不可判定文件**
+ * 观察窗口是否完整（§五）：**manifest 可枚举且没有不可判定文件**
  * 才允许 `comparison_status='complete'`。
  *
  * 直接复用引擎既有统计——`manifest_completeness` 与 `stats.undetermined`，
@@ -372,7 +372,7 @@ export class WorkspaceEvidenceService {
   }
 
   /**
-   * 按需读取单文件 Diff Artifact（R6-4.3.4，IPC `agent-journey:evidence:artifact`）。
+   * 按需读取单文件 Diff Artifact（IPC `agent-journey:evidence:artifact`）。
    *
    * 安全边界：
    * - **三元组归属校验**：journey → snapshot → file 逐层核对，只凭 fileId
@@ -986,7 +986,7 @@ function toFileInsert(diff: GitFileDiff): EvidenceFileInsert {
     deletions: diff.deletions,
     lineRanges: null, // Diff Viewer 行定位属 P5
     artifactRef: encodeArtifactRef(diff.artifact), // P4：v1:<kind>:<json>
-    // R6-4.3.4.2：观察确定性直接落引擎真实输出——**不从 artifact 类型反推**
+    // 观察确定性直接落引擎真实输出——**不从 artifact 类型反推**
     //（正文不可展示 ≠ 净变化不可判断；observation='changed' + artifact=unavailable
     // 是合法组合，必须原样持久化）。
     observationStatus: diff.observation,

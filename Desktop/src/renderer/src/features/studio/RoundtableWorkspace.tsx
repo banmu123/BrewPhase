@@ -20,7 +20,7 @@ import { useRoundtableLayoutStore } from './roundtable-layout-store'
 import { useRoundtableStore } from './roundtable-store'
 
 /**
- * 圆桌自由布局工作空间（Phase 4.2）。
+ * 圆桌自由布局工作空间。
  *
  * **原生视图与渲染层的分工**：WebContentsView 是原生视图，永远盖在 DOM
  * 之上——所以每个面板的 DOM 只画「标题栏 + 边框 + 拖拽手柄」，内容区是
@@ -390,7 +390,7 @@ function WorkspacePanel(props: {
         title={t.studio.roundtable.workspaceDragHint}
         onPointerDown={startDrag}
         onDoubleClick={() => {
-          // 焦点模式（Phase 4.3）的预留入口：双击标题栏放大到主工作区。
+          // 焦点模式的预留入口：双击标题栏放大到主工作区。
         }}
       >
         {preview ? (

@@ -36,7 +36,7 @@ import { testWebSocketFactory } from '../helpers/ws-client'
 import fixture from '../../../fixtures/remote-mcp/rotate-v1.json'
 
 /**
- * 设备凭据轮换（Phase 1.2B.2.1）。
+ * 设备凭据轮换。
  *
  * 这一阶段的判据不是「轮换能成功」，而是**旧身份不可能继续被当作有效设备**。
  * 所以这里最重的几条是失败路径：落盘失败、网络结果未知、账户切换、

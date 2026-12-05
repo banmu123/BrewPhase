@@ -2,7 +2,7 @@ import { matchesAllowedHost } from './host-match'
 import type { AIPlatformAdapter, AIPlatformDescriptor } from './types'
 
 /**
- * AI 平台注册中心（Phase 4.2）。
+ * AI 平台注册中心。
  *
  * 职责只有三件事，每件都必须是确定的：
  * 1. **按真实 URL 识别平台**——严格主机名匹配（精确或子域后缀），相似域名

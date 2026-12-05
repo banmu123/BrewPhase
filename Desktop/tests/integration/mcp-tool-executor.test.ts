@@ -290,7 +290,7 @@ describe('CB-11 ~ CB-14 幂等与返回形状', () => {
 })
 
 describe('CB-15 工具清单', () => {
-  it('33 个工具，名称与顺序逐项相等', () => {    expect(TOOL_NAMES).toEqual([
+  it('36 个工具，名称与顺序逐项相等', () => {    expect(TOOL_NAMES).toEqual([
       'search_records',
       'get_record',
       'list_record_tags',
@@ -314,6 +314,9 @@ describe('CB-15 工具清单', () => {
       'create_canvas_note',
       'update_canvas_note',
       'annotate_canvas_node',
+      'link_canvas_nodes',
+      'unlink_canvas_nodes',
+      'arrange_canvas_nodes',
       'get_direction_overview',
       'propose_current_state',
       'propose_direction',
@@ -325,11 +328,11 @@ describe('CB-15 工具清单', () => {
       'list_agent_journeys',
       'get_agent_journey'
     ])
-    expect(TOOL_NAMES).toHaveLength(33)
+    expect(TOOL_NAMES).toHaveLength(36)
   })
 })
 
-/** R6-2：`context` 是必填的可信调用者上下文（这里用 Local 形态）。 */
+/** `context` 是必填的可信调用者上下文（这里用 Local 形态）。 */
 const LOCAL_CONTEXT: ToolExecutionContext = {
   channel: 'local',
   actor: { kind: 'mcp_client', clientId: 'client-test-0000-4000-8000-000000000001' }

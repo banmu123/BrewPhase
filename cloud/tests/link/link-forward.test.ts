@@ -21,7 +21,7 @@ import {
 } from "../helpers/forward.js";
 
 /**
- * Cloud 请求转发端到端（Phase 1.2B.2.2，里程碑 A / B）。
+ * Cloud 请求转发端到端。
  *
  * 全部走**真** WSS + **真** PostgreSQL：被测的是「Cloud 能不能把一条请求
  * 安全地送到正确的设备上，并把它真实的结果拿回来」。用 Mock 替掉任何一端，

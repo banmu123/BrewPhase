@@ -17,7 +17,7 @@ import {
 } from "../../src/mcp-oauth/browser-session.js";
 
 /**
- * 浏览器授权 Cookie（Phase 1.3.1-C1，设计 §5.3）。
+ * 浏览器授权 Cookie。
  *
  * 这一组要证明两件事，缺一不可：
  * 1. **属性正确**——`Path=/mcp/oauth`（不是 `/mcp`）、HttpOnly、SameSite=Lax、

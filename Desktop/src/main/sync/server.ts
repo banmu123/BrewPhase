@@ -5,6 +5,10 @@ import type { Database } from 'better-sqlite3'
 import { NonceStore, sha256, verifyRequest } from './auth'
 import { PairingService } from './pairing-service'
 import { applyBatch, type ApplyResult, type SyncBatch } from './snapshot-importer'
+import {
+  readCoffeeLogChanges,
+  validatePullParams
+} from './coffee-log-changes'
 import { wipeSyncedData } from './wipe'
 import { isSafeMediaName } from '../media/store'
 import {
@@ -46,18 +50,44 @@ function probeFreePort(): Promise<number> {
   })
 }
 
+export type BindFailure = {
+  address: string
+  reason: string
+}
+
+/** 同一地址可能在不同候选端口上各失败一次，只保留最后一次原因。 */
+function dedupeFailures(failures: BindFailure[]): BindFailure[] {
+  const byAddress = new Map<string, string>()
+  for (const failure of failures) byAddress.set(failure.address, failure.reason)
+  return [...byAddress.entries()].map(([address, reason]) => ({ address, reason }))
+}
+
+/** 给用户/日志看的一句话；逐地址明细保留在 failedAddresses。 */
+function summariseStartError(failures: BindFailure[]): string {
+  if (failures.length === 0) return '同步服务无法绑定任何局域网地址'
+  const detail = failures.map((item) => `${item.address}（${item.reason}）`).join('；')
+  return `同步服务无法绑定任何局域网地址：${detail}`
+}
+
 export type SyncServerState = {
   running: boolean
   port: number | null
+  /** 实际监听成功的地址（不是「尝试过」的地址）。 */
   addresses: string[]
+  /** 本次启动绑定失败的地址与原因；全部成功时为空。 */
+  failedAddresses: BindFailure[]
+  /** 启动失败时的可诊断原因；正常运行为 null。 */
+  startError: string | null
 }
 
 export class SyncServer {
-  private servers: HttpsServer[] = []
+  /** 实际在监听的实例与它绑定的地址（成对保存，避免地址列表与实际句柄错位）。 */
+  private entries: Array<{ server: HttpsServer; address: string }> = []
   private readonly pairing = new PairingService()
   private readonly nonces = new NonceStore()
   private activePort: number | null = null
-  private boundAddresses: string[] = []
+  private lastFailures: BindFailure[] = []
+  private lastStartError: string | null = null
 
   constructor(
     private readonly sqlite: Database,
@@ -77,101 +107,170 @@ export class SyncServer {
     return this.pairing.issue()
   }
 
+  /**
+   * 启动监听。
+   *
+   * 关键契约（2026-12-01 修复）：**多网卡互不拖累**。只要有一个地址在同一个
+   * 端口上监听成功，服务就算运行；其余地址的失败原因如实记在
+   * `failedAddresses` 里。以前任一网卡失败会让整个服务起不来——一块 Docker
+   * 或 VPN 网卡就能把 Wi-Fi 一起拖死。
+   *
+   * 端口仍要求全地址统一（§10）：先试首选端口，失败再探测空闲端口；
+   * 每个候选端口只做一次真实绑定尝试，观察到的失败原因累计返回。
+   */
   start(addresses: string[], preferredPort: number): Promise<SyncServerState> {
-    if (this.servers.length > 0) return Promise.resolve(this.stateFor())
-    // 所有发布地址必须共用**同一个端口**（§10）：多网卡各自回落 listen(0)
-    // 会让二维码里的 host/port 组合对不上一部分地址。
-    const targets = addresses.filter((address) => address.length > 0)
+    if (this.entries.length > 0) return Promise.resolve(this.stateFor())
+    const targets = [...new Set(addresses.filter((address) => address.trim().length > 0))]
     if (targets.length === 0) {
-      return Promise.reject(new Error('没有可绑定的局域网地址'))
+      this.lastStartError = '没有可绑定的局域网地址'
+      return Promise.reject(new Error(this.lastStartError))
     }
     type Attempt = { kind: 'fixed'; port: number } | { kind: 'probe' }
-    const attempts: Attempt[] = [{ kind: 'fixed', port: preferredPort }]
+    const attempts: Attempt[] = []
+    if (preferredPort > 0) attempts.push({ kind: 'fixed', port: preferredPort })
     for (let index = 0; index < 5; index += 1) attempts.push({ kind: 'probe' })
 
     const attemptStart = async (): Promise<SyncServerState> => {
       let lastError: Error | null = null
+      const failureHistory: BindFailure[] = []
       for (const attempt of attempts) {
         const port = attempt.kind === 'fixed' ? attempt.port : await probeFreePort()
         try {
-          const { servers, actualPort } = await this.bindAll(port, targets)
-          this.servers = servers
+          const { entries, actualPort, failures } = await this.bindAll(port, targets)
+          this.entries = entries
           this.activePort = actualPort
-          this.boundAddresses = targets
+          this.lastFailures = failures
+          this.lastStartError = null
           this.onChanged()
           return this.stateFor()
         } catch (error) {
           lastError = error as Error
+          failureHistory.push(...this.lastFailures)
         }
       }
-      throw lastError ?? new Error('无法绑定同步服务端口')
+      this.lastFailures = failureHistory.length > 0
+        ? dedupeFailures(failureHistory)
+        : targets.map((address) => ({ address, reason: lastError?.message ?? '绑定失败' }))
+      this.lastStartError = summariseStartError(this.lastFailures)
+      throw new Error(this.lastStartError)
     }
     return attemptStart()
   }
 
   /**
-   * 把全部地址绑到同一个端口；任何一个失败就整体回滚（不留半启动状态）。
-   * 返回实际端口——`preferredPort=0`（OS 分配）场景下 `state.port` 必须是
-   * 内核分配的那个端口，而不是 0。
+   * 把地址绑到同一个端口，**允许部分成功**。
+   *
+   * - 每台实例独立结算：成功进 `entries`，失败进 `failures`，互不影响；
+   * - 至少一台成功就 resolve；一台都没有才 reject（带逐地址原因）；
+   * - 端口以第一台成功的实际端口为准，端口不一致的实例关闭（正常不会发生，
+   *   `port === 0` 的极端调用下才会，宁可少一台也不给手机发错端口）；
+   * - 超时、错误、全部失败三种路径都释放已创建的句柄，不留半启动状态。
    */
-  private bindAll(port: number, targets: string[]): Promise<{ servers: HttpsServer[]; actualPort: number }> {
+  private bindAll(
+    port: number,
+    targets: string[]
+  ): Promise<{
+    entries: Array<{ server: HttpsServer; address: string }>
+    actualPort: number
+    failures: BindFailure[]
+  }> {
     return new Promise((resolve, reject) => {
-      const opened: HttpsServer[] = []
+      const entries: Array<{ server: HttpsServer; address: string }> = []
+      const failures: BindFailure[] = []
+      let pending = targets.length
       let settled = false
-      const fail = (error: Error): void => {
-        if (settled) return
+
+      const settleIfDone = (): void => {
+        pending -= 1
+        if (pending > 0 || settled) return
         settled = true
-        for (const server of opened) server.close()
-        reject(error)
+        if (entries.length === 0) {
+          this.lastFailures = failures
+          reject(new Error(summariseStartError(failures)))
+          return
+        }
+        // 统一端口：以第一台的实际端口为准。
+        const first = entries[0]!.server.address()
+        const actualPort = typeof first === 'object' && first ? first.port : port
+        const consistent: Array<{ server: HttpsServer; address: string }> = []
+        for (const entry of entries) {
+          const address = entry.server.address()
+          const entryPort = typeof address === 'object' && address ? address.port : actualPort
+          if (entryPort === actualPort) {
+            consistent.push(entry)
+          } else {
+            entry.server.close()
+            failures.push({ address: entry.address, reason: `端口不一致（${entryPort} ≠ ${actualPort}）` })
+          }
+        }
+        resolve({ entries: consistent, actualPort, failures })
       }
-      const actualPort = (): number => {
-        const address = opened[0]?.address()
-        return typeof address === 'object' && address ? address.port : port
-      }
-      targets.forEach((address, index) => {
+
+      for (const address of targets) {
         const server = createHttpsServer(
           { key: this.tls.keyPem, cert: this.tls.certPem },
           (request, response) => {
             void this.handle(request, response)
           }
         )
-        opened.push(server)
-        server.on('error', fail)
-        server.listen(port, address, () => {
-          if (settled) return
-          if (opened.every((item) => item.listening)) {
-            settled = true
-            resolve({ servers: opened, actualPort: actualPort() })
+        let finished = false
+        const timer = setTimeout(() => {
+          if (finished) return
+          finished = true
+          failures.push({ address, reason: `绑定 ${port} 超时` })
+          try {
+            server.close()
+          } catch {
+            // 未进入监听状态的 close 会报 ERR_SERVER_NOT_RUNNING，忽略。
           }
+          settleIfDone()
+        }, 2500)
+
+        server.once('error', (error: NodeJS.ErrnoException) => {
+          if (finished) return
+          finished = true
+          clearTimeout(timer)
+          failures.push({ address, reason: error.code ? `${error.code}: ${error.message}` : error.message })
+          try {
+            server.close()
+          } catch {
+            // 同上：没监听成功的实例不需要（也无法）优雅关闭。
+          }
+          settleIfDone()
         })
-        if (index === targets.length - 1) {
-          // 兜底： listen 回调都可能不来（极端系统状态），超时判负。
-          setTimeout(() => {
-            if (settled) return
-            if (opened.every((item) => item.listening)) {
-              settled = true
-              resolve({ servers: opened, actualPort: actualPort() })
-            } else {
-              fail(new Error(`部分地址绑定 ${port} 超时`))
-            }
-          }, 1500)
-        }
-      })
+
+        server.listen(port, address, () => {
+          if (finished) {
+            // 超时后才成功的实例：立刻关掉，不纳入本次结果。
+            server.close()
+            return
+          }
+          finished = true
+          clearTimeout(timer)
+          entries.push({ server, address })
+          settleIfDone()
+        })
+      }
     })
   }
 
   stop(): void {
-    for (const server of this.servers) server.close()
-    this.servers = []
+    for (const entry of this.entries) entry.server.close()
+    this.entries = []
     this.activePort = null
+    // 主动停止不是失败：残留的失败原因不能在关闭后继续显示给用户。
+    this.lastFailures = []
+    this.lastStartError = null
     this.onChanged()
   }
 
   stateFor(): SyncServerState {
     return {
-      running: this.servers.length > 0,
+      running: this.entries.length > 0,
       port: this.activePort,
-      addresses: this.boundAddresses
+      addresses: this.entries.map((entry) => entry.address),
+      failedAddresses: this.lastFailures,
+      startError: this.lastStartError
     }
   }
 
@@ -259,11 +358,26 @@ export class SyncServer {
 
       if (route === 'GET /api/sync/manifest') {
         // iOS 只用它做连通性/版本探针（结果整个丢弃），不给逐表 COUNT。
+        // capabilities 是可选扩展：旧 iOS 客户端解码时忽略未知字段，主版本不变。
         this.touchDevice(device.id)
         return this.json(response, 200, {
           protocolVersion: SYNC_PROTOCOL_VERSION,
-          desktopDeviceId: this.desktopDeviceId
+          desktopDeviceId: this.desktopDeviceId,
+          capabilities: { coffeeLogPull: true }
         })
+      }
+
+      if (route === 'GET /api/sync/changes') {
+        // Desktop → iOS 的可选拉取能力：只返回 coffeeLog，协议主版本仍为 v2。
+        // GET 读路径沿用 Bearer 鉴权（§2：读仅 Bearer），无需 HMAC 写签名。
+        const params = validatePullParams(
+          url.searchParams.get('since'),
+          url.searchParams.get('limit')
+        )
+        if (!params.ok) return this.json(response, 400, { error: params.error })
+        const outcome = readCoffeeLogChanges(this.sqlite, params)
+        this.touchDevice(device.id)
+        return this.json(response, 200, outcome)
       }
 
       if (route === 'POST /api/sync/apply') {

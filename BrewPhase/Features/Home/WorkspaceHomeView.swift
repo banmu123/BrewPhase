@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// 点分区 = 进这个空间的**列表**，不直接开某一条；要直接开某一条，用顶部搜索。
 ///
-/// Gravity Cards（Phase 2）：本视图是重力交互的**唯一驱动方**——三个分区
+/// Gravity Cards：本视图是重力交互的**唯一驱动方**——三个分区
 /// 各一个引擎，但只有这里的一条 `TimelineView` 负责步进。滚动、键盘、
 /// 后台、路由离开都在这里拦截，向下只暴露「引擎 + 输入方向」。
 struct WorkspaceHomeView: View {

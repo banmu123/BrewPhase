@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /**
- * Cloud Account（Phase 1.2）：**Renderer 只能看到这里的 DTO**。
+ * Cloud Account：**Renderer 只能看到这里的 DTO**。
  *
  * 这个文件里刻意没有任何 Token 字段：Access Token / Refresh Token / PKCE
  * verifier 只存在于主进程（内存 + safeStorage 密文），连类型都不给渲染层，

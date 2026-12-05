@@ -462,8 +462,8 @@ enum BackupManager {
 
     /// 偏好段的完整性契约：白名单、键不重复归类、每个键都有交代、值与键类型匹配。
     ///
-    /// 写入端与读取端必须调用同一个实现：曾经写入端默认 `.empty`、
-    /// 读取端却要求「全覆盖」，结果是一份刚写完就必然被拒绝的备份。
+    /// 写入端与读取端必须调用同一个实现：两端默认值不一致会造出一份
+    /// 刚写完就必然被拒绝的备份。
     static func validatePreferences(_ preferences: BackupPreferences) throws {
         let allowed = Set(BackupPreferenceKeys.all)
         let valueKeys = Set(preferences.values.keys)

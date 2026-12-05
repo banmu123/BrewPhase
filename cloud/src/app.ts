@@ -101,12 +101,12 @@ export function createApp(ctx: AppContext): AppHono {
   routeHealth(app, ctx);
   routeOauth(app, ctx);
   routeAuth(app, ctx);
-  // Remote MCP 设备管理（Phase 1.2A）。挂在这里而不是混进 routeAuth：
+  // Remote MCP 设备管理。挂在这里而不是混进 routeAuth：
   // 设备面的路由与账号面的路由有各自的限流桶与错误码域。
   routeMcpDevices(app, ctx);
 
   /**
-   * MCP 浏览器授权（Phase 1.3.1-C2a）。
+   * MCP 浏览器授权。
    *
    * **能力边界，而不是启动边界**：密钥不合格时这组路由根本不注册（404），
    * 而不是「注册了但每个请求 500」，更不是「用临时密钥凑合用」。
@@ -122,7 +122,7 @@ export function createApp(ctx: AppContext): AppHono {
     routeMcpOAuth(app, ctx);
     // Discovery 与授权路由同生共死：未启用的授权服务器不该有元数据。
     routeMcpDiscovery(app, ctx);
-    // `POST /mcp` 数据端点（Phase 1.3.2）：与 MCP OAuth **同一启用边界**——
+    // `POST /mcp` 数据端点：与 MCP OAuth **同一启用边界**——
     // 不允许出现「OAuth 已禁用但 MCP 端点仍存在」（禁用时 /mcp 404）。
     routeMcpHttp(app, ctx);
   } else {
@@ -140,7 +140,7 @@ export interface SweepHandle {
  * 周期清理过期 OAuth Transaction、一次性授权码与过期未确认的设备
  * （测试中可手动调用 sweepOnce）。
  *
- * ## 设备清理的边界（Phase 1.2A）
+ * ## 设备清理的边界
  *
  * 只删 `status='pending'` 且 `expires_at < now` 的行。
  *
@@ -189,7 +189,7 @@ export function startSweep(ctx: AppContext, intervalMs = 60_000): SweepHandle {
       )
       .returning({ id: mcpAuthRequests.id });
     /**
-     * 过期/已兑换的 MCP 授权码（Phase 1.3.1-C2b）。
+     * 过期/已兑换的 MCP 授权码。
      *
      * 授权码只有 60 秒寿命，兑换由 C3 的 `/mcp/oauth/token` 完成（那次是
      * 条件 UPDATE + `consumed_at`）。**没被兑换的**（客户端拿到 code 之后

@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { BrowserDragSessionManager, type DragPoint } from '../../src/main/browser/browser-drag'
 
 /**
- * 主进程拖拽会话（Phase 3 的核心裁判）。
+ * 主进程拖拽会话。
  *
- * 设计背景：真实桌面上渲染层在窗口外收不到可靠的 pointer 事件（Phase 2
- * 「拖不出去」的根因）。会话用可注入的光标读数模拟主进程轮询，验证：
+ * 设计背景：真实桌面上渲染层在窗口外收不到可靠的 pointer 事件
+ * （「拖不出去」的根因）。会话用可注入的光标读数模拟主进程轮询，验证：
  * - 会话单例（一次拖动绝不双开窗口）；
  * - 窗口外松手 → onReleaseOutside；窗口内松手 / 内部投放 → 取消；
  * - 松手位置优先级：轮询光标 > 渲染层兜底坐标；

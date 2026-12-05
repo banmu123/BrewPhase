@@ -7,7 +7,7 @@ import { LocalWorkspaceService } from '../../src/main/application/local-workspac
 import type { AppDomain } from '../../src/main/application/events/application-events'
 
 /**
- * LocalWorkspaceService：授权登记 + 卡片绑定（Phase 1）。
+ * LocalWorkspaceService：授权登记 + 卡片绑定。
  * 真实 SQLite（mkdtemp + openDatabase）验证持久化与规则边界。
  */
 

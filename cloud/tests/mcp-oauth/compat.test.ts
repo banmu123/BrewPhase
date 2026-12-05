@@ -39,7 +39,7 @@ const EXISTING_TABLES = [
 /**
  * 0003 之后**有意**落在既有表上的 schema 变更登记（按表名）。
  * 兼容性测试允许这里的差异，其余任何列/约束/索引变化都要红。
- * - 0006（2026-11-28 安全审计 P1-3）：mcp_devices 加 (user_id, public_key)
+ * - 0006：mcp_devices 加 (user_id, public_key)
  *   部分唯一索引（排除 revoked），把「同公钥查重」下沉为数据库约束。
  */
 const INTRODUCED_INDEXES: Record<string, string[]> = {

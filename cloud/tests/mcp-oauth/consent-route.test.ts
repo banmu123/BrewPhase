@@ -7,7 +7,7 @@ import { hashCsrf } from "../../src/mcp-oauth/authorize-flow.js";
 import { browserBindingHash } from "../../src/mcp-oauth/browser-session.js";
 
 /**
- * `GET /mcp/oauth/consent`（Phase 1.3.1-C2b）。
+ * `GET /mcp/oauth/consent`。
  *
  * 这一组钉的是**「谁能看见同意页」**。它不是「页面渲染得好不好看」——
  * 同意页本身就是授权闸门：能打开它的人，离「拿到该用户的数据访问权」只差
@@ -91,7 +91,7 @@ describe("正常展示", () => {
     const flow = await startConsentFlow(h);
     const html = await (await consent(flow.rid, flow.cookie)).text();
 
-    // R4 起权限说明是卡片里的多行文案（任务书指定）。
+    // R4 起权限说明是卡片里的多行文案。
     expect(html).toContain("读取已保存的记录。");
     expect(html).toContain("读取标题、正文、笔记和标签。");
     expect(html).toContain("读取咖啡豆、烘焙信息。");

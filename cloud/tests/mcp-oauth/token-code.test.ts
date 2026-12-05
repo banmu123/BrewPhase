@@ -15,7 +15,7 @@ import { mcpRefreshTokenHash } from "../../src/mcp-oauth/sessions.js";
 import { verifyMcpAccessToken } from "../../src/mcp-oauth/tokens.js";
 
 /**
- * `POST /mcp/oauth/token` 的 `authorization_code` 分支（Phase 1.3.1-C3a）。
+ * `POST /mcp/oauth/token` 的 `authorization_code` 分支。
  *
  * 这一组盯的是「一枚授权码只能换出一组凭据」：code 被消费、Session 建立、
  * 第一代 Refresh Token 落库，三者要么同时发生，要么都不发生。失败路径统一

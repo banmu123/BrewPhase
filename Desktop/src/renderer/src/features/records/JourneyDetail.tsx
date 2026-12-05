@@ -36,7 +36,7 @@ import {
 import { DiffViewer } from './DiffViewer'
 
 /**
- * Agent Journey 的**完整详情**（R6-4.1 §3.2，R6-4.1.1 §7 精修）。
+ * Agent Journey 的**完整详情**（§3.2）。
  *
  * 一条 Journey 在 Records 中始终是一条完整记录：原始目标 → 全部事件
  * （按 `sequence` 升序）→ 事件间业务关系 → 最终结果 → 用户补充的笔记。
@@ -72,7 +72,7 @@ export function JourneyDetailView(props: {
   >(new Map())
 
   /**
-   * R6-4.3.1.1：已登记工作区的**读取状态**（loading / loaded / failed）。
+   * 已登记工作区的**读取状态**（loading / loaded / failed）。
    *
    * 不能用空数组同时代表「还没加载」「加载失败」和「确实没登记」——
    * 状态机与序号守卫在 `journey-workspace-view.ts`（纯函数，可单测）。
@@ -265,7 +265,7 @@ export function JourneyDetailView(props: {
     [props]
   )
 
-  // MARK: R6-4.3.1 工作区关联（绑定 / 换绑 / 解绑）
+  // MARK: 工作区关联（绑定 / 换绑 / 解绑）
 
   const bindPicked = useCallback(async () => {
     if (!pickedWorkspace) return
@@ -333,7 +333,7 @@ export function JourneyDetailView(props: {
     [evidenceState, detail]
   )
 
-  /** R6-4.3.1：关联状态 + 能否修改的纯函数判定（规则单测覆盖）。 */
+  /** 关联状态 + 能否修改的纯函数判定（规则单测覆盖）。 */
   const workspaceView = journeyWorkspaceView({
     journey: {
       status: journey.status,
@@ -346,7 +346,7 @@ export function JourneyDetailView(props: {
   return (
     <div className="journey-detail">
       {/* ── §7.1 Header：先让人明白「这是一条完整的 Agent 执行记录」 ── */}
-      <div className="row row--between">
+      <div className="row row--between float-panel__header">
         <span className="journey-type-badge">
           <EventGlyph type="outcome" size={13} />
           {t.records.journey.typeLabel}

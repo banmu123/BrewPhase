@@ -5,7 +5,7 @@ import { chatgptAdapter, CHATGPT_ALLOWED_HOSTS } from './platforms/chatgpt'
 import { platformMatcher } from './registry'
 
 /**
- * 平台目录（Phase 4.2）：所有「认识」的 AI 平台都在这里登记。
+ * 平台目录：所有「认识」的 AI 平台都在这里登记。
  *
  * - ChatGPT / Claude：**已适配**（adapter 就绪），是本阶段仅有的两条
  *   真实自动化路径。

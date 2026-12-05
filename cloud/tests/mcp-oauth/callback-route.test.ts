@@ -17,7 +17,7 @@ import { mcpAuthRequests } from "../../src/db/schema.js";
 import { hashProviderSecret } from "../../src/mcp-oauth/authorize-flow.js";
 
 /**
- * `GET /mcp/oauth/callback/:provider`（Phase 1.3.1-C2a）。
+ * `GET /mcp/oauth/callback/:provider`。
  *
  * 三条不可让步的语义：
  * 1. **State 只能被消费一次** —— 重放/并发都只有一个成功；

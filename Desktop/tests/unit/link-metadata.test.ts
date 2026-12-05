@@ -104,9 +104,9 @@ describe('归一化：HTML 元数据', () => {
     expect(stripHtml('<p>第一段</p><p>第二段 &amp; 尾巴</p>')).toBe('第一段\n第二段 & 尾巴')
   })
 
-  it('缩略图只接受 https', () => {
+  it('缩略图：https 原样、http 升级为 https，data: 拒绝', () => {
     expect(normalizeThumbnail('https://x.com/a.jpg')).toBe('https://x.com/a.jpg')
-    expect(normalizeThumbnail('http://x.com/a.jpg')).toBeNull()
+    expect(normalizeThumbnail('http://x.com/a.jpg')).toBe('https://x.com/a.jpg')
     expect(normalizeThumbnail('data:image/png;base64,AA')).toBeNull()
     expect(normalizeThumbnail(null)).toBeNull()
   })
@@ -213,6 +213,60 @@ describe('Bilibili provider（mock 网页）', () => {
     expect(resolved.status).toBe('failed')
     expect(resolved.title).toBeNull()
     expect(resolved.thumbnailUrl).toBeNull()
+  })
+
+  it('OG 全空时用公开 view 接口补封面（http 升 https）', async () => {
+    const fetcher = mockFetcher([
+      {
+        match: 'bilibili.com/video/BV1vYyXziEhi',
+        body: '<html><head></head><body>风控页</body></html>',
+        contentType: 'text/html'
+      },
+      {
+        match: 'api.bilibili.com/x/web-interface/view',
+        body: JSON.stringify({
+          code: 0,
+          data: {
+            title: '究竟怎样，才算真正活过？',
+            desc: '一段描述',
+            pic: 'http://i2.hdslb.com/bfs/archive/cover.jpg',
+            owner: { name: 'UP 主' }
+          }
+        }),
+        contentType: 'application/json'
+      }
+    ])
+    const resolved = await resolveMetadata(parseLink('https://www.bilibili.com/video/BV1vYyXziEhi'), fetcher)
+    expect(resolved.status).toBe('success')
+    expect(resolved.title).toBe('究竟怎样，才算真正活过？')
+    expect(resolved.description).toBe('一段描述')
+    expect(resolved.thumbnailUrl).toBe('https://i2.hdslb.com/bfs/archive/cover.jpg')
+    expect(resolved.authorName).toBe('UP 主')
+    expect(fetcher.calls.some((url) => url.includes('bvid=BV1vYyXziEhi'))).toBe(true)
+  })
+
+  it('网页已有封面时不被公开接口覆盖', async () => {
+    const fetcher = mockFetcher([
+      { match: 'bilibili.com/video/BV1xx411c7mD', body: html, contentType: 'text/html' },
+      {
+        match: 'api.bilibili.com',
+        body: JSON.stringify({ code: 0, data: { pic: 'https://other.example/override.jpg' } }),
+        contentType: 'application/json'
+      }
+    ])
+    const resolved = await resolveMetadata(parseLink('https://www.bilibili.com/video/BV1xx411c7mD'), fetcher)
+    expect(resolved.thumbnailUrl).toBe('https://i0.hdslb.com/bfs/archive/cover.jpg')
+  })
+
+  it('接口返回错误码时不伪造封面，状态仍是 failed', async () => {
+    const fetcher = mockFetcher([
+      { match: 'bilibili.com/video/BV1vYyXziEhi', body: '<html></html>', contentType: 'text/html' },
+      { match: 'api.bilibili.com', body: JSON.stringify({ code: -404 }), contentType: 'application/json' }
+    ])
+    const resolved = await resolveMetadata(parseLink('https://www.bilibili.com/video/BV1vYyXziEhi'), fetcher)
+    expect(resolved.status).toBe('failed')
+    expect(resolved.thumbnailUrl).toBeNull()
+    expect(resolved.title).toBeNull()
   })
 })
 
@@ -547,8 +601,8 @@ describe('相对 OG 图片（§第三轮 4）', () => {
     )
   })
 
-  it('base 是 http 时相对图仍是 http → 拒绝；data: 拒绝', () => {
-    expect(normalizeThumbnail('/a.jpg', 'http://blog.example.com/post/1')).toBeNull()
+  it('base 是 http 时相对图升级为 https；data: 拒绝', () => {
+    expect(normalizeThumbnail('/a.jpg', 'http://blog.example.com/post/1')).toBe('https://blog.example.com/a.jpg')
     expect(normalizeThumbnail('data:image/png;base64,AA', 'https://blog.example.com/')).toBeNull()
   })
 

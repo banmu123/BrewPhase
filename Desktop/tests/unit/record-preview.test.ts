@@ -64,10 +64,10 @@ describe('平台识别（hostname 精确匹配，拒绝字符串包含）', () =
   })
 })
 
-describe('isSafeRemoteImage：只放 https，防 data:/file:/http 注入', () => {
-  it('https 放行，其余拒绝', () => {
+describe('isSafeRemoteImage：https 放行、http 升级为 https，防 data:/file:/javascript 注入', () => {
+  it('https 放行，http 升级，其余协议拒绝', () => {
     expect(isSafeRemoteImage('https://img.example.com/a.jpg')).toBeTruthy()
-    expect(isSafeRemoteImage('http://img.example.com/a.jpg')).toBeNull()
+    expect(isSafeRemoteImage('http://img.example.com/a.jpg')).toBe('https://img.example.com/a.jpg')
     expect(isSafeRemoteImage('data:image/png;base64,AAAA')).toBeNull()
     expect(isSafeRemoteImage('file:///etc/passwd.jpg')).toBeNull()
     expect(isSafeRemoteImage('javascript:alert(1)')).toBeNull()
@@ -106,7 +106,9 @@ describe('buildPreview：平台卡片视图归一', () => {
     expect(preview.remoteImage).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg')
     expect(preview.playable).toBe(true)
     const bad = buildPreview(record({ ...item, thumbnailURLString: 'http://insecure/p.jpg' }), mediaUrl)
-    expect(bad.remoteImage).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg')
+    // http og 图升级为 https 后采用；实际加载失败由组件落 fallback，模型不猜可用性
+    expect(bad.remoteImage).toBe('https://insecure/p.jpg')
+    expect(bad.kind).toBe('remote-image')
   })
 
   it('Bilibili：没有可靠缩略图就落平台卡，不伪造', () => {
@@ -145,6 +147,21 @@ describe('buildPreview：平台卡片视图归一', () => {
     const preview = buildPreview(record({ urlString: 'https://blog.example.com/post/1' }), mediaUrl)
     expect(preview.kind).toBe('platform-card')
     expect(preview.meta).toBe('blog.example.com')
+  })
+
+  it('网页：站点身份进视图（siteName/siteIcon），供通用站点卡渲染', () => {
+    const preview = buildPreview(
+      record({ urlString: 'https://blog.example.com/post/1', sourceName: '示例博客' }),
+      mediaUrl
+    )
+    expect(preview.siteName).toBe('示例博客')
+    expect(preview.siteIcon).toBe('https://blog.example.com/favicon.ico')
+    // http 地址的 favicon 同样升级 https（CSP img-src 只放 https）
+    const httpPreview = buildPreview(record({ urlString: 'http://old.example.com/p' }), mediaUrl)
+    expect(httpPreview.siteIcon).toBe('https://old.example.com/favicon.ico')
+    // 本地媒体/文字没有站点语义，不构造 favicon
+    const media = buildPreview(record({ carrier: 'image', mediaPath: 'a.jpg' }), mediaUrl)
+    expect(media.siteIcon).toBeNull()
   })
 })
 

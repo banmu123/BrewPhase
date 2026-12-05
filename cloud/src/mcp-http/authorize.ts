@@ -7,7 +7,7 @@ import { isMcpScope, orderMcpScopes, type McpScope } from "../mcp-oauth/constant
 import { verifyMcpAccessToken, type McpAccessClaims } from "../mcp-oauth/tokens.js";
 
 /**
- * `/mcp` 每次请求的认证与授权回查（Phase 1.3.2，设计 §8.1–§8.3 / 任务书 §五）。
+ * `/mcp` 每次请求的认证与授权回查。
  *
  * 链路（顺序不可调换，全部每次请求执行、无任何进程缓存）：
  *
@@ -44,7 +44,7 @@ export interface McpHttpAuth {
   claims: McpAccessClaims;
   sessionId: string;
   grantId: string;
-  /** `token.scope ∩ session.issued_scope ∩ grant.scopes`（任务书 §5.3）。 */
+  /** `token.scope ∩ session.issued_scope ∩ grant.scopes`（§5.3）。 */
   effectiveScopes: McpScope[];
 }
 

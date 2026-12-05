@@ -15,7 +15,7 @@ import {
 } from "../helpers/mcp-http.js";
 
 /**
- * B. 认证面（Phase 1.3.2，任务书 §5 / §8.1）。
+ * B. 认证面。
  *
  * 每个 `/mcp` 请求重新验签：HS256 / `kid` / `iss` / `aud=MCP_RESOURCE` /
  * `exp` / `sub` / `sid` / `client_id` / `scope` / `jti`。401 的 challenge

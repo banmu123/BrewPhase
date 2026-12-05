@@ -1,7 +1,7 @@
 import type { BrowserDragFrame } from '../../shared/contracts/browser'
 
 /**
- * 主进程拖拽会话（Phase 3）——「拖出主窗口」的权威裁判。
+ * 主进程拖拽会话——「拖出主窗口」的权威裁判。
  *
  * 为什么判定必须住在主进程：真实桌面上，光标离开 BrowserWindow 之后渲染层
  * 拿不到可靠的 pointer 事件（macOS/Windows 都只保证窗口内投递；Phase 2 的

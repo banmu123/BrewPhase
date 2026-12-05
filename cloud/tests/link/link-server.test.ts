@@ -22,7 +22,7 @@ import { connect, createLinkHarness, waitForConnection, type LinkHarness } from 
  * 这里没有任何 Mock Gateway。客户端是 `ws`（与服务端同一个库，但走的是
  * 完整的 RFC 6455 客户端路径），服务端是生产入口用的 `startCloudServer`。
  *
- * 分组与任务书 §15 的清单一一对应：
+ * 分组与§15 的清单一一对应：
  * A. Upgrade 预检 → B. 设备认证 → C. hello / Ed25519 → D. 注册表
  * → E. Grant 快照 → F. 心跳 → G. 撤停联动 → H. 运维
  */
@@ -321,7 +321,7 @@ describe("A. Upgrade 预检（失败必须是 HTTP 响应，不是 close frame�
   });
 });
 
-// MARK: - A2. Upgrade 日志（Phase 1.3.3-A-R1）
+// MARK: - A2. Upgrade 日志
 
 /**
  * 捕获一次 Upgrade 尝试产生的 `link_upgrade_rejected` / `link_upgrade_accepted`。
@@ -619,7 +619,7 @@ describe("A2. Upgrade 日志（拒绝必须留下证据，且不泄漏凭据）"
   });
 });
 
-// MARK: - A3. WSS Origin 白名单（Phase 1.3.3-A-R2）
+// MARK: - A3. WSS Origin 白名单
 
 /**
  * `BASE_URL Origin ∪ CORS_ORIGINS` 的**真实 Upgrade** 验收。

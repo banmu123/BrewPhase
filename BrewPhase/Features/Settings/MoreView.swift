@@ -11,6 +11,8 @@ struct MoreView: View {
     @Query private var beans: [Bean]
     @Query private var records: [Record]
     @Query private var rules: [PhaseRule]
+    /// 品饮记录的图片和豆子共用同一个目录；清孤儿时必须把它的引用算进来。
+    @Query private var coffeeLogs: [CoffeeLog]
 
     @AppStorage(PrefKey.defaultMethod) private var defaultMethod: String = "V60"
     @AppStorage(PrefKey.defaultDoseG) private var defaultDoseG: Double = 15
@@ -522,14 +524,18 @@ struct MoreView: View {
         await NotificationManager.shared.refreshAll(beans: all, book: book, context: context)
     }
 
-    /// 图片目录里真正被引用的文件名：豆子图片 + 记录的两类图片
-    /// （链接预览图、图片记录的正文图 .jpg）。引用集合漏掉记录图片会把
-    /// 它们当垃圾删掉（与 BackupRestorer 恢复后的清孤儿同一口径）。
+    /// 图片目录里真正被引用的文件名：豆子图片 + 品饮记录图片 + 记录的两类
+    /// 图片（链接预览图、图片记录的正文图 .jpg）。引用集合漏掉任何一类都会
+    /// 把它们当垃圾删掉（与 BackupRestorer 恢复后的清孤儿同一口径）。
     private func referencedImageNames() -> Set<String> {
         let recordImages = records.flatMap { record -> [String?] in
             [record.previewPath, (record.mediaPath?.hasSuffix(".jpg") ?? false) ? record.mediaPath : nil]
         }
-        return Set(beans.compactMap(\.imagePath) + recordImages.compactMap { $0 })
+        return Set(
+            beans.compactMap(\.imagePath)
+                + coffeeLogs.compactMap(\.imagePath)
+                + recordImages.compactMap { $0 }
+        )
     }
 
     private func refreshImageStats() {

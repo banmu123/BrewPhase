@@ -21,7 +21,7 @@ import { resetRateLimiter } from "../../src/security/rate-limit.js";
 import { mcpAuthCodeHash } from "../../src/mcp-oauth/authorize-flow.js";
 
 /**
- * `POST /mcp/oauth/consent`（Phase 1.3.1-C2b）。
+ * `POST /mcp/oauth/consent`。
  *
  * 三条主线：
  * 1. **拒绝**：只回 `access_denied`，绝不建 grant / code，行与 Cookie 都清；

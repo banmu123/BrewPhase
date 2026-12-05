@@ -23,14 +23,14 @@ import {
 import type { ToolServices } from './tool-services'
 
 /**
- * 33 个工具的实现。**从 `mcp-bridge/request-router.ts` 原样搬移**
- * （Phase 1.1A）：每一行仍是 `services.x.y(...)`，没有业务逻辑改动。
+ * 36 个工具的实现。**从 `mcp-bridge/request-router.ts` 原样搬移**
+ * 每一行仍是 `services.x.y(...)`，没有业务逻辑改动。
  *
  * 边界：这里只有「参数 → Service 调用 → 结果形状」。认证、scope、Zod、
  * 幂等、审计、协议版本全部在调用方——因此同一个 Handler 既能被 Local
  * Bridge 用，也能被 Remote 入口用，而两边各自守自己的授权。
  *
- * 第三个参数 `context` 是**认证之后**构造的可信调用者上下文（R6-2）。
+ * 第三个参数 `context` 是**认证之后**构造的可信调用者上下文。
  * 既有 27 个 Handler 不用它（TypeScript 允许实现少于形参个数），只有
  * Agent Journey 这类需要记录「是谁提交的」才读它——**绝不允许从 `params`
  * 里找身份，也不允许从全局变量里读「当前 client」**。
@@ -168,7 +168,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       canvasId: params.canvas_id as string,
       recordId: params.record_id as string,
       annotation: params.annotation as string | undefined
-    })
+    }, { source: 'mcp' as const })
     return {
       data: { node: result.node, created: result.created },
       entityType: 'canvasNode',
@@ -182,7 +182,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       title: params.title as string,
       body: params.body as string,
       color: params.color as string | undefined
-    })
+    }, { source: 'mcp' as const })
     return {
       data: createShape('create_canvas_note', note),
       entityType: 'canvasNote',
@@ -205,8 +205,39 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
     const node = services.canvas.annotateNodeForMcp({
       nodeId: params.node_id as string,
       annotation: params.annotation as string
-    })
+    }, { source: 'mcp' as const })
     return { data: node, entityType: 'canvasNode', entityId: node.id }
+  },
+
+  link_canvas_nodes: (services, params) => {
+    const edge = services.canvas.linkNodesForMcp({
+      canvasId: params.canvas_id as string,
+      fromNodeId: params.from_node_id as string,
+      toNodeId: params.to_node_id as string,
+      relationshipType: params.relationship_type as string | undefined
+    }, { source: 'mcp' as const })
+    return { data: edge, entityType: 'canvasEdge', entityId: edge.id }
+  },
+
+  unlink_canvas_nodes: (services, params) => {
+    const result = services.canvas.unlinkNodesForMcp({
+      canvasId: params.canvas_id as string,
+      fromNodeId: params.from_node_id as string,
+      toNodeId: params.to_node_id as string
+    }, { source: 'mcp' as const })
+    return { data: result }
+  },
+
+  arrange_canvas_nodes: (services, params) => {
+    const groups = (params.groups as Array<{ label?: string; record_ids: string[] }>).map((group) => ({
+      label: group.label,
+      recordIds: group.record_ids
+    }))
+    const result = services.canvas.arrangeNodesForMcp({
+      canvasId: params.canvas_id as string,
+      groups
+    }, { source: 'mcp' as const })
+    return { data: result }
   },
 
   // MARK: - Work Context
@@ -352,7 +383,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
     }
   },
 
-  // MARK: - Agent Journey（R6-2，Local MCP only）
+  // MARK: - Agent Journey（Local MCP only）
 
   start_agent_journey: (services, params, context) => {
     const call = journeyCallContext(context, 'start_agent_journey', params)
@@ -360,7 +391,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       title: params.title as string,
       goal: params.goal as string | undefined,
       workContextId: (params.work_context_id as string | undefined) ?? null,
-      // R6-4.3.1：snake_case → camelCase 在这一处映射（与 edges 同一惯例）。
+      // snake_case → camelCase 在这一处映射（与 edges 同一惯例）。
       // 未传 = null = 不关联，与旧版本行为逐字节一致。
       workspaceId: (params.workspace_id as string | undefined) ?? null,
       sourceAgent: params.source_agent as string | undefined,
@@ -409,7 +440,7 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
       sourceAgent: params.source_agent as string | undefined,
       model: params.model as string | undefined,
       occurredAt: params.occurred_at as number | undefined,
-      // `details` 是 R6-4.2 的结构化执行详情，落库位置固定在
+      // `details` 是 结构化执行详情，落库位置固定在
       // `metadata.journey_detail_v1`；`metadata` 的其它键原样保留（旧用法）。
       // 两边都给了 → 明确拒绝，不静默覆盖，避免调用方以为自己写进去的内容丢了。
       metadata: mergeJourneyDetail(
@@ -608,7 +639,7 @@ export function agentJourneyDto(journey: AgentJourney): Record<string, unknown> 
     source_agent: journey.sourceAgent,
     model: journey.model,
     work_context_id: journey.workContextId,
-    /** R6-4.3.1：与 IPC 详情的 `workspace_id` 同名同值——两端不许漂移。 */
+    /** 与 IPC 详情的 `workspace_id` 同名同值——两端不许漂移。 */
     workspace_id: journey.workspaceId,
     created_at: journey.createdAt,
     started_at: journey.startedAt,

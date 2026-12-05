@@ -21,6 +21,9 @@ struct PhotoFieldView: View {
 
     @State private var pickerItem: PhotosPickerItem?
     @State private var isShowingCamera = false
+    /// 相册选中后读不出图片（格式不支持 / iCloud 未下载完成）时置真。
+    /// 以前这里是 `try?`，失败什么都不发生，用户只会觉得「点了没反应」。
+    @State private var loadFailed = false
 
     private var previewImage: UIImage? {
         if let pickedImage { return pickedImage }
@@ -53,6 +56,13 @@ struct PhotoFieldView: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                if loadFailed {
+                    Text(L("这张照片读不出来，可以换一张试试"))
+                        .font(TypeScale.micro)
+                        .foregroundStyle(Palette.roast)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Spacer(minLength: 0)
@@ -60,13 +70,19 @@ struct PhotoFieldView: View {
         .onChange(of: pickerItem) { _, newValue in
             guard let newValue else { return }
             Task {
-                if let data = try? await newValue.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data) {
-                    await MainActor.run {
+                let image = await Self.loadImage(from: newValue)
+                await MainActor.run {
+                    // 必须复位：不复位时再选同一张图，onChange 不再触发，
+                    // 用户看到的就是「相册点了没反应」。
+                    pickerItem = nil
+                    if let image {
+                        loadFailed = false
                         withAnimation(Motion.quick) {
                             pickedImage = image
                             isRemoved = false
                         }
+                    } else {
+                        withAnimation(Motion.quick) { loadFailed = true }
                     }
                 }
             }
@@ -76,10 +92,18 @@ struct PhotoFieldView: View {
                 withAnimation(Motion.quick) {
                     pickedImage = image
                     isRemoved = false
+                    loadFailed = false
                 }
             }
             .ignoresSafeArea()
         }
+    }
+
+    /// 从相册条目解码图片。失败返回 nil，由调用方给出可见提示——
+    /// 「读不出来」和「用户没选」必须是两种不同的结果。
+    private static func loadImage(from item: PhotosPickerItem) async -> UIImage? {
+        guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
+        return UIImage(data: data)
     }
 
     private var preview: some View {

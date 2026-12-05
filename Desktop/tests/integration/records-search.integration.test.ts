@@ -15,7 +15,7 @@ import {
 import type { ResolvedLinkMetadata } from '../../src/main/metadata/metadata-normalizer'
 
 /**
- * Records 搜索接入本地派生元数据（Phase 3.2）。
+ * Records 搜索接入本地派生元数据。
  *
  * 规则：`record_metadata` 参与搜索，但**只有当它的 url_string 与记录当前 URL
  * 一致**时才算数；用 EXISTS 而不是 JOIN，所以不会出现重复行、分页也不会错位。

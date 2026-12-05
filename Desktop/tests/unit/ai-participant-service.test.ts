@@ -9,7 +9,7 @@ import { AIAdapterRegistry, platformMatcher } from '../../src/main/ai-chat/adapt
 import type { AIPlatformAdapter, AIWebCardContext } from '../../src/main/ai-chat/adapters/types'
 
 /**
- * 圆桌参与者执行服务的行为测试（Phase 4.2）：
+ * 圆桌参与者执行服务的行为测试：
  * 1. **tabId 是身份**——同平台两张卡是两个独立参与者，回答不合并；
  * 2. 能力筛选在主进程——普通网页 / 未识别 / 已销毁页面不参与，也不报失败；
  * 3. 一个参与者失败不影响其他成员；取消能终止单个成员；

@@ -13,7 +13,7 @@ import type { AppContext } from "../../src/context.js";
 import type { Logger } from "../../src/logger.js";
 
 /**
- * MCP OAuth 路由的**启用边界**（Phase 1.3.1-C2a）。
+ * MCP OAuth 路由的**启用边界**。
  *
  * 这一组的核心命题是一条「两个方向都不能错」的约束：
  *

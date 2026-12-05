@@ -47,7 +47,7 @@ export type RoundtableServiceParams = {
    */
   drag?: BrowserDragSessionManager
   /**
-   * 参与成员发生变化（Phase 4.2）：移出成员的自动化任务必须立刻终止。
+   * 参与成员发生变化：移出成员的自动化任务必须立刻终止。
    * 装配层把 removed 交给 ParticipantService.cancelParticipant；
    * added 目前无人消费（识别是拉取式的），留作后续推送入口。
    */

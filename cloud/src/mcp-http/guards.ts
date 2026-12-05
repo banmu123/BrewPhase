@@ -1,7 +1,7 @@
 import { normalizeHost } from "../link/link-server.js";
 
 /**
- * `/mcp` HTTP 入口的安全闸门（Phase 1.3.2，设计 §4.2 步骤 1–3 / §4.5）。
+ * `/mcp` HTTP 入口的安全闸门。
  *
  * 顺序是契约的一部分：**请求体大小 → Host → Origin**，之后才是 Bearer /
  * Session / Grant。Host 判据与 WSS 握手**共用同一个 `normalizeHost`**
@@ -19,7 +19,7 @@ import { normalizeHost } from "../link/link-server.js";
 export const MCP_HTTP_MAX_BODY_BYTES = 256 * 1024;
 
 /**
- * 请求体流式读取的**绝对总时限**（Phase 1.3.2-R2 P1）。
+ * 请求体流式读取的**绝对总时限**。
  *
  * 没有 `Content-Length` 的请求在读取阶段可以「每次发几个字节然后停住」——
  * 字节上限挡不住这种慢速挂起：处理流程会一直占着未完成的请求。15 秒是
@@ -70,7 +70,7 @@ export type BoundedBodyRead =
 
 /**
  * 步骤 1b：**按实际字节的硬上限 + 绝对总时限**流式读取请求体
- * （Phase 1.3.2-R1 P1 + R2 P1）。
+ * 。
  *
  * 字节侧（R1）：
  * - **流式读取**，累计 `Uint8Array.byteLength`；一旦 `> limit`：
@@ -159,7 +159,7 @@ export async function readBoundedMcpBody(
 }
 
 /**
- * 用**已有界的正文**重建交给 SDK 的 Request（Phase 1.3.2-R1 P1）。
+ * 用**已有界的正文**重建交给 SDK 的 Request。
  *
  * 保留原始 URL / method / headers（`Authorization`、`MCP-Protocol-Version`、
  * `Mcp-Method`、`Mcp-Name`、`Host`、`Origin`、`Content-Type` …一个不丢）与

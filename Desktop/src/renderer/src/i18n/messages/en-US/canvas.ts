@@ -48,6 +48,25 @@ export const canvas = {
     resetTitle: '100% (1)'
   },
 
+  activity: {
+    title: 'AI Activity',
+    empty: 'No AI actions yet. Ask an AI to organize this canvas via MCP — its steps will show up here.',
+    collapsedHint: (count: number) => `AI actions ×${count}`,
+    summaryAdded: (count: number) => `${count} records added`,
+    summaryLinked: (count: number) => `${count} links created`,
+    summaryMoved: (count: number) => `${count} nodes moved`,
+    summaryRemoved: (count: number) => `${count} links removed`,
+    summaryNotes: (count: number) => `${count} notes created`,
+    nodeAdded: (title: string) => `Added "${title}"`,
+    edgeCreated: (type: string) => `Created "${type}" link`,
+    edgeRemoved: () => 'Removed a link',
+    nodesArranged: (count: number) => `Rearranged ${count} nodes`,
+    noteCreated: (title: string) => `Added note "${title}"`,
+    nodeAnnotated: () => 'Updated a node note',
+    statusOk: 'done',
+    locate: 'Locate'
+  },
+
   carrier: {
     all: 'All',
     image: 'Image',
@@ -176,10 +195,21 @@ export const canvas = {
     openSource: 'Open original source'
   },
 
+  link: {
+    dragHint: 'Drag from a dot on the node edge to another node to link them',
+    dropHint: 'Release over another node to create the link',
+    edgeHint: 'Edge selected: click the ✕ next to the label or press Delete to remove it',
+    labelTitle: 'What is the relationship between these two records?',
+    labelHint: 'The label appears on the edge and states why the two records are related (max 64 characters).',
+    labelPlaceholder: 'e.g. same-source',
+    defaultLabel: 'related'
+  },
+
   player: {
     videoTitle: 'Video playback',
     loadFailed: 'Video failed to load.',
     openInBrowser: 'Open in browser',
+    fallbackWarning: 'The embedded player is unavailable and may not play. Open in browser instead.',
     stop: 'Stop playback',
     stopTitle: 'Stop playback (Esc)'
   },

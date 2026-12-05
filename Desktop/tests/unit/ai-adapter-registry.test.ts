@@ -5,7 +5,7 @@ import { matchesAllowedHost } from '../../src/main/ai-chat/adapters/host-match'
 import type { AIPlatformDescriptor } from '../../src/main/ai-chat/adapters/types'
 
 /**
- * Registry 的识别边界（Phase 4.2）：
+ * Registry 的识别边界：
  * 1. 严格主机名匹配——精确或子域后缀，相似域名冒充不了平台；
  * 2. 「已识别」≠「可自动交互」——未适配平台绝不能拿到 adapter；
  * 3. 普通网页返回 null，不误识别。

@@ -157,7 +157,7 @@ export function updateRecord(db: Db, deviceId: string, id: string, draft: Record
 }
 
 /**
- * 写入 Desktop 自动解析的元数据（Phase 3.1）。
+ * 写入 Desktop 自动解析的元数据。
  *
  * **只写 `record_metadata`，绝不碰 records 的同步列**。records 里的
  * source_name / author_name / summary / thumbnail_url_string / metadata_status /

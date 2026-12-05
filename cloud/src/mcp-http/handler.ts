@@ -5,7 +5,7 @@ import { MCP_HTTP_MAX_BODY_BYTES } from "./guards.js";
 import { REMOTE_TOOLS, type RemoteToolDefinition } from "./tools.js";
 
 /**
- * `POST /mcp` 的 MCP 处理器（Phase 1.3.2，设计 §3 / §4）。
+ * `POST /mcp` 的 MCP 处理器。
  *
  * **统一入口**：`createMcpHandler(factory, { legacy: "stateless" })`——SDK 负责
  * 协议解析、双时代识别（modern 2026-07-28 / legacy 2025-06-18·25）、

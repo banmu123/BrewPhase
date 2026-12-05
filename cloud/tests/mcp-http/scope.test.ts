@@ -14,7 +14,7 @@ import { REMOTE_TOOLS, toolsForScopes } from "../../src/mcp-http/tools.js";
 import { MCP_SCOPES } from "../../src/mcp-oauth/constants.js";
 
 /**
- * D. Scope 与最小权限（Phase 1.3.2，设计 §5.8 / §9.7，任务书 §七）。
+ * D. Scope 与最小权限。
  *
  * - `tools/list` **不要求**业务 scope，但要求有效 Session + Grant：返回按
  *   effective scope 过滤的子集；无 scope → 空数组（**不是 403**）。

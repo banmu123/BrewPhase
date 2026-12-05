@@ -15,7 +15,7 @@ BrewPhase 起初是一本咖啡笔记：从烘焙日期跟着一包豆走到最�
 <div align="center">
 
 [![App Store](https://img.shields.io/badge/App%20Store-BrewPhase%201.1-0D96F6?logo=appstore&logoColor=white)](https://apps.apple.com/us/app/brewphase/id6815591631)
-[![macOS arm64](https://img.shields.io/badge/Download-macOS%20arm64-30372f?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.3/BrewPhase-0.2.3-mac-arm64.dmg)
+[![macOS arm64](https://img.shields.io/badge/Download-macOS%20arm64-30372f?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-mac-arm64.dmg)
 [![Windows x64](https://img.shields.io/badge/Download-Windows%20x64-30372f?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS4zNzd2MTEuMzcySDB6bTEyLjYyMyAwSDI0djExLjM3MkgxMi42MjN6TTAgMTIuNjIzaDExLjM3N1YyNEgwem0xMi42MjMgMEgyNFYyNEgxMi42MjN6Ii8%2BPC9zdmc%2B&logoColor=white)](https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-win-x64.exe)
 [![GitHub Stars](https://img.shields.io/github/stars/banmu123/BrewPhase?style=social)](https://github.com/banmu123/BrewPhase)
 [![Desktop Release](https://github.com/banmu123/BrewPhase/actions/workflows/desktop-release.yml/badge.svg)](https://github.com/banmu123/BrewPhase/actions/workflows/desktop-release.yml)
@@ -36,7 +36,7 @@ tag 或手动触发时运行。本仓库目前还没有「每次 push 都跑测�
 
 <p>
   <a href="https://apps.apple.com/us/app/brewphase/id6815591631"><img src="https://img.shields.io/badge/App%20Store-BrewPhase%201.1-0D96F6?style=for-the-badge&logo=appstore&logoColor=white" alt="在 App Store 下载 BrewPhase" /></a>
-  <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.3/BrewPhase-0.2.3-mac-arm64.dmg"><img src="https://img.shields.io/badge/⬇%20macOS%20arm64-.dmg-30372f?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS 版 BrewPhase" /></a>
+  <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-mac-arm64.dmg"><img src="https://img.shields.io/badge/⬇%20macOS%20arm64-.dmg-30372f?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS 版 BrewPhase" /></a>
   <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-win-x64.exe"><img src="https://img.shields.io/badge/⬇%20Windows%20x64-.exe-30372f?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS4zNzd2MTEuMzcySDB6bTEyLjYyMyAwSDI0djExLjM3MkgxMi42MjN6TTAgMTIuNjIzaDExLjM3N1YyNEgwem0xMi42MjMgMEgyNFYyNEgxMi42MjN6Ii8%2BPC9zdmc%2B" alt="下载 Windows 版 BrewPhase" /></a>
   <a href="https://github.com/banmu123/BrewPhase"><img src="https://img.shields.io/badge/Source-GitHub-30372f?style=for-the-badge&logo=github&logoColor=white" alt="在 GitHub 查看源码" /></a>
 </p>
@@ -44,7 +44,7 @@ tag 或手动触发时运行。本仓库目前还没有「每次 push 都跑测�
 | 端 | 获取方式 |
 |---|---|
 | **iPhone · iOS 18+** | **[App Store 上的 BrewPhase 1.1](https://apps.apple.com/us/app/brewphase/id6815591631)** —— 免费，美区，中英双语 |
-| **macOS · 桌面端** | **[BrewPhase Desktop 0.2.3 — macOS arm64](https://github.com/banmu123/BrewPhase/releases/tag/desktop-v0.2.3)** — 正式发版前安全加固：局域网设备同步升级为 **TLS**（自签证书身份、配对二维码交付指纹、手机侧证书 pinning——同步协议 v2，不存在明文回退）；应用内自动更新闭环；圆桌工作区、Agent Journey、Local MCP、内嵌 YouTube 播放恢复。Developer ID 签名（**本版未公证**，Gatekeeper 首启需右键 → 打开或在设置中允许）；仅 Apple Silicon。 |
+| **macOS · 桌面端** | **[BrewPhase Desktop 0.2.5 — macOS arm64](https://github.com/banmu123/BrewPhase/releases/tag/desktop-v0.2.5)** — 正式发版前安全加固：局域网设备同步升级为 **TLS**（自签证书身份、配对二维码交付指纹、手机侧证书 pinning——同步协议 v2，不存在明文回退）；应用内自动更新闭环；圆桌工作区、Agent Journey、Local MCP、内嵌 YouTube 播放恢复。Developer ID 签名，**已公证并 stapled**；仅 Apple Silicon。 |
 | **Windows · 桌面端** | **[BrewPhase Desktop 0.2.5 — Windows x64](https://github.com/banmu123/BrewPhase/releases/tag/desktop-v0.2.5)** — NSIS `.exe` + `.sha256` + `latest.yml`（自动更新元数据），未签名（SmartScreen 会提示，选择仍要运行即可）。与 macOS 版同等的安全加固（LAN 同步 TLS v2），并**恢复内嵌 YouTube 播放**（错误 153）、X 链接卡片显示推文图片。0.2.4 新增：关闭窗口不再退出，而是收进系统托盘（透明采集宿主一并隐藏），且打包版托盘图标可正常解析（可执行文件图标兜底）。0.2.5 新增：打包版 YouTube 内嵌灰屏彻底修复——embed origin 不再在启动时固化为 `127.0.0.1:0`、文档级 CSP 放行回环 frame、导航守卫识别 `youtube-nocookie.com`，三层拦截全部打通，播放器正常渲染。含 Local MCP runtime（`stdio.mjs` 独立于 asar，安装后自检通过）；Windows 11 实机验证 + CI 构建。 |
 | **Linux · 桌面端** | 无产物。配置里保留了 `AppImage` target，仅此而已，未构建、未验证。 |
 | **源码** | `git clone https://github.com/banmu123/BrewPhase.git` |
@@ -71,7 +71,7 @@ YouTube 校验用的 Referer 剥掉了）、更新检查失败后 5 分钟自动
 **desktop-v0.1.1**（2026-11-11）为此前已公证 + staple 的 macOS 构建；
 **desktop-v0.1.0**（2026-11-10）是第一批 macOS 与 Windows 构建。
 **desktop-v0.2.5 已取代 desktop-v0.2.4 成为最新版本。** Windows 包暂无 Authenticode 签名，SmartScreen
-会提示风险（选择「仍要运行」即可）；macOS 的 0.2.2 首启需右键 → 打开（未公证），0.1.3 / 0.1.4 双击即可打开。0.2.2 同时包含正式发版前安全加固
+会提示风险（选择「仍要运行」即可）；macOS 0.2.5 已公证并 stapled，双击即可打开；0.2.2 只签名未公证，首启需右键 → 打开。0.1.3 / 0.1.4 也已公证，双击即可打开。0.2.2 同时包含正式发版前安全加固
 （`docs/security/PRE_RELEASE_SECURITY_AUDIT.md`）；0.2.1 手机/桌面与 0.2.2 桌面的局域网同步**有意不兼容**
 （同步协议 v1 → v2——两端都需要升级）。iOS 应用内的下载入口就指向这个 Releases 页面——没有需要
 两边同步的外部下载站。
@@ -231,7 +231,7 @@ Records、Canvas、桌面端与 MCP 只存在于 `main` —— 已实现，但**
 |---|---|---|
 | **iOS · App Store** | **已发布 Available** —— [1.1](https://apps.apple.com/us/app/brewphase/id6815591631) | 仅 iPhone，iOS 18.0+，免费，美区；只含 Coffee 笔记本，没有 Records / Canvas / 同步。 |
 | **iOS · `main`（2.0）** | **开发中，未发布** | 源码里已有 Coffee + Records + Canvas + 局域网同步，尚未作为 2.0 提交。 |
-| **macOS · 桌面端** | **已发布（desktop-v0.2.3）** | arm64 `.dmg` / `.zip` 在 `desktop-v0.2.3`（局域网同步 TLS——同步协议 v2；应用内自动更新闭环；圆桌工作区、Agent Journey、Local MCP），Developer ID 签名（本版未公证，首启右键 → 打开）。`desktop-v0.2.1` 为上一个正式版。没有 Intel 构建。 |
+| **macOS · 桌面端** | **已发布（desktop-v0.2.5）** | arm64 `.dmg` / `.zip` 在 `desktop-v0.2.5`（局域网同步 TLS——同步协议 v2；应用内自动更新闭环；圆桌工作区、Agent Journey、Local MCP），Developer ID 签名，已公证并 stapled。`desktop-v0.2.3` 为上一个正式版。没有 Intel 构建。 |
 | **Windows · 桌面端** | **已发布（desktop-v0.2.5），未签名** | NSIS x64 `.exe` + `latest.yml` 在 `desktop-v0.2.5`——CI 构建（Windows 单测已解除阻塞：git 隔离环境 autocrlf 修复 + 平台限制用例显式 skip），叠加 Windows 11 实机验证。关闭窗口收进系统托盘（采集宿主一并隐藏），打包版托盘图标可正常解析。内嵌 YouTube 播放通过回环包装页恢复（错误 153）；0.2.5 修复打包版剩余灰屏（三层 CSP 拦截：origin 快照、meta CSP 回环、youtube-nocookie 守卫）。含 Local MCP runtime（打包自检通过）。无 Authenticode 证书。 |
 | **Linux · 桌面端** | **暂不支持** | 配置里保留 `AppImage` target；无构建、无验证。 |
 | **MCP** | **已构建，未发布** | 仅桌面端。macOS / Linux 走 Unix socket；Windows Named Pipe 权限未验证，不提供 TCP 退化。 |
@@ -270,6 +270,7 @@ pnpm build          # electron-vite 构建
 pnpm start          # 预览构建产物
 pnpm e2e            # Playwright + 真实 Electron（本机，需要图形会话）
 pnpm dist           # electron-vite build + 当前平台的 electron-builder
+pnpm dist:mac       # macOS 发布包：签名 + app/DMG 公证 + staple + sha256（需要 APPLE_KEYCHAIN_PROFILE）
 pnpm mcp:build      # 独立 stdio MCP server -> out/mcp/stdio.mjs
 ```
 

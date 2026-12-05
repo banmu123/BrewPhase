@@ -98,6 +98,30 @@ export const tastings = sqliteTable(
   (table) => [index('tastings_bean_idx').on(table.beanId, table.date)]
 )
 
+/**
+ * 品饮记录：独立于 Bean / Brew / Tasting。
+ *
+ * 没有外键——删豆子或冲煮绝不能连带删掉「某天在某家店喝到的一杯」；
+ * `image_path` 与记录媒体一样只存主进程校验过的文件名。
+ */
+export const coffeeLogs = sqliteTable(
+  'coffee_logs',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    /** 稳定英文键（pourOver/americano/...），空串 = 未填。 */
+    drinkType: text('drink_type').notNull().default(''),
+    placeName: text('place_name').notNull().default(''),
+    tastedAt: integer('tasted_at').notNull(),
+    flavorNotes: text('flavor_notes').notNull().default(''),
+    notes: text('notes').notNull().default(''),
+    imagePath: text('image_path'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull()
+  },
+  (table) => [index('coffee_logs_tasted_at_idx').on(table.tastedAt)]
+)
+
 export const phaseRules = sqliteTable('phase_rules', {
   id: text('id').primaryKey(),
   roastLevel: text('roast_level').notNull(),
@@ -160,7 +184,7 @@ export const records = sqliteTable(
 
 
 /**
- * Desktop 本地派生元数据（Phase 3.1）——**不进同步指纹**。
+ * Desktop 本地派生元数据——**不进同步指纹**。
  *
  * records 表里同名的那些列属于 iOS 同步数据（iOS 自己的抓取结果）或桌面用户
  * 编辑，参与 iOS ↔ Desktop 的 fingerprint；这里存的是 Desktop 单方抓取、
@@ -291,6 +315,34 @@ export const canvasNotes = sqliteTable(
     updatedAt: integer('updated_at').notNull()
   },
   (table) => [index('notes_canvas_idx').on(table.canvasId)]
+)
+
+/**
+ * 画布节点之间的关联边（Desktop-only，同 canvasNote 模式）。
+ * 两端由应用层规范化成字典序（from < to），保证同一对节点只有一条边；
+ * 关系类型是短标签（related / same-source / references …），由 AI 或后续 UI 给。
+ */
+export const canvasEdges = sqliteTable(
+  'canvas_edges',
+  {
+    id: text('id').primaryKey(),
+    canvasId: text('canvas_id')
+      .notNull()
+      .references(() => canvases.id, { onDelete: 'cascade' }),
+    fromNodeId: text('from_node_id')
+      .notNull()
+      .references(() => canvasNodes.id, { onDelete: 'cascade' }),
+    toNodeId: text('to_node_id')
+      .notNull()
+      .references(() => canvasNodes.id, { onDelete: 'cascade' }),
+    relationshipType: text('relationship_type').notNull().default('related'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull()
+  },
+  (table) => [
+    index('edges_canvas_idx').on(table.canvasId),
+    uniqueIndex('edges_pair_idx').on(table.canvasId, table.fromNodeId, table.toNodeId)
+  ]
 )
 
 /** 同步元数据：每条可同步实体一行。 */
@@ -635,7 +687,7 @@ export const aiMessages = sqliteTable(
 )
 
 /**
- * 圆桌自由布局（Phase 4.2 workspace，migration 11）：每个成员面板在圆桌
+ * 圆桌自由布局：每个成员面板在圆桌
  * 工作区里的位置 / 尺寸 / 层级。坐标是工作区局部坐标，恢复时按工作区
  * 尺寸 clamp。tabId 唯一身份；圆桌关闭布局保留，标签关闭时清理对应行。
  */
@@ -696,7 +748,7 @@ export const cardWorkspaceBindings = sqliteTable(
 // MARK: - AI Reply Intelligence（migration 13）
 
 /**
- * 用户主动交接的 AI 回复（Phase 2）。**只进本地库**：来源是「用户复制 /
+ * 用户主动交接的 AI 回复。**只进本地库**：来源是「用户复制 /
  * 粘贴 + 明确导入」——没有后台监听、没有 DOM 轮询、没有自动提取。
  * workspace_id 刻意无外键：工作区删除后回复保留，草稿显示「待绑定」。
  */
@@ -781,13 +833,13 @@ export const actionDrafts = sqliteTable(
 //    用户的历史资产（与 `mcp_operation_log.client_id` 同一取舍）。
 // 2. `work_context_id` 用 `ON DELETE SET NULL`——删项目保留个人历史。
 // 3. 事件顺序的唯一真相是 `sequence`；`occurred_at` 只是 Agent 声称的时间。
-// 4. `workspace_id` 同样 `ON DELETE SET NULL`（R6-4.3.1）——删授权不删历史。
+// 4. `workspace_id` 同样 `ON DELETE SET NULL`——删授权不删历史。
 
 /**
  * 一次具体的 Agent 任务历程。一个 Work Context 可以关联多次 Journey，
  * Journey 也可以独立存在（`work_context_id` 可空）。
  *
- * `workspace_id`（R6-4.3.1）：一个 Journey 同一时刻至多关联一个**已登记**
+ * `workspace_id`：一个 Journey 同一时刻至多关联一个**已登记**
  * 的 Local Workspace，用于后续在授权范围内观察工作区变化。MCP 侧只收
  * UUID、绝不收路径；删工作区登记时列自动置空，Journey 与它的历史证据保留。
  */
@@ -807,7 +859,7 @@ export const agentJourneys = sqliteTable(
     workContextId: text('work_context_id').references(() => workContexts.id, {
       onDelete: 'set null'
     }),
-    /** `local_workspaces.id`，`ON DELETE SET NULL`——删授权不删个人历史（R6-4.3.1）。 */
+    /** `local_workspaces.id`，`ON DELETE SET NULL`——删授权不删个人历史。 */
     workspaceId: text('workspace_id').references(() => localWorkspaces.id, {
       onDelete: 'set null'
     }),
@@ -940,7 +992,7 @@ export const agentJourneyLayouts = sqliteTable(
 )
 
 /**
- * Journey 在**某块画布**上的摆位（R6-4.1，migration 015）。
+ * Journey 在**某块画布**上的摆位（migration 015）。
  *
  * 与 `agent_journey_layouts`（迁移 14）的区别：这张表带 `canvas_id`，
  * 同一条 Journey 放进两块画布时各自保存位置——不能共用全局绝对坐标。
@@ -988,7 +1040,7 @@ export const canvasJourneyPlacements = sqliteTable(
 )
 
 /**
- * Journey Event ↔ 普通 Record 的**跨记录关系**（R6-4.1，migration 015）。
+ * Journey Event ↔ 普通 Record 的**跨记录关系**（migration 015）。
  *
  * 归属 **Agent Journey 领域**而非 Canvas 展示层：两端与画布无关，画布只是
  * 发现入口；未来 MCP 复用要在读 Journey 时一并读到；删画布不得销毁知识关系。
@@ -1026,7 +1078,7 @@ export const journeyRecordLinks = sqliteTable(
 )
 
 /**
- * 用户在 Journey 上沉淀的**个人笔记**（R6-4.1，migration 015）。
+ * 用户在 Journey 上沉淀的**个人笔记**（migration 015）。
  *
  * `eventId === null` → Journey 级笔记；非空 → Event 级笔记。
  * **不复用 `canvas_notes`**：那张表 `canvas_id NOT NULL` 且带位置/颜色，
@@ -1056,7 +1108,7 @@ export const agentJourneyNotes = sqliteTable(
 )
 
 /**
- * R6-4.3.3：Journey 工作区观察快照（P3 证据持久化，local-first）。
+ * Journey 工作区观察快照（P3 证据持久化，local-first）。
  *
  * 一次采集 = 一行：`snapshot_type` 标记触发时机（baseline / execution_start /
  * execution_end / journey_final），`capture_status`（自身采到没有）与
@@ -1131,7 +1183,7 @@ export const journeyWorkspaceSnapshots = sqliteTable(
 
 /**
  * 快照比较得到的文件级变化摘要（P3 落元数据与统计，P4 落 Diff Artifact，
- * R6-4.3.4.2 补观察确定性）。
+ * 补观察确定性）。
  *
  * `insertions/deletions` 可为 NULL——**不可计算时绝不写 0 冒充「没有变化」**；
  * `artifact_ref` 存版本化的 Artifact（正文/省略原因，按需经
@@ -1165,7 +1217,7 @@ export const journeySnapshotFiles = sqliteTable(
     /** P4：版本化 Artifact（`v1:<kind>:<json>`）；正文按需读取。 */
     artifactRef: text('artifact_ref'),
     /**
-     * 观察确定性（R6-4.3.4.2）：`changed` / `unavailable` / NULL（历史行）。
+     * 观察确定性：`changed` / `unavailable` / NULL（历史行）。
      * 直接存引擎 `GitFileDiff.observation`，**不从 artifact 类型反推**。
      */
     observationStatus: text('observation_status'),

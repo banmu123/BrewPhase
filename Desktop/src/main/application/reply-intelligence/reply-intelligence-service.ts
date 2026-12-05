@@ -39,7 +39,7 @@ import {
 import { extractDraftCandidates, hasRiskyCommand, parseReply } from './reply-parser'
 
 /**
- * ReplyIntelligenceService：AI 回复导入 / 分类 / 操作草稿（Phase 2）。
+ * ReplyIntelligenceService：AI 回复导入 / 分类 / 操作草稿。
  *
  * 来源合规（规格 §三/§九）：只有两条用户主动路径——
  * - `captureFromClipboard`：用户点了「从剪贴板导入」，主进程读取**一次**；

@@ -7,7 +7,7 @@ import { pinLocale } from './locale'
 import { startAIFixture, startWebFixture, type AIFixture, type WebFixture } from './web-fixture'
 
 /**
- * 真实 WebCard 驱动的圆桌问答端到端验收（Phase 4.2）。
+ * 真实 WebCard 驱动的圆桌问答端到端验收。
  *
  * 与 Phase 4.1 的根本区别：**没有平台选择器**。成员 = 用户拖进圆桌的
  * 真实 WebCard（tabId 身份）；平台由主进程 Registry 按实时 URL 识别；

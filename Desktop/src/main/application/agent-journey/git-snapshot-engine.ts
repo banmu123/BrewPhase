@@ -1,5 +1,5 @@
 /**
- * Git Snapshot Engine（R6-4.3.2 → R6-4.3.2.1）：**独立的只读采集与对比能力**。
+ * Git Snapshot Engine：**独立的只读采集与对比能力**。
  *
  * 边界（测试逐条盯住）：
  * - 只做 `capture`（单时点快照）与 `compare`（两时点净变化 + Unified Diff）；
@@ -9,7 +9,6 @@
  *   `git status` / `git ls-tree` 输出，引擎不接受任何 Agent 路径参数；
  * - 只跑白名单只读命令（见 `git-command-runner.ts`）。
  *
- * R6-4.3.2.1 四项修复：
  * 1. **HEAD Tree 清单**（`ls-tree -r -z --full-tree HEAD`）：窗口内 commit 过的
  *    变化不再从 status 清单里蒸发；compare 合并 Tree + status 四份信息。
  * 2. **Symlink 安全**：compare **完全不读工作区**（内容只来自采集时驻留的
@@ -89,7 +88,7 @@ export type GitSnapshotEngineOptions = {
   /** 脏文本基线内容的内存总预算（默认 8MB）。 */
   baselineStoreBytes?: number
   /**
-   * 可注入 Git Runner（R6-4.3.2.2）：默认 `runGit`。测试用包装器在**确定的
+   * 可注入 Git Runner：默认 `runGit`。测试用包装器在**确定的
    * 调用点**（如第 N 次读 HEAD、ls-tree 时）插入并发动作，不依赖 sleep。
    */
   runner?: typeof runGit
@@ -97,13 +96,13 @@ export type GitSnapshotEngineOptions = {
   hooks?: GitSnapshotHooks
 }
 
-/** 测试专用注入点（R6-4.3.2.2 修复四/五）：确定性构造竞态，不引入概率性并发测试。 */
+/** 测试专用注入点：确定性构造竞态，不引入概率性并发测试。 */
 export type GitSnapshotHooks = {
   /** 打开每个工作区文件**之前**调用（路径/文件替换竞态注入）。 */
   beforeFileOpen?: (fullPath: string) => void | Promise<void>
   /**
    * **首次 lstat 之后、正式读取（或链接核验）之前**——两个 lstat 阶段之间的
-   * 确定性注入点（R6-4.3.2.4 §一）；与 `beforeFileOpen`（T1 之后）不同，
+   * 确定性注入点（§一）；与 `beforeFileOpen`（T1 之后）不同，
    * 它专门用于验证 T0×T1 交叉校验真的生效。
    */
   afterInitialLstat?: (fullPath: string) => void | Promise<void>
@@ -151,7 +150,7 @@ type Side = {
   fromTree: boolean
   submodule: boolean
   symlink: boolean
-  /** 该侧内容对应的 mode（100644/100755/120000/160000）；取不到为 null（修复三）。 */
+  /** 该侧内容对应的 mode（100644/100755/120000/160000）；取不到为 null。 */
   mode: string | null
   /** 该侧「文件是否存在」是否已知（Tree 清单不可用时为 false）。 */
   existenceKnown: boolean
@@ -161,7 +160,7 @@ type Side = {
   unknownWhy: UnknownWhy | null
 }
 
-/** 与内容来自**同一核验窗口**的稳定读取结果（修复一：元数据与内容同源）。 */
+/** 与内容来自**同一核验窗口**的稳定读取结果。 */
 type VerifiedRead = {
   bytes: Buffer
   /** T4 fstat 的 size（T7 复核与之相等）。 */
@@ -302,7 +301,7 @@ export class GitSnapshotEngine {
         }
       }
 
-      // 4) HEAD Tree 清单（修复一）：commit 过的变化不许丢。
+      // 4) HEAD Tree 清单：commit 过的变化不许丢。
       //    只存 path/mode/type/sha 元数据；空仓库 → 明确的 `empty`；
       //    超输出上限/读取失败 → `unavailable` + error_code（绝不假装空清单）。
       let headTree: GitHeadTree
@@ -399,7 +398,7 @@ export class GitSnapshotEngine {
         files.push(await buildFileSnapshot(ctx, entry))
       }
 
-      // 8.5) 收尾核验（修复五）：开头记录的 HEAD / Index / Status 必须原样。
+      // 8.5) 收尾核验：开头记录的 HEAD / Index / Status 必须原样。
       //      任何漂移 = 多时间点混合的采集 → unstable（上层再重试一次）。
       if (this.hooks.beforeFinalize) await this.hooks.beforeFinalize()
       try {
@@ -475,8 +474,8 @@ export class GitSnapshotEngine {
   /**
    * 对比两个快照，产出**窗口净变化** + 每文件 Unified Diff（内存内）。
    *
-   * 四份信息合并（修复一）：baseline/current 的 HEAD Tree 清单 + status 清单。
-   * **绝不重新读取工作区文件**（修复二/三）：内容只来自采集时驻留的字节与
+   * 四份信息合并：baseline/current 的 HEAD Tree 清单 + status 清单。
+   * **绝不重新读取工作区文件**：内容只来自采集时驻留的字节与
    * 按采集时记录的 blob sha 重建的 git 对象。
    */
   async compare(
@@ -550,7 +549,7 @@ export class GitSnapshotEngine {
           bFinal.sha !== null && aFinal.sha !== null && bFinal.sha === aFinal.sha
         let artifact: GitDiffArtifact
         if (kind === 'mode_changed' && contentEqual && bFinal.mode && aFinal.mode) {
-          // 内容逐字节相同、只有 mode 变了 → 不产出伪造的内容 Diff（修复三）
+          // 内容逐字节相同、只有 mode 变了 → 不产出伪造的内容 Diff
           artifact = { kind: 'mode_only', mode_before: bFinal.mode, mode_after: aFinal.mode }
         } else {
           artifact = buildArtifact(bFinal, aFinal, artifactBudget)
@@ -601,7 +600,7 @@ export class GitSnapshotEngine {
   // MARK: - compare 判定与物化
 
   /**
-   * 三态判定（修复四）：confirmed_unchanged / changed / unavailable。
+   * 三态判定：confirmed_unchanged / changed / unavailable。
    * 顺序：存在性 → sha256 → 大小 → git sha（仅两侧内容都由各自 HEAD 支配）
    * → 物化 lazy 侧后再比 → 仍无证据则 unavailable（**绝不伪造无变化**）。
    */
@@ -630,7 +629,7 @@ export class GitSnapshotEngine {
       return { observation: 'unavailable', before, after }
     }
     // mode：两侧都已知且不同 → 必然有变化（chmod / 100644↔100755 / 120000）。
-    // 必须在 sha 比较**之前**——内容逐字节相同但权限变了也算变化（修复三）。
+    // 必须在 sha 比较**之前**——内容逐字节相同但权限变了也算变化。
     if (before.mode && after.mode && before.mode !== after.mode) {
       return { observation: 'changed', before, after }
     }
@@ -740,7 +739,7 @@ class SnapshotReadError extends Error {
 }
 
 /**
- * 父级目录逃逸检查（修复二 §四.4）：路径的任何一级父目录是 symlink、
+ * 父级目录逃逸检查：路径的任何一级父目录是 symlink、
  * 不是目录、或不存在 → 拒绝触碰该路径（git 正常也不会列出这类路径，
  * 这里防的是捕获期间的竞态与篡改）。
  */
@@ -762,7 +761,7 @@ async function hasSymlinkParent(root: string, rel: string): Promise<boolean> {
 }
 
 /**
- * no-follow 读取（修复二 §四.6）：
+ * no-follow 读取：
  * 1. lstat 必须是普通文件（symlink 直接拒绝，绝不跟随）；
  * 2. `O_RDONLY | O_NOFOLLOW` 打开（POSIX；Windows 退化为第 3 步的校验）；
  * 3. fstat 复核类型/大小，并与第 1 步的 ino/dev 对比——**捕获与打开之间
@@ -775,7 +774,7 @@ async function readFileNoFollow(
   /** 打开前复核父级：true = 父级出现 symlink（逃逸）→ fail-closed。 */
   recheckParents: () => Promise<boolean>,
   hooks: GitSnapshotHooks,
-  /** 首次 lstat（T0）：与 T1 交叉校验，两次状态必须一致（R6-4.3.2.4 修复一）。 */
+  /** 首次 lstat（T0）：与 T1 交叉校验，两次状态必须一致。 */
   initial: InitialStat
 ): Promise<VerifiedRead> {
   // T1：读取前 lstat（bigint：ns 级时间 + 完整身份）
@@ -912,7 +911,7 @@ async function buildFileSnapshot(
     } else {
       try {
         // T0：首次 lstat（bigint）——后续所有元数据要么与它交叉校验、
-        // 要么来自与内容同一次核验窗口的 fstat（R6-4.3.2.4 修复一）。
+        // 要么来自与内容同一次核验窗口的 fstat。
         const info = await lstat(full, { bigint: true })
         exists = true
         lstatMode = gitModeFromStat(Number(info.mode), info.isSymbolicLink())
@@ -986,7 +985,7 @@ async function buildFileSnapshot(
           if (error.reason === 'too_large') {
             unreadReason = 'too_large'
           } else if (error.reason === 'torn') {
-            // 读取窗口内文件被修改（修复五）：拒绝采用撕裂内容
+            // 读取窗口内文件被修改：拒绝采用撕裂内容
             unreadReason = 'torn_read'
             exists = true
           } else if (error.reason === 'symlink_swap') {
@@ -1211,7 +1210,7 @@ function describeSide(
     return { ...side, kind: 'hash', sha: entry.worktree_hash }
   }
 
-  // 无 status 条目 → 干净态：来自 HEAD Tree 清单（修复一）
+  // 无 status 条目 → 干净态：来自 HEAD Tree 清单
   const treeState = snapshot.head_tree
   if (treeState.status === 'empty') return { ...base, kind: 'absent' }
   if (treeState.status === 'unavailable') {
@@ -1529,7 +1528,7 @@ function finishDiff(beforeText: string, afterText: string, snapshotBudget: numbe
   }
 }
 
-/** 窗口重命名归并（修复一场景 D）：内容配对 + 去掉已被 renamed 引用的 deleted。 */
+/** 窗口重命名归并：内容配对 + 去掉已被 renamed 引用的 deleted。 */
 function reconcileRenames(diffs: GitFileDiff[]): GitFileDiff[] {
   const pairable = (diff: GitFileDiff): boolean =>
     (diff.artifact.kind === 'diff' || diff.artifact.kind === 'symlink') &&
@@ -1628,7 +1627,7 @@ function aggregateStats(files: GitFileDiff[]): GitDiffStats {
 }
 
 /**
- * Tree 对比完整性（修复二）：`ok` 且无 malformed、或 `empty` 才算「可枚举」。
+ * Tree 对比完整性：`ok` 且无 malformed、或 `empty` 才算「可枚举」。
  * 与 `stats.undetermined` 相互独立——没有路径可枚举的未知只能由它表达。
  */
 function manifestCompleteness(bTree: GitHeadTree, cTree: GitHeadTree): {

@@ -17,14 +17,15 @@ import SwiftData
 /// （见 `StoreRecovery` 与 `PersistenceRecoveryView`）。
 ///
 /// 清单只此一处：App 与测试用同一个 Schema 开容器，避免两边实体集合漂移
-/// ——曾经有一份测试只列了五张表，`EmbeddingRecord` 的写入路径在测试里
-/// 根本没有被打开过。
+/// ——测试自列子集会让遗漏实体的写入路径在测试里从未被打开。
 enum BrewPhaseSchema {
 
     static let modelTypes: [any PersistentModel.Type] = [
         Bean.self,
         Brew.self,
         Tasting.self,
+        // 独立的品饮记录：不挂豆子/冲煮，也不改旧 Tasting 的语义。
+        CoffeeLog.self,
         PhaseReminder.self,
         PhaseRule.self,
         // 本地问答用的向量索引。它是**派生数据**：全部内容都能从上面几张表重算，

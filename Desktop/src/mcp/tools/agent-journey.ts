@@ -4,7 +4,7 @@ import { respond } from './respond'
 import { TOOL_DEFINITIONS } from '../../shared/mcp/tool-schemas'
 
 /**
- * Agent Journey 工具（R6-2）：创建 / 追加 / 更新 / 查询任务历程。
+ * Agent Journey 工具：创建 / 追加 / 更新 / 查询任务历程。
  *
  * 与其它分组一致：这里**不实现任何业务逻辑**，只把参数转发给 Bridge，
  * 由 Main 做认证、scope 检查、Zod 二次校验、幂等与审计。

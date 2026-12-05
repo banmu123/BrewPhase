@@ -13,7 +13,7 @@ import {
 import { exchangeCode, obtainAuthCode, readTokenResponse } from "./mcp-token.js";
 
 /**
- * `POST /mcp`（Phase 1.3.2）的测试夹具。
+ * `POST /mcp`的测试夹具。
  *
  * - **真实 PostgreSQL**：Bearer 走完整 OAuth 流程（consent → code → token），
  *   Session / Grant 回查打真表——不 mock 数据库来「证明」授权有效。

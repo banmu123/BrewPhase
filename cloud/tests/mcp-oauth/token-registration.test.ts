@@ -17,7 +17,7 @@ import {
 } from "../helpers/mcp-token.js";
 
 /**
- * Token Endpoint × 注册约束（Phase 1.3.1-C3c-3B-3，设计 §8.4）。
+ * Token Endpoint × 注册约束。
  *
  * 三个信任阶段里的「已签发授权码」阶段：
  *

@@ -15,7 +15,7 @@ import {
 } from '../../src/main/database/repositories/agent-journeys'
 
 /**
- * Agent Journey 的工具契约（R6-2 §十一 B）。
+ * Agent Journey 的工具契约（§十一 B）。
  *
  * 这里锁的是**形状**，不是行为：参数缺不缺、字段有没有被偷偷加回来、
  * Scope 对不对、枚举与领域层是否漂移。行为（身份、幂等、权限）由
@@ -72,8 +72,8 @@ function unwrapObject(schema: unknown): Record<string, z.ZodTypeAny> {
 }
 
 describe('工具定义（B 组）', () => {
-  it('8/9: 六个工具的名称、scope 与 write 属性正确，总数 27 → 33', () => {
-    expect(TOOL_NAMES).toHaveLength(33)
+  it('8/9: 六个工具的名称、scope 与 write 属性正确，总数 27 → 33 → 36', () => {
+    expect(TOOL_NAMES).toHaveLength(36)
     for (const tool of JOURNEY_TOOLS) {
       expect(TOOL_NAMES, `${tool} 未注册`).toContain(tool)
     }

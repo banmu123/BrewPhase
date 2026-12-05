@@ -43,7 +43,7 @@ import {
 import { McpClientService } from '../../src/main/application/authorization/permission-service'
 
 /**
- * Agent Journey 持久化的真实 SQLite 集成测试（R6-1 §七）。
+ * Agent Journey 持久化的真实 SQLite 集成测试（§七）。
  *
  * **不 mock Repository**：事务原子性、外键级联、唯一索引、乐观锁都只有在
  * 真库上才测得出来。每个用例用独立临时目录，不碰真实用户数据。
@@ -184,7 +184,7 @@ describe('Migration 13 → 14', () => {
 
     migrate(sqlite)
 
-    // `migrate()` 总是跑到最新一版（R6-4.1 加了 migration 15）。
+    // `migrate()` 总是跑到最新一版（加了 migration 15）。
     // 断言「到达最新」比硬编码某个版本号更强：漏跑任何一版都会红。
     const latest = migrations[migrations.length - 1].version
     expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(latest)
@@ -800,7 +800,7 @@ describe('Journey 生命周期', () => {
         }),
       'VALIDATION_ERROR'
     )
-    // abandoned 是 R6-1 不可达状态（无超时维护机制）
+    // abandoned 是 不可达状态（无超时维护机制）
     expectAgentJourneyError(
       () =>
         service.updateJourneyStatus({
@@ -1104,7 +1104,7 @@ describe('领域事件广播', () => {
   })
 })
 
-// MARK: - R6-1.1 加固：乐观锁 / goal / 幂等上下文
+// MARK: - 加固：乐观锁 / goal / 幂等上下文
 
 describe('R6-1.1 修复一：乐观锁版本严格递增', () => {
   it('Event：同毫秒 CAS —— 第一次成功且严格递增，旧 expectedUpdatedAt 拿 STALE_RECORD', () => {

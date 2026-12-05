@@ -10,7 +10,7 @@ import { useI18n } from '../../i18n'
 import { ReplyPanel } from './ReplyPanel'
 
 /**
- * CardWorkspaceToolbar —— AI Card 的本地工作区工具栏（Phase 1）。
+ * CardWorkspaceToolbar —— AI Card 的本地工作区工具栏。
  *
  * **同一套组件服务两种宿主**：独立网页窗口（variant="normal"）与圆桌
  * 面板（variant="compact"）。归属由 tabId 决定——这是组件唯一的身份输入，

@@ -19,7 +19,7 @@ import type { AppContext } from "../../src/context.js";
 import type { Logger } from "../../src/logger.js";
 
 /**
- * OAuth Discovery 元数据（Phase 1.3.1-C3c-1）。
+ * OAuth Discovery 元数据。
  *
  * 这一组不测「JSON 常量长什么样」——那只能证明代码抄了两遍。它测的是
  * **声明与实现是否一致**：元数据里的每个 endpoint 都真的存在，每个 scope

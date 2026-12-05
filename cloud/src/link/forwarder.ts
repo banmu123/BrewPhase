@@ -799,7 +799,7 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
       //
       // 不卸的话，Desktop 的上下文表里会**同时**存在两个 ctx 指向同一
       // grant_id，而旧 ctx 的缓存与 scope 都不再反映当前授权。这个分支在
-      // 正常流程里不会走到（Phase 1.3 的 scope 变更走 `replaceGrant`），
+      // 正常流程里不会走到，
       // 但它是「重复 install」这条路径上唯一正确的行为。
       if (conn.byGrantId.has(input.grant.grantId)) {
         logger.warn("link_grant_reinstalled", {

@@ -8,12 +8,12 @@ import { mediaFilePath } from '../media/store'
  * 清空「同步内容」：记录、标签、画布、媒体文件，以及**全部咖啡数据**
  * （豆子 / 冲煮 / 品鉴，连带每支豆子的阶段提醒）。
  *
- * 2026-11-09 起咖啡并入清空（产品决定）：咖啡本来就会从 iPhone 同步过来，
+ * 咖啡并入清空（产品决定）：咖啡本来就会从 iPhone 同步过来，
  * 「解除配对并清空」如果留着它们，用户会以为清空失败了。代价是 Mac 上
  * 自己录入的咖啡也会被删——所以两端 UI 都必须把这一点写进确认文案，
  * 不允许只说「清空同步内容」。
  *
- * **桌面本地创作同样在清空范围内**（2026-11-11 明确）：Mac 上自己新建的
+ * **桌面本地创作同样在清空范围内**：Mac 上自己新建的
  * 画布、便签、笔迹，以及在桌面调整过的节点位置都会随画布一起删除。这是
  * 既有的清空边界，本次不改变；但确认文案必须点名，不能只用「画布」概括。
  * 「只撤销授权」与「关闭同步服务」都不调用本函数，本地画布保持原样。
@@ -32,13 +32,15 @@ const SYNC_ENTITY_TYPES = [
   'recordTagLink',
   'canvas',
   'canvasNode',
-  // 便签/笔迹只在 Desktop 本地创作，但它们会经 recordChange 写 change_log /
+  // 便签/笔迹/节点边只在 Desktop 本地创作，但它们会经 recordChange 写 change_log /
   // sync_meta；清空范围既然包含画布，这些指向已删实体的流水也必须一起清掉。
   'canvasNote',
   'canvasStroke',
+  'canvasEdge',
   'bean',
   'brew',
   'tasting',
+  'coffeeLog',
   'phaseReminder'
 ] as const
 
@@ -58,7 +60,8 @@ export async function wipeSyncedData(sqlite: Database): Promise<WipeResult> {
       canvases: count('canvases'),
       beans: count('beans'),
       brews: count('brews'),
-      tastings: count('tastings')
+      tastings: count('tastings'),
+      coffeeLogs: count('coffee_logs')
     }
 
     // 1) 同步状态先清：冲突/拒绝/基线都是对着旧数据的裁决结果。
@@ -78,6 +81,7 @@ export async function wipeSyncedData(sqlite: Database): Promise<WipeResult> {
     sqlite.prepare('delete from record_metadata').run()
     sqlite.prepare('delete from record_tag_links').run()
     sqlite.prepare('delete from record_tags').run()
+    sqlite.prepare('delete from canvas_edges').run()
     sqlite.prepare('delete from canvas_nodes').run()
     sqlite.prepare('delete from canvas_notes').run()
     sqlite.prepare('delete from canvas_strokes').run()
@@ -86,6 +90,7 @@ export async function wipeSyncedData(sqlite: Database): Promise<WipeResult> {
     sqlite.prepare('delete from tastings').run()
     sqlite.prepare('delete from brews').run()
     sqlite.prepare('delete from phase_reminders').run()
+    sqlite.prepare('delete from coffee_logs').run()
     sqlite.prepare('delete from beans').run()
 
     return snapshot
@@ -95,18 +100,27 @@ export async function wipeSyncedData(sqlite: Database): Promise<WipeResult> {
   return { ...counts, mediaFiles }
 }
 
-/** 记录引用的展示图与封面（含缩略图的后缀变体）。 */
+/** 记录与品饮记录引用的展示图/封面（含缩略图的后缀变体）。 */
 function collectMediaNames(sqlite: Database): string[] {
-  const rows = sqlite
+  const names = new Set<string>()
+  const add = (value: string | null): void => {
+    const name = (value ?? '').trim()
+    if (name) names.add(name)
+  }
+
+  const records = sqlite
     .prepare('select media_path, preview_path from records')
     .all() as Array<{ media_path: string | null; preview_path: string | null }>
-  const names = new Set<string>()
-  for (const row of rows) {
-    for (const value of [row.media_path, row.preview_path]) {
-      const name = (value ?? '').trim()
-      if (name) names.add(name)
-    }
+  for (const row of records) {
+    add(row.media_path)
+    add(row.preview_path)
   }
+
+  const logs = sqlite
+    .prepare('select image_path from coffee_logs')
+    .all() as Array<{ image_path: string | null }>
+  for (const row of logs) add(row.image_path)
+
   return [...names]
 }
 

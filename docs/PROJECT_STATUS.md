@@ -176,7 +176,12 @@ device or journal data. Install steps are in [`INSTALL.md`](INSTALL.md).
 | Release `.zip` | Rebuilt from the stapled `.app` with `ditto -c -k --keepParent`; `.zip` itself cannot be stapled | Local verification, 2026-11-10 |
 | SHA-256 | Two `.sha256` files, `shasum -a 256 -c` passes | `Desktop/release/` (gitignored) |
 | Windows | No Authenticode signature; no certificate, no `signtool` run | Published `.exe` assets in `desktop-v0.1.0` … `desktop-v0.1.4` (GitHub Releases API) |
-| CI signing | **Not configured** — 0 repository secrets | `GET /actions/secrets`, 2026-11-16 |
+| CI signing | **Not configured** — 0 repository secrets | `GET /actions/secrets`, 2026-11-29 |
+
+**0.2.5 (2026-11-29):** rebuilt locally with `APPLE_KEYCHAIN_PROFILE=BrewPingNotary`; the `.app`
+submission `14562dba-c98c-4e62-a553-7ea078b51922` was Accepted and stapled. The `.dmg` was signed
+separately, notarized under `3947aabe-c3bc-490c-b2d8-710e0dbdbd08` (Accepted), and stapled.
+`spctl --assess` returns `accepted / source=Notarized Developer ID` for both the app and the DMG.
 
 Notarization was performed **locally** with the keychain profile `BrewPingNotary` (same Apple Team
 ID, inherited from the maintainer's other project) using `xcrun notarytool submit` +

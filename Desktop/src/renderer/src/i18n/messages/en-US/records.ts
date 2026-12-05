@@ -257,7 +257,7 @@ export const records = {
       related_to: 'related to'
     },
     outcome: 'Outcome',
-    // R6-4.3.1：workspace link (registered names only, never machine paths)
+    // workspace link (registered names only, never machine paths)
     workspaceTitle: 'Workspace',
     workspaceNone: 'No workspace linked',
     workspaceLinked: (name: string) => `Linked: ${name}`,
@@ -275,7 +275,7 @@ export const records = {
     workspaceBindFailed: (error: string) => `Link failed: ${error}`,
     workspaceUnbindDone: 'Workspace link removed',
     workspaceUnbindFailed: (error: string) => `Unlink failed: ${error}`,
-    // R6-4.3.1.1: list loading states (strictly distinct from "deleted")
+    // list loading states (strictly distinct from "deleted")
     workspaceLoading: 'Loading workspace information…',
     workspaceLoadFailed: 'Cannot read workspace information right now. Please retry.',
     workspaceRetry: 'Retry'

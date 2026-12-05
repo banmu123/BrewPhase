@@ -42,7 +42,7 @@ final class SyncCrossEndTests: XCTestCase {
 
     private func makeContext() throws -> ModelContext {
         let schema = Schema([
-            Bean.self, Brew.self, Tasting.self, PhaseReminder.self, PhaseRule.self,
+            Bean.self, Brew.self, Tasting.self, CoffeeLog.self, PhaseReminder.self, PhaseRule.self,
             Record.self, RecordTag.self, Canvas.self, CanvasNode.self
         ])
         let container = try ModelContainer(

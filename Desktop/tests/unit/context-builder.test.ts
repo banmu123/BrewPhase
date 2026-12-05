@@ -12,7 +12,7 @@ import {
 import type { ContextFilePart } from '../../src/shared/contracts/local-workspace'
 
 /**
- * ContextBuilder（Phase 1）：选文件 → 结构化上下文包。
+ * ContextBuilder：选文件 → 结构化上下文包。
  * 相对路径 / 敏感排除 / 总量截断 / formattedText 同源。
  */
 

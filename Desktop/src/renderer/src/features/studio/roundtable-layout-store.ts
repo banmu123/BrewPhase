@@ -10,7 +10,7 @@ import { api } from '../../shared/api'
 import { useRoundtableStore } from './roundtable-store'
 
 /**
- * 圆桌自由布局的渲染层缓存（Phase 4.2 workspace）。
+ * 圆桌自由布局的渲染层缓存。
  *
  * 主进程是布局唯一事实来源（广播 roundtable-layout:changed）；拖动 / 缩放
  * 期间**被操作的面板用本地乐观位置**（IPC 往返会抖），落定后以广播为准。

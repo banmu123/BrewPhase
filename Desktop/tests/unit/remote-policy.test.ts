@@ -18,7 +18,7 @@ import {
 import { TOOL_DEFINITIONS } from '../../src/shared/mcp/tool-schemas'
 
 /**
- * Remote 权限面（Phase 1.1B）。
+ * Remote 权限面。
  *
  * 这里测的是「Cloud 说给了什么」到「本机实际允许什么」的收敛：
  * 工具面是常量、scope 逐 grant、错误码必须翻译。
@@ -44,8 +44,8 @@ describe('常量面', () => {
     }
   })
 
-  it('33 个 Local 工具里只有 8 个进入远程面（R6-2 新增的 Journey 工具不在其中）', () => {
-    expect(Object.keys(TOOL_DEFINITIONS)).toHaveLength(33)
+  it('36 个 Local 工具里只有 8 个进入远程面（Journey 与画布写工具不在其中）', () => {
+    expect(Object.keys(TOOL_DEFINITIONS)).toHaveLength(36)
     expect(REMOTE_TOOLS.length).toBeLessThan(Object.keys(TOOL_DEFINITIONS).length)
   })
 
