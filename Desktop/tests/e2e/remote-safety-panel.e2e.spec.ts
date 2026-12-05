@@ -74,6 +74,13 @@ test('安全面板：入口隐藏时，已开启的远程访问仍能从 UI 找�
     await expect(page.getByRole('button', { name: '忘记此设备' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: '诊断信息' })).toHaveCount(0)
 
+    // 3b) 状态变更操作一律不出现（Phase 2.1.1）：
+    //     开启（要走范围确认）、解除绑定（needsReauth 补救）都在禁止之列。
+    //     「解除绑定」要真实凭据才能进入 needsReauth 态，E2E 造不出来，
+    //     该路径由 remote-safety-view.test.ts 的源码接线断言钉住。
+    await expect(page.getByRole('button', { name: '开启…' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '解除绑定并重新配对' })).toHaveCount(0)
+
     // 4) 安全入口不连带开放其它隐藏功能：Cloud Account 导航仍然不存在。
     await expect(page.getByRole('button', { name: '云账户' })).toHaveCount(0)
 

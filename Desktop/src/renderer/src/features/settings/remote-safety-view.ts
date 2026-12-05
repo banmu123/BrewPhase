@@ -70,3 +70,42 @@ export function shouldAlertStateProblem(
 ): boolean {
   return problem === 'corrupt' || problem === 'unreadable'
 }
+
+/** 面板上会暴露的操作。 */
+export type RemotePanelAction =
+  /** 开关行的关闭按钮（`status.enabled ? 'close' : 'enable'` 选中）。 */
+  | 'close'
+  /** 开关行的开启按钮（safety 下从不出现：开启属于完整功能面）。 */
+  | 'enable'
+  /** 解除绑定（needsReauth 时的补救动作，会改设备/账户状态）。 */
+  | 'unbind'
+  /** 配对新设备（含确认 / 取消、待确认卡片、配对提示）。 */
+  | 'pair'
+  /** 诊断信息。 */
+  | 'diagnose'
+  /** 忘记此设备。 */
+  | 'forget'
+
+/**
+ * **模式层**的操作边界：给定模式下某操作是否允许出现在面板上。
+ *
+ * - `full`：全部允许（完整面板行为不变）；
+ * - `safety`：只允许 `close`——safety 面板只做三件事：看状态、看告警、
+ *   关闭。开启、配对、诊断、忘记设备、解除绑定都会改变设备 / 授权 /
+ *   账户状态，一律不暴露；
+ * - `hidden`：面板不渲染，自然全拒。
+ *
+ * 这只管**模式**边界；每个操作自身的启用条件（`busy`、`deviceId`、
+ * `needsReauth`、状态是否已加载）仍由组件判定，两者取与。组件里所有
+ * `mode === 'full'` 判定都必须收敛到这里，否则边界会散落成第二套规则。
+ */
+export function panelActionVisible(input: {
+  mode: RemoteAccessPanelMode
+  action: RemotePanelAction
+}): boolean {
+  // hidden：面板整体不渲染，任何操作都无从出现——先拒，避免漏判成
+  // 「非 full 就只剩 close」把 close 放出去。
+  if (input.mode === 'hidden') return false
+  if (input.mode === 'full') return true
+  return input.action === 'close'
+}

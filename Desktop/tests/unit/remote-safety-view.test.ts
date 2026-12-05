@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
+  panelActionVisible,
   remoteAccessPanelMode,
   shouldAlertStateProblem,
-  shouldAlertSwitchPersist
+  shouldAlertSwitchPersist,
+  type RemotePanelAction
 } from '../../src/renderer/src/features/settings/remote-safety-view'
 import { zhCN } from '../../src/renderer/src/i18n/messages/zh-CN'
 import { enUS } from '../../src/renderer/src/i18n/messages/en-US'
@@ -111,5 +115,82 @@ describe('文案：安全提示不许承诺「已保存成功」', () => {
   it.each(COPY)('$lang：switchPersistDisableBody 明说「可能恢复为开启」，不承诺已保存', ({ remote }) => {
     expect(remote.switchPersistDisableBody).toMatch(/重启|restart/i)
     expect(remote.switchPersistDisableBody).not.toMatch(/已保存成功|saved successfully/i)
+  })
+})
+
+describe('panelActionVisible：安全面板的操作边界（Phase 2.1.1）', () => {
+  const ALL_ACTIONS: RemotePanelAction[] = ['close', 'enable', 'unbind', 'pair', 'diagnose', 'forget']
+
+  it('full：六种操作全部允许（完整面板行为不变）', () => {
+    for (const action of ALL_ACTIONS) {
+      expect(panelActionVisible({ mode: 'full', action }), action).toBe(true)
+    }
+  })
+
+  it('safety：只允许 close；enable / unbind / pair / diagnose / forget 一律拒绝', () => {
+    // 安全面板只做三件事：看状态、看告警、关闭。
+    // 其余都会改变设备 / 授权 / 账户状态，属于完整功能面。
+    expect(panelActionVisible({ mode: 'safety', action: 'close' })).toBe(true)
+    for (const action of ['enable', 'unbind', 'pair', 'diagnose', 'forget'] as const) {
+      expect(panelActionVisible({ mode: 'safety', action }), action).toBe(false)
+    }
+  })
+
+  it('hidden：面板不渲染，六种操作全部拒绝（含 close）', () => {
+    for (const action of ALL_ACTIONS) {
+      expect(panelActionVisible({ mode: 'hidden', action }), action).toBe(false)
+    }
+  })
+})
+
+describe('RemoteAccessPanel 接线：操作门必须走 panelActionVisible', () => {
+  /**
+   * 仓库没有 renderer 渲染测试（无 jsdom / testing-library），纯函数写对了
+   * 但组件忘了接线就仍然漏。这里做**源码级结构断言**（与
+   * remote-registration.test.ts 同一手法）：钉住「解除绑定按钮」这个
+   * Phase 2.1.1 的评审发现——它原来只看 `needsReauth`，safety 模式下
+   * 照样能点，属于未授权的状态变更操作。
+   */
+  const PANEL_SRC = readFileSync(
+    resolve(__dirname, '../../src/renderer/src/features/settings/RemoteAccessPanel.tsx'),
+    'utf8'
+  )
+
+  /** 去掉注释与空白，便于按「操作顺序」断言，不受排版影响。 */
+  const stripped = PANEL_SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ')
+
+  it('unbind 按钮在 api.remote.unbind() 之前必须有 panelActionVisible 门', () => {
+    const callIdx = stripped.indexOf('api.remote.unbind()')
+    expect(callIdx, '组件里应存在 unbind 调用').toBeGreaterThan(-1)
+
+    // 向前找最近一次 panelActionVisible 调用，且中间不得再夹别的 unbind 调用。
+    const gate = stripped.lastIndexOf('panelActionVisible', callIdx)
+    expect(gate, 'unbind 调用之前应有 panelActionVisible 门').toBeGreaterThan(-1)
+
+    // 门与调用之间必须紧跟 unbind 动作，且门本身不能隔着另一个操作调用。
+    const between = stripped.slice(gate, callIdx)
+    expect(between).toContain("action: 'unbind'")
+    expect(between).not.toMatch(/api\.remote\.(enable|disable|register|confirmRegistration|cancelRegistration|forget|diagnose)\(/)
+  })
+
+  it('组件里不再有裸 mode === \'full\' 操作门（全部收敛到 panelActionVisible）', () => {
+    // 注释里会解释「mode === 'full'」的边界含义，先按字符抹掉但保留换行，
+    // 只对真实代码行断言。
+    const codeOnly = PANEL_SRC.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ''))
+    const bareGates = codeOnly
+      .split('\n')
+      .map((line, i) => ({ line, i }))
+      .filter(({ line }) => line.includes("mode === 'full'") || line.includes("mode === 'safety'"))
+      // 保留两类合法判断：文案选择（safetyLead）与 RemoteAccessEntry 挂载点。
+      .filter(({ line }) => !line.includes('safetyLead'))
+      .filter(({ line }) => !line.includes('if (mode') && !line.includes('return mode'))
+    expect(
+      bareGates.map(({ i, line }) => `${i + 1}: ${line.trim()}`),
+      '面板内不应再有裸 mode 操作门'
+    ).toEqual([])
+  })
+
+  it('safety 文案（safetyLead）仍按 mode 选择，不受收敛影响', () => {
+    expect(PANEL_SRC).toContain('copy.safetyLead')
   })
 })

@@ -11,6 +11,7 @@ import { api } from '../../shared/api'
 import { REMOTE_ACCESS_VISIBLE } from '../../shared/feature-visibility'
 import { formatLastError, shouldHighlightLastError } from './remote-error-view'
 import {
+  panelActionVisible,
   remoteAccessPanelMode,
   shouldAlertStateProblem,
   shouldAlertSwitchPersist,
@@ -190,15 +191,16 @@ export function RemoteAccessPanel({
           安全面板只在开着时提供「关闭」按钮：开启属于完整功能面
           （要走范围确认），等 REMOTE_ACCESS_VISIBLE 放开；关掉之后
           闩锁继续显示「已关闭」的真实状态，而不是整块消失。
+          模式边界统一走 panelActionVisible：safety 只放行 close。
         */}
-        {(mode === 'full' || status?.enabled) && (
+        {panelActionVisible({ mode, action: status?.enabled ? 'close' : 'enable' }) && (
           <button
             className="button"
             disabled={busy || !status}
             data-variant={status?.enabled ? 'danger' : 'primary'}
             onClick={() => {
               if (status?.enabled) void run(() => api.remote.disable())
-              else if (mode === 'full') setConfirming(true)
+              else if (panelActionVisible({ mode, action: 'enable' })) setConfirming(true)
             }}
           >
             {status?.enabled ? copy.disable : copy.enable}
@@ -207,7 +209,7 @@ export function RemoteAccessPanel({
       </div>
 
       {/* ---- 开启前的范围确认（完整面板才有开启流程） ---- */}
-      {mode === 'full' && confirming && (
+      {panelActionVisible({ mode, action: 'enable' }) && confirming && (
         <div className="settings-callout" data-tone="warning">
           <p className="settings-callout__title">{copy.confirmTitle}</p>
           <p className="settings-callout__body">{copy.confirmBody}</p>
@@ -309,7 +311,12 @@ export function RemoteAccessPanel({
         <div className="settings-callout" data-tone="warning">
           <p className="settings-callout__title">{copy.blockedTitle}</p>
           <p className="settings-callout__body">{status.blockedReason}</p>
-          {status.needsReauth && (
+          {/*
+            安全面板禁止解除绑定：这会撤销已绑定设备、要求重新配对——
+            属于状态变更操作，只在完整功能面开放（mode === 'full'）。
+            边界统一收敛在 panelActionVisible，安全模式只放行 close。
+          */}
+          {panelActionVisible({ mode, action: 'unbind' }) && status.needsReauth && (
             <div className="settings-row__actions">
               <button className="button" onClick={() => void run(() => api.remote.unbind())} disabled={busy}>
                 {copy.unbind}
@@ -356,7 +363,9 @@ export function RemoteAccessPanel({
       )}
 
       {/* ---- 配对 / 忘记 / 诊断（完整功能面：安全面板不提供） ---- */}
-      {mode === 'full' && (
+      {(['pair', 'diagnose', 'forget'] as const).every((action) =>
+        panelActionVisible({ mode, action })
+      ) && (
         <div className="settings-row__actions">
           <button
             className="button"
@@ -382,18 +391,18 @@ export function RemoteAccessPanel({
 
       {/* 禁用「配对新设备」时必须给出**可执行**的下一步，
           否则用户只看到一个点不动的按钮（R5-R3.4.1 §9）。 */}
-      {mode === 'full' && pairingBlocker(status) === 'in_progress' && (
+      {panelActionVisible({ mode, action: 'pair' }) && pairingBlocker(status) === 'in_progress' && (
         <p className="settings-hint" data-testid="remote-pairing-blocker">
           {copy.pairingInProgress}
         </p>
       )}
-      {mode === 'full' && pairingBlocker(status) === 'already_paired' && (
+      {panelActionVisible({ mode, action: 'pair' }) && pairingBlocker(status) === 'already_paired' && (
         <p className="settings-hint" data-testid="remote-pairing-blocker">
           {copy.alreadyPaired}
         </p>
       )}
 
-      {mode === 'full' && status?.pendingRegistration && (
+      {panelActionVisible({ mode, action: 'pair' }) && status?.pendingRegistration && (
         <div className="settings-callout" data-tone="warning" data-testid="remote-pending-device">
           <p className="settings-callout__title">{copy.pendingTitle}</p>
           <p className="settings-callout__body">{copy.pendingLead}</p>
@@ -448,7 +457,7 @@ export function RemoteAccessPanel({
         </div>
       )}
 
-      {mode === 'full' && pairingNotice && (
+      {panelActionVisible({ mode, action: 'pair' }) && pairingNotice && (
         <div
           className="settings-callout"
           data-tone={pairingNotice.kind === 'failed' ? 'danger' : undefined}
@@ -468,7 +477,7 @@ export function RemoteAccessPanel({
         </div>
       )}
 
-      {mode === 'full' && diagnosis && (
+      {panelActionVisible({ mode, action: 'diagnose' }) && diagnosis && (
         <div className="settings-block">
           <h3 className="settings-block__title">{copy.diagnose}</h3>
           <dl className="settings-facts">
