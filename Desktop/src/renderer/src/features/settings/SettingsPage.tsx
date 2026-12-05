@@ -30,8 +30,8 @@ import { useTheme } from '../../shared/useTheme'
 import { useAppStore, type SettingsCategory } from '../../app/store'
 import { confirmAction } from '../../shared/ConfirmDialog'
 import { codexConfig, configTargetFrom, workbuddyConfig } from './mcp-config'
-import { RemoteAccessPanel } from './RemoteAccessPanel'
-import { CLOUD_ACCOUNT_VISIBLE, REMOTE_ACCESS_VISIBLE } from '../../shared/feature-visibility'
+import { RemoteAccessEntry } from './RemoteAccessPanel'
+import { CLOUD_ACCOUNT_VISIBLE } from '../../shared/feature-visibility'
 
 /**
  * 更多 / Settings。
@@ -1683,9 +1683,10 @@ function McpSection() {
       </details>
 
       {/* 远程访问：默认关闭，开启需经过范围确认。没有 `remote:call` 之类的手动入口。 */}
-      {/* 暂不对外：功能与测试都已完成（R5-R3.4 / test 分支集成），等产品节奏放开。
-          放开时把这一行改回 true 即可，主进程侧与测试不受影响。 */}
-      {REMOTE_ACCESS_VISIBLE && <RemoteAccessPanel />}
+      {/* 暂不对外：完整面板随 REMOTE_ACCESS_VISIBLE 放开（见 feature-visibility.ts）。
+          隐藏期间，已开启的用户仍会在这里看到安全面板（状态 + 关闭入口）——
+          安全入口不随 feature flag 消失，关闭操作始终走主进程 IPC。 */}
+      <RemoteAccessEntry />
     </div>
   )
 }

@@ -537,6 +537,9 @@ describe('Renderer 拿不到任何用户凭证', () => {
       'cloudOrigin',
       'lastPongAt',
       'lastError',
+      // Phase 2.1：fail-closed 的可观测面。两个枚举字符串，不含任何凭据。
+      'stateProblem',
+      'switchPersistProblem',
       'reconnectAttempt',
       'grants',
       'grantEpoch',

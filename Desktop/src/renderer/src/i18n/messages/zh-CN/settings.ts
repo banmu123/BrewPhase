@@ -45,6 +45,21 @@ export const remote = {
   never: '—',
   blockedTitle: '远程访问已被阻断',
   unbind: '解除绑定并重新配对',
+  /** 安全面板（入口隐藏期间，已开启用户看到的状态 + 关闭入口）。 */
+  safetyLead:
+    '远程访问当前开启中。这里可以查看状态并关闭它；关闭后不建立任何出站连接。',
+  /** 开关落盘失败：唯一一种「内存说关了、磁盘说开着」的分裂状态。 */
+  switchPersistTitle: '开关状态可能没有保存成功',
+  switchPersistDisableBody:
+    '远程访问本次运行内已关闭，但「关闭」没能写入本地配置。重启应用后可能恢复为开启状态——届时请回到这里再关闭一次。',
+  switchPersistEnableBody:
+    '「开启」没能写入本地配置，远程访问保持关闭。请排查本地磁盘 / 权限问题后重试。',
+  /** state.json 启动诊断（fail-closed 已保证不连接，这里只解释原因）。 */
+  stateProblemTitle: '远程访问配置异常',
+  stateProblemCorruptBody:
+    '本地远程访问配置（state.json）内容损坏，已按「关闭」处理：不建立任何连接。建议先排查磁盘 / 文件问题，再重新开启。',
+  stateProblemUnreadableBody:
+    '本地远程访问配置（state.json）无法读取，已按「关闭」处理：不建立任何连接。请检查文件权限。',
   grants: '已授权的客户端',
   noGrants: '当前没有 AI 客户端获得授权。',
   noScopes: '无可用范围',

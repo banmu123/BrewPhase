@@ -45,6 +45,21 @@ export const remote = {
   never: '—',
   blockedTitle: 'Remote access is blocked',
   unbind: 'Unbind and pair again',
+  /** Safety panel (status + turn-off entry, shown to enabled users while the full panel is hidden). */
+  safetyLead:
+    'Remote access is currently on. Review its status here and turn it off; when off, no outbound connection is made.',
+  /** Switch persist failure: the only state where memory says off but disk says on. */
+  switchPersistTitle: 'The switch state may not have been saved',
+  switchPersistDisableBody:
+    'Remote access is off for this run, but the off state could not be written to the local config. After restarting the app it may come back on — if so, turn it off here again.',
+  switchPersistEnableBody:
+    'The on state could not be written to the local config, so remote access stays off. Check the local disk / permissions and try again.',
+  /** state.json startup diagnostics (fail-closed already prevents connections; this explains why). */
+  stateProblemTitle: 'Remote access configuration problem',
+  stateProblemCorruptBody:
+    'The local remote access config (state.json) is corrupt and is treated as off: no connection is made. Resolve the disk / file issue before enabling it again.',
+  stateProblemUnreadableBody:
+    'The local remote access config (state.json) cannot be read and is treated as off: no connection is made. Check file permissions.',
   grants: 'Authorised clients',
   noGrants: 'No AI client is authorised right now.',
   noScopes: 'no scopes',

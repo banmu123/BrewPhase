@@ -48,6 +48,8 @@ function statusOf(
     grantEpoch: 0,
     audit: { consecutiveFailures: 0, totalFailures: 0, lastFailureAt: null },
     pairingPhase: 'idle',
+      stateProblem: "none",
+      switchPersistProblem: "none",
     ...overrides
   })
 }

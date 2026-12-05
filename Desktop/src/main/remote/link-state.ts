@@ -159,6 +159,17 @@ export function buildStatus(input: {
    * 长得一模一样，而这个字段恰恰是界面判断「能不能显示配对完成」的依据。
    */
   pairingPhase: RemoteStatus['pairingPhase']
+  /**
+   * `state.json` 启动诊断（Kill Switch fail-closed 的可观测面）。
+   * **必填**：默认值会让「忘了传」与「真的 none」无法区分，而这个字段
+   * 恰恰是界面要不要弹配置告警的依据。RemoteService 在落盘成功后重置。
+   */
+  stateProblem: RemoteStatus['stateProblem']
+  /**
+   * 开关落盘结果（见契约注释）。**必填**，理由同上——它决定界面要不要
+   * 提示「重启后可能恢复为开启」。
+   */
+  switchPersistProblem: RemoteStatus['switchPersistProblem']
 }): RemoteStatus {
   return {
     enabled: input.enabled,
@@ -174,6 +185,8 @@ export function buildStatus(input: {
     cloudOrigin: input.cloudOrigin,
     lastPongAt: input.link.lastPongAt,
     lastError: input.link.lastError,
+    stateProblem: input.stateProblem,
+    switchPersistProblem: input.switchPersistProblem,
     reconnectAttempt: input.link.reconnectAttempt,
     grants: input.grants,
     grantEpoch: input.grantEpoch,

@@ -289,6 +289,18 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   const inspectedState = inspectRemoteState(paths)
   let localState = inspectedState.state
   /**
+   * `state.json` 的启动诊断（fail-closed 的可观测面，随 `RemoteStatus` 出去）。
+   *
+   * 只在启动时读一次；一旦后续某次落盘成功，磁盘上的 state.json 就是我们
+   * 刚写的这份，启动时的损坏/不可读诊断不再成立，重置为 `none`。
+   */
+  let stateProblem: RemoteStatus['stateProblem'] = inspectedState.problem ?? 'none'
+  /**
+   * 开关最近一次落盘的结果。`disable_failed` 时界面必须提示「重启后可能
+   * 恢复为开启」——这是唯一一种「内存说关了、磁盘说开着」的分裂状态。
+   */
+  let switchPersistProblem: RemoteStatus['switchPersistProblem'] = 'none'
+  /**
    * 状态文件读不出来（损坏 / 无权读）时的诊断。
    *
    * 语义上已经 fail-closed（`enabled` 被当成 false），这里只负责让「为什么没连」
@@ -353,13 +365,20 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    *
    * 失败**不抛**：调用方必须能在落盘失败时继续把本机收紧（fail-closed），
    * 再把真实结果告诉界面。返回 false 即表示「重启后这个选择不成立」。
+   *
+   * `kind` 只影响失败时的诊断标记（`enable_failed` / `disable_failed`），
+   * 不影响 fail-closed 行为——那由调用方翻转 `localState.enabled` 决定。
    */
-  const persistAccessSwitch = (): boolean => {
+  const persistAccessSwitch = (kind: 'enable' | 'disable'): boolean => {
     try {
       writeRemoteState(paths, localState)
+      // 写成功 ⇒ 磁盘上就是这份状态：启动诊断与旧的落盘失败标记都不再成立。
+      stateProblem = 'none'
+      switchPersistProblem = 'none'
       return true
     } catch {
       log('[remote] failed to persist the remote access switch')
+      switchPersistProblem = kind === 'enable' ? 'enable_failed' : 'disable_failed'
       return false
     }
   }
@@ -759,6 +778,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
           }
         : null,
       pairingPhase,
+      stateProblem,
+      switchPersistProblem,
       audit: {
         consecutiveFailures: audit.consecutiveFailures,
         totalFailures: audit.totalFailures,
@@ -866,7 +887,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     cancelRegistration('blocked')
     localState = { ...localState, enabled: false }
     // 落盘失败不阻止本地收紧：内存里的 enabled 已经是 false。
-    persistAccessSwitch()
+    persistAccessSwitch('disable')
     cache.clear()
     resetGrantContext(grants)
     revokedContexts.clear()
@@ -2297,7 +2318,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 显式开启：推进切换代际（在途 disable 的收尾据此让路）。
       accessEpoch += 1
       localState = { ...localState, enabled: true }
-      if (!persistAccessSwitch()) {
+      if (!persistAccessSwitch('enable')) {
         // 落盘失败 ⇒ 这次「开启」在重启后不成立。fail-closed：内存也回滚成关闭，
         // 否则会出现「主进程认为开着（下一次连）/ 界面以为关着」的分裂状态。
         localState = { ...localState, enabled: false }
@@ -2330,7 +2351,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       //
       // 落盘失败**不阻止**本次关闭：内存里的开关已经是 false，本机从这一刻起
       // 零出站（fail-closed）。但必须如实告诉界面「重启后可能又开着」。
-      if (!persistAccessSwitch()) {
+      if (!persistAccessSwitch('disable')) {
         link.lastError = 'the switch could not be saved; remote access is off until the app restarts'
       }
       cache.clear()
@@ -2478,7 +2499,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 代际号 +1 并删凭据。
       accessEpoch += 1
       localState = { ...localState, enabled: false }
-      persistAccessSwitch()
+      persistAccessSwitch('disable')
       cache.clear()
       resetGrantContext(grants)
       revokedContexts.clear()
@@ -2520,7 +2541,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // **必须在账户凭据清除之前调用**：那时 device_token 仍然有效。
       accessEpoch += 1
       localState = { ...localState, enabled: false }
-      persistAccessSwitch()
+      persistAccessSwitch('disable')
       // 1. 本地立即拒绝新请求（isEnabled 已为 false）
       // 2. 停止重连与在途尝试
       abortAttempt()

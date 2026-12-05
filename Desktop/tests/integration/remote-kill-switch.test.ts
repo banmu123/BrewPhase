@@ -284,6 +284,8 @@ describe('P2-A 开关的单一权威与 fail-closed', () => {
     const status = service.status()
     expect(status.enabled).toBe(false)
     expect(status.linkState).toBe('idle')
+    // missing 是全新安装的常态：状态面如实给出，但界面不当错误提示。
+    expect(status.stateProblem).toBe('missing')
     expect(harness.sockets).toHaveLength(0)
   })
 
@@ -296,11 +298,31 @@ describe('P2-A 开关的单一权威与 fail-closed', () => {
     service = makeService()
     await service.start()
 
-    expect(service.status().enabled).toBe(false)
+    const status = service.status()
+    expect(status.enabled).toBe(false)
+    // 界面要能解释「开关为什么自己关了」：损坏标记进 RemoteStatus。
+    expect(status.stateProblem).toBe('corrupt')
     expect(harness.sockets).toHaveLength(0)
     expect(logs.some((line) => line.includes('state.json is corrupt'))).toBe(true)
     // 诊断日志里不能出现凭据
     expect(logs.join('\n')).not.toContain(DEVICE_TOKEN)
+  })
+
+  it('state.json 损坏 → 一次成功落盘后，损坏诊断重置为 none', async () => {
+    await seedDevice()
+    const paths = deviceStorePaths(dir)
+    mkdirSync(paths.dir, { recursive: true })
+    writeFileSync(paths.statePath, '{ this is not json', 'utf8')
+
+    service = makeService()
+    await service.start()
+    expect(service.status().stateProblem).toBe('corrupt')
+
+    // 用户重新开启：写回一份合法 state.json，启动时的诊断不再成立。
+    const status = await service.enable()
+    expect(status.enabled).toBe(true)
+    expect(status.stateProblem).toBe('none')
+    expect(status.switchPersistProblem).toBe('none')
   })
 
   it('enabled=false 时 start() 不建连（即便设备凭据齐全）', async () => {
@@ -572,6 +594,8 @@ describe('开关落盘失败：本机一律 fail-closed', () => {
     expect(status.enabled).toBe(false)
     expect(harness.sockets).toHaveLength(0)
     expect(status.lastError).toContain('could not save the remote access switch')
+    // 界面据此弹「开关状态可能没有保存成功」，而不是把失败埋进事实列表。
+    expect(status.switchPersistProblem).toBe('enable_failed')
     expect(logs.some((line) => line.includes('failed to persist the remote access switch'))).toBe(true)
   })
 
@@ -588,6 +612,24 @@ describe('开关落盘失败：本机一律 fail-closed', () => {
     expect(status.linkState).toBe('idle')
     expect(socket.readyState).toBe(3)
     expect(status.lastError).toContain('the switch could not be saved')
+    // 唯一一种「内存说关了、磁盘说开着」的分裂状态：必须醒目提示。
+    expect(status.switchPersistProblem).toBe('disable_failed')
+  })
+
+  it('正常关闭 → switchPersistProblem 保持 none（不制造告警噪音）', async () => {
+    await seedDevice()
+    service = makeService()
+    await service.start()
+    await goOnline()
+
+    const status = await service.disable()
+
+    expect(status.enabled).toBe(false)
+    expect(status.linkState).toBe('idle')
+    expect(status.switchPersistProblem).toBe('none')
+    // 正常关闭不是错误：连接错误告警逻辑（shouldHighlightLastError 同款语义）
+    // 不因为关闭而触发。
+    expect(status.stateProblem).toBe('none')
   })
 })
 

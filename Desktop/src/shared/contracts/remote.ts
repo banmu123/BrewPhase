@@ -479,6 +479,27 @@ export const remoteStatusSchema = z.object({
   cloudOrigin: z.string().nullable(),
   lastPongAt: z.number().int().nullable(),
   lastError: z.string().nullable(),
+  /**
+   * `state.json` 的启动诊断（Kill Switch fail-closed 的可观测面）。
+   *
+   * - `none`：正常读到；
+   * - `missing`：还没配置过（全新安装的常态，**不是**错误）；
+   * - `unreadable`：读不出来（权限 / 占用 / 路径异常）→ 已按「关闭」处理；
+   * - `corrupt`：内容不是合法的 state.json → 已按「关闭」处理。
+   *
+   * 只用于界面提示与排查，**不参与**任何授权判断（主进程在构造时就已
+   * fail-closed）。一次成功的落盘会把它重置为 `none`。
+   */
+  stateProblem: z.enum(['none', 'missing', 'unreadable', 'corrupt']),
+  /**
+   * 开关落盘结果。
+   *
+   * - `none`：磁盘与内存一致；
+   * - `enable_failed`：用户点了开启但没写成 → 本次运行保持关闭；
+   * - `disable_failed`：用户点了关闭但没写成 → **本次运行已关闭**，
+   *   重启后可能恢复为开启状态。界面必须如实告知，不能默认已保存。
+   */
+  switchPersistProblem: z.enum(['none', 'enable_failed', 'disable_failed']),
   reconnectAttempt: z.number().int().nonnegative(),
   /** 已安装的 Grant 摘要（**不含 token**）。 */
   grants: z.array(

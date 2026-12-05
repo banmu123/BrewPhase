@@ -8,7 +8,14 @@ import type {
 import { REMOTE_SCOPES } from '@shared/contracts/remote'
 import { useI18n } from '../../i18n'
 import { api } from '../../shared/api'
+import { REMOTE_ACCESS_VISIBLE } from '../../shared/feature-visibility'
 import { formatLastError, shouldHighlightLastError } from './remote-error-view'
+import {
+  remoteAccessPanelMode,
+  shouldAlertStateProblem,
+  shouldAlertSwitchPersist,
+  type RemoteAccessPanelMode
+} from './remote-safety-view'
 import {
   canStartPairing,
   isPairingBusy,
@@ -37,7 +44,18 @@ const SCOPE_LABEL_KEYS: Record<RemoteScope, 'records' | 'tags' | 'coffee' | 'can
   'canvas:read': 'canvas'
 }
 
-export function RemoteAccessPanel(): React.JSX.Element {
+export function RemoteAccessPanel({
+  mode = 'full'
+}: {
+  /**
+   * - `full`：完整面板（配对 / 诊断 / 忘记设备 / 开关全都有）；
+   * - `safety`：**产品入口隐藏期间**的保底面板——只有状态与关闭入口。
+   *   不提供开启、配对、诊断、忘记设备：那些属于完整功能面，等
+   *   `REMOTE_ACCESS_VISIBLE` 放开；这里只保证「已开启的远程访问永远
+   *   关得掉、看得见真实状态」。
+   */
+  mode?: RemoteAccessPanelMode
+}): React.JSX.Element {
   const { t, formatDateTime } = useI18n()
   const [status, setStatus] = useState<RemoteStatus | null>(null)
   const [diagnosis, setDiagnosis] = useState<RemoteDiagnosis | null>(null)
@@ -156,7 +174,7 @@ export function RemoteAccessPanel(): React.JSX.Element {
   return (
     <section className="settings-subsection">
       <h2 className="settings-subsection__title">{copy.title}</h2>
-      <p className="settings-lead">{copy.lead}</p>
+      <p className="settings-lead">{mode === 'safety' ? copy.safetyLead : copy.lead}</p>
 
       {error && <p className="settings-error">{error}</p>}
 
@@ -168,21 +186,28 @@ export function RemoteAccessPanel(): React.JSX.Element {
             {status?.enabled ? copy.toggleOnHint : copy.toggleOffHint}
           </span>
         </div>
-        <button
-          className="button"
-          disabled={busy || !status}
-          data-variant={status?.enabled ? 'danger' : 'primary'}
-          onClick={() => {
-            if (status?.enabled) void run(() => api.remote.disable())
-            else setConfirming(true)
-          }}
-        >
-          {status?.enabled ? copy.disable : copy.enable}
-        </button>
+        {/*
+          安全面板只在开着时提供「关闭」按钮：开启属于完整功能面
+          （要走范围确认），等 REMOTE_ACCESS_VISIBLE 放开；关掉之后
+          闩锁继续显示「已关闭」的真实状态，而不是整块消失。
+        */}
+        {(mode === 'full' || status?.enabled) && (
+          <button
+            className="button"
+            disabled={busy || !status}
+            data-variant={status?.enabled ? 'danger' : 'primary'}
+            onClick={() => {
+              if (status?.enabled) void run(() => api.remote.disable())
+              else if (mode === 'full') setConfirming(true)
+            }}
+          >
+            {status?.enabled ? copy.disable : copy.enable}
+          </button>
+        )}
       </div>
 
-      {/* ---- 开启前的范围确认 ---- */}
-      {confirming && (
+      {/* ---- 开启前的范围确认（完整面板才有开启流程） ---- */}
+      {mode === 'full' && confirming && (
         <div className="settings-callout" data-tone="warning">
           <p className="settings-callout__title">{copy.confirmTitle}</p>
           <p className="settings-callout__body">{copy.confirmBody}</p>
@@ -246,6 +271,30 @@ export function RemoteAccessPanel(): React.JSX.Element {
         </dl>
       )}
 
+      {/* ---- 开关落盘失败：唯一一种「内存说关了、磁盘说开着」的分裂状态 ---- */}
+      {status && shouldAlertSwitchPersist(status.switchPersistProblem) && (
+        <div className="settings-callout" data-tone="warning" data-testid="remote-switch-persist-callout">
+          <p className="settings-callout__title">{copy.switchPersistTitle}</p>
+          <p className="settings-callout__body">
+            {status.switchPersistProblem === 'disable_failed'
+              ? copy.switchPersistDisableBody
+              : copy.switchPersistEnableBody}
+          </p>
+        </div>
+      )}
+
+      {/* ---- state.json 启动诊断（fail-closed 已保证不连接，这里只解释原因） ---- */}
+      {status && shouldAlertStateProblem(status.stateProblem) && (
+        <div className="settings-callout" data-tone="warning" data-testid="remote-state-problem-callout">
+          <p className="settings-callout__title">{copy.stateProblemTitle}</p>
+          <p className="settings-callout__body">
+            {status.stateProblem === 'corrupt'
+              ? copy.stateProblemCorruptBody
+              : copy.stateProblemUnreadableBody}
+          </p>
+        </div>
+      )}
+
       {/* ---- 最近连接错误（开关开着且确实有错才提示） ---- */}
       {status && shouldHighlightLastError({ enabled: status.enabled, lastError: status.lastError }) && (
         <div className="settings-callout" data-tone="warning" data-testid="remote-last-error-callout">
@@ -306,43 +355,45 @@ export function RemoteAccessPanel(): React.JSX.Element {
         </div>
       )}
 
-      {/* ---- 配对 / 忘记 / 诊断 ---- */}
-      <div className="settings-row__actions">
-        <button
-          className="button"
-          disabled={busy || !canStartPairing(status)}
-          data-testid="remote-register"
-          onClick={() => void startPairing()}
-        >
-          {copy.register}
-        </button>
-        <button className="button" disabled={busy} onClick={() => void loadDiagnosis()}>
-          {copy.diagnose}
-        </button>
-        <button
-          className="button"
-          data-variant="danger"
-          disabled={busy || !status?.deviceId}
-          onClick={() => void run(() => api.remote.forget())}
-        >
-          {copy.forget}
-        </button>
-      </div>
+      {/* ---- 配对 / 忘记 / 诊断（完整功能面：安全面板不提供） ---- */}
+      {mode === 'full' && (
+        <div className="settings-row__actions">
+          <button
+            className="button"
+            disabled={busy || !canStartPairing(status)}
+            data-testid="remote-register"
+            onClick={() => void startPairing()}
+          >
+            {copy.register}
+          </button>
+          <button className="button" disabled={busy} onClick={() => void loadDiagnosis()}>
+            {copy.diagnose}
+          </button>
+          <button
+            className="button"
+            data-variant="danger"
+            disabled={busy || !status?.deviceId}
+            onClick={() => void run(() => api.remote.forget())}
+          >
+            {copy.forget}
+          </button>
+        </div>
+      )}
 
       {/* 禁用「配对新设备」时必须给出**可执行**的下一步，
           否则用户只看到一个点不动的按钮（R5-R3.4.1 §9）。 */}
-      {pairingBlocker(status) === 'in_progress' && (
+      {mode === 'full' && pairingBlocker(status) === 'in_progress' && (
         <p className="settings-hint" data-testid="remote-pairing-blocker">
           {copy.pairingInProgress}
         </p>
       )}
-      {pairingBlocker(status) === 'already_paired' && (
+      {mode === 'full' && pairingBlocker(status) === 'already_paired' && (
         <p className="settings-hint" data-testid="remote-pairing-blocker">
           {copy.alreadyPaired}
         </p>
       )}
 
-      {status?.pendingRegistration && (
+      {mode === 'full' && status?.pendingRegistration && (
         <div className="settings-callout" data-tone="warning" data-testid="remote-pending-device">
           <p className="settings-callout__title">{copy.pendingTitle}</p>
           <p className="settings-callout__body">{copy.pendingLead}</p>
@@ -397,7 +448,7 @@ export function RemoteAccessPanel(): React.JSX.Element {
         </div>
       )}
 
-      {pairingNotice && (
+      {mode === 'full' && pairingNotice && (
         <div
           className="settings-callout"
           data-tone={pairingNotice.kind === 'failed' ? 'danger' : undefined}
@@ -417,7 +468,7 @@ export function RemoteAccessPanel(): React.JSX.Element {
         </div>
       )}
 
-      {diagnosis && (
+      {mode === 'full' && diagnosis && (
         <div className="settings-block">
           <h3 className="settings-block__title">{copy.diagnose}</h3>
           <dl className="settings-facts">
@@ -457,4 +508,57 @@ export function RemoteAccessPanel(): React.JSX.Element {
       )}
     </section>
   )
+}
+
+/**
+ * 设置页的挂载点：决定渲染完整面板、安全面板，还是什么都不渲染。
+ *
+ * - `REMOTE_ACCESS_VISIBLE=true` → 完整面板（产品已开放，无需订阅判断）；
+ * - 否则订阅主进程状态，**只在远程访问已开启（或本会话内开启过）时**
+ *   渲染安全面板——已开启的用户必须始终找得到关闭入口；
+ *   从未开启的用户什么都看不到，隐藏策略完全不变。
+ *
+ * 这里只做**显示**判断，不做任何授权判断：能不能连接、要不要断开，
+ * 权威在主进程的 `accessEnabled()`（Kill Switch，见 Phase 2）。
+ * Renderer 拿不到也改不了 WebSocket——关闭操作一律走 `remote:disable` IPC。
+ */
+export function RemoteAccessEntry(): React.JSX.Element | null {
+  const [mode, setMode] = useState<RemoteAccessPanelMode>(
+    REMOTE_ACCESS_VISIBLE ? 'full' : 'hidden'
+  )
+
+  useEffect(() => {
+    if (REMOTE_ACCESS_VISIBLE) return
+    let seenEnabled = false
+    let alive = true
+    const apply = (status: RemoteStatus): void => {
+      seenEnabled = seenEnabled || status.enabled
+      if (!alive) return
+      setMode(
+        remoteAccessPanelMode({
+          featureVisible: false,
+          statusLoaded: true,
+          enabled: status.enabled,
+          seenEnabled
+        })
+      )
+    }
+    void api.remote
+      .status()
+      .then(apply)
+      .catch(() => {
+        // 拿不到状态（主进程未就绪）：保持 hidden。展示面同样 fail-closed。
+        if (alive) setMode('hidden')
+      })
+    const off = api.remote.onChanged(apply)
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+
+  if (mode === 'hidden' || mode === 'full') {
+    return mode === 'full' ? <RemoteAccessPanel mode="full" /> : null
+  }
+  return <RemoteAccessPanel mode="safety" />
 }

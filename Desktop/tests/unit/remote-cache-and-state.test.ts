@@ -338,6 +338,8 @@ describe('buildStatus 不含凭据', () => {
     const link = createLinkState()
     const status = buildStatus({
       pairingPhase: 'idle',
+      stateProblem: "none",
+      switchPersistProblem: "none",
       link,
       enabled: false,
       deviceId: 'dev-1',

@@ -1199,6 +1199,8 @@ describe('lastError 生命周期（R1 可观测性）', () => {
     link.lastError = 'websocket error'
     const status = buildStatus({
       pairingPhase: 'idle',
+      stateProblem: "none",
+      switchPersistProblem: "none",
       link,
       enabled: true,
       deviceId: 'dev-1',
@@ -1216,6 +1218,8 @@ describe('lastError 生命周期（R1 可观测性）', () => {
     expect(
       buildStatus({
         pairingPhase: 'idle',
+      stateProblem: "none",
+      switchPersistProblem: "none",
         link,
         enabled: true,
         deviceId: 'dev-1',
