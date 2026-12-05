@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -7,7 +7,10 @@ import {
   createDeviceStore,
   deviceStorePaths,
   generateDeviceKeyPair,
+  inspectRemoteState,
+  readRemoteState,
   sameCloudOrigin,
+  writeRemoteState,
   type RemoteSecretBox
 } from '../../src/main/remote/device-identity'
 
@@ -249,5 +252,48 @@ describe('Cloud Origin 绑定（ST-31）', () => {
     if (loaded.status !== 'ok') return
     expect(sameCloudOrigin(loaded.identity.cloudOrigin, 'https://cloud.example.com')).toBe(true)
     expect(sameCloudOrigin(loaded.identity.cloudOrigin, 'https://other.example.com')).toBe(false)
+  })
+})
+
+describe('开关状态的 fail-closed 与诊断', () => {
+  it('文件不存在 → 关闭，且 problem=missing（新装是正常情况，不算异常）', () => {
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.state.enabled).toBe(false)
+    expect(inspected.problem).toBe('missing')
+  })
+
+  it('文件不是合法 JSON → 关闭，problem=corrupt，绝不继承上一次的 enabled', async () => {
+    writeRemoteState(paths, { version: 1, enabled: true, cloudOrigin: 'https://cloud.example.com' })
+    writeFileSync(paths.statePath, '{"version":1,"enabled":true', 'utf8')
+
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.state.enabled).toBe(false)
+    expect(inspected.problem).toBe('corrupt')
+  })
+
+  it('字段类型不对（enabled 是字符串）→ 关闭，problem=corrupt', () => {
+    mkdirSync(paths.dir, { recursive: true })
+    writeFileSync(paths.statePath, JSON.stringify({ version: 1, enabled: 'yes', cloudOrigin: 'x' }), 'utf8')
+
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.state.enabled).toBe(false)
+    expect(inspected.problem).toBe('corrupt')
+  })
+
+  it('路径不可读（父目录被同名文件占住）→ 关闭，problem=unreadable', () => {
+    rmSync(paths.dir, { recursive: true, force: true })
+    writeFileSync(paths.dir, 'not a directory', 'utf8')
+
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.state.enabled).toBe(false)
+    expect(inspected.problem).toBe('unreadable')
+  })
+
+  it('合法文件 → 原样读回，problem=null', async () => {
+    writeRemoteState(paths, { version: 1, enabled: true, cloudOrigin: 'https://cloud.example.com' })
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.state).toEqual({ version: 1, enabled: true, cloudOrigin: 'https://cloud.example.com' })
+    expect(inspected.problem).toBe(null)
+    expect(readRemoteState(paths)).toEqual(inspected.state)
   })
 })

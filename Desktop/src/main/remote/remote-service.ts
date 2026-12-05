@@ -32,8 +32,8 @@ import {
   electronSecretBox,
   encodeRawPublicKey,
   generateDeviceKeyPair,
+  inspectRemoteState,
   makeNonce,
-  readRemoteState,
   sameCloudOrigin,
   signHello,
   signRotation,
@@ -286,9 +286,20 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   /** 已撤销但可能仍被引用的 grant_ctx（撤销后即便上下文还在也不服务）。 */
   const revokedContexts = new Set<string>()
 
-  let localState = readRemoteState(paths)
+  const inspectedState = inspectRemoteState(paths)
+  let localState = inspectedState.state
+  /**
+   * 状态文件读不出来（损坏 / 无权读）时的诊断。
+   *
+   * 语义上已经 fail-closed（`enabled` 被当成 false），这里只负责让「为什么没连」
+   * 可观测：否则用户只会看到开关自己关了，而没有任何线索。**不含凭据**。
+   */
+  if (inspectedState.problem === 'corrupt' || inspectedState.problem === 'unreadable') {
+    log(`[remote] state.json is ${inspectedState.problem}; remote access defaults to off`)
+  }
   /** 当前**配置**的 Cloud 源（进程启动时确定，不随载荷变化）。 */
   const configuredOrigin = deps.cloudOrigin ?? localState.cloudOrigin
+
   /**
    * 注册客户端：用**同一个** origin 构造，避免「注册到 A、连接 B」。
    * 工厂只调用一次——它只是把 origin 绑进闭包，没有状态。
@@ -312,6 +323,46 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   let heartbeatTimer: NodeJS.Timeout | null = null
   let healthTimer: NodeJS.Timeout | null = null
   let pendingPingSeq = 0
+
+  /**
+   * **Remote Access 的唯一权威判据**（主进程侧）。
+   *
+   * 每一个「要不要出站 / 要不要处理入站」的判断都必须经过这里，包括：
+   * 连接门禁（`canConnect`）、退避重连（`scheduleReconnect`）、凭据轮换
+   * （`rotationDue`）、入站帧（`handleFrame`）、请求准入（`request-handler`
+   * 的 `isEnabled`）。
+   *
+   * 它只读**主进程内存里的开关**（`state.json` 启动时装载 + 用户显式开关），
+   * 不读 Renderer 的任何状态，也不看 `REMOTE_ACCESS_VISIBLE`——后者只是
+   * 界面可见性配置，永远不构成授权。
+   */
+  const accessEnabled = (): boolean => localState.enabled && !shuttingDown
+
+  /**
+   * 开关切换的代际号。
+   *
+   * `disable()` 中间要 `await` 在途配对收尾，收尾时再去把状态按回 `idle`。
+   * 如果这段等待里用户又点了「开启」，那次收尾就会把一个**新建立的连接**
+   * 按回 `idle`（socket 还开着、状态却说没连）。代际号让每次显式切换
+   * （开启 / 关闭 / blocked / 忘记设备 / 登出）都能判断「我还是不是最新的」。
+   */
+  let accessEpoch = 0
+
+  /**
+   * 把开关写进 `state.json`。
+   *
+   * 失败**不抛**：调用方必须能在落盘失败时继续把本机收紧（fail-closed），
+   * 再把真实结果告诉界面。返回 false 即表示「重启后这个选择不成立」。
+   */
+  const persistAccessSwitch = (): boolean => {
+    try {
+      writeRemoteState(paths, localState)
+      return true
+    } catch {
+      log('[remote] failed to persist the remote access switch')
+      return false
+    }
+  }
 
   /**
    * 连接尝试的代际号。
@@ -439,8 +490,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    *   无谓的轮换，猜晚会让 token 静默过期。老凭据的出路是等 4010 或重新配对。
    */
   const rotationDue = (now = Date.now()): boolean => {
-    if (shuttingDown || needsReauth) return false
-    if (!localState.enabled) return false
+    if (!accessEnabled()) return false
+    if (needsReauth) return false
     if (!deviceId || !deviceToken || !privateKey) return false
     if (tokenExpiresAt === null) return false
     return now >= tokenExpiresAt - REMOTE_ROTATION_LEAD_MS
@@ -630,7 +681,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     db: deps.db,
     services: deps.services,
     cache,
-    isEnabled: () => localState.enabled && !shuttingDown,
+    isEnabled: () => accessEnabled(),
     isDraining: () => link.state === 'draining',
     boundUserId: () => boundUserId,
     deviceId: () => deviceId,
@@ -748,7 +799,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
 
   const canConnect = (): ConnectGate => {
     if (shuttingDown) return { ok: false, code: 'shutting_down' }
-    if (!localState.enabled) return { ok: false, code: 'disabled' }
+    if (!accessEnabled()) return { ok: false, code: 'disabled' }
     return identityGate()
   }
 
@@ -806,17 +857,16 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    */
   const enterBlocked = (reason: string): void => {
     needsReauth = true
+    // 进 blocked 也是一次「显式关掉」：在途的 disable() 收尾不得再把这个
+    // 终态降级成 idle。
+    accessEpoch += 1
     // 进行中的注册必须一起取消：它的 `userId` 可能已经不是当前用户了，
     // 而 `claimOnce` 是异步的——不在这里断掉，它会在 await 之后继续用
     // 旧用户身份轮询（并把结果落盘到新用户的设备目录）。
     cancelRegistration('blocked')
     localState = { ...localState, enabled: false }
-    try {
-      writeRemoteState(paths, localState)
-    } catch {
-      // 落盘失败不阻止本地收紧：内存里的 enabled 已经是 false。
-      log('[remote] failed to persist disabled state')
-    }
+    // 落盘失败不阻止本地收紧：内存里的 enabled 已经是 false。
+    persistAccessSwitch()
     cache.clear()
     resetGrantContext(grants)
     revokedContexts.clear()
@@ -841,7 +891,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   }
 
   const scheduleReconnect = (): void => {
-    if (shuttingDown || !localState.enabled || needsReauth) return
+    if (!accessEnabled() || needsReauth) return
     clearTimers()
     transition(link, 'backoff')
     link.reconnectAttempt += 1
@@ -961,6 +1011,14 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   }
 
   const handleFrame = (raw: string): void => {
+    // **关闭 = 零入站**。socket 正在关闭、或某个运行时把已排队的消息投递到了
+    // 这里时，绝不允许 `hello_ok` 把状态翻成 `online`、`grant_update` 装回授权。
+    // 这一条是结构保证：即便将来有人把「关开关」与「关 socket」拆成两步，
+    // 也不会有帧穿过这条线。
+    if (!accessEnabled()) {
+      log('[remote] dropped an inbound frame while remote access is off')
+      return
+    }
     let json: unknown
     try {
       json = JSON.parse(raw)
@@ -1330,7 +1388,14 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       case 'shutting_down':
         return
       case 'disabled':
-        transition(link, 'idle')
+        // 门禁判为「开关关闭」时，本地必须**收敛到零出站**，而不只是改一个
+        // 状态字段：清掉可能还挂着的重连/心跳定时器、作废在途尝试、关闭已经
+        // 建立的 socket。只改状态会留下「界面已关闭、Cloud 仍看到一条连接」
+        // 的假死连接，且没有任何定时器会去收拾它。
+        clearTimers()
+        abortAttempt()
+        transport?.close(1000, 'disabled')
+        if (link.state !== 'idle') transition(link, 'idle')
         publish()
         return
       case 'blocked':
@@ -2229,8 +2294,17 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         applyGateFailure(gate.code)
         return service()
       }
+      // 显式开启：推进切换代际（在途 disable 的收尾据此让路）。
+      accessEpoch += 1
       localState = { ...localState, enabled: true }
-      writeRemoteState(paths, localState)
+      if (!persistAccessSwitch()) {
+        // 落盘失败 ⇒ 这次「开启」在重启后不成立。fail-closed：内存也回滚成关闭，
+        // 否则会出现「主进程认为开着（下一次连）/ 界面以为关着」的分裂状态。
+        localState = { ...localState, enabled: false }
+        link.lastError = 'could not save the remote access switch; remote access stays off'
+        publish()
+        return service()
+      }
       publish()
       // 用户刚明确要求开启远程访问：此时出站是预期行为，可以补做逾期轮换。
       // 放在 connect() **之前**——否则会先用一个即将过期（或已过期）的 token
@@ -2244,6 +2318,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     },
 
     async disable() {
+      // 先推进代际：从这一刻起，任何在途的旧收尾都不再能改动状态。
+      const epoch = ++accessEpoch
       localState = { ...localState, enabled: false }
       // 顺序：先落盘（本机立即拒绝新请求），再清缓存（关闭前的数据不能回放），
       // 然后**告诉 Cloud 原因**，最后断连。
@@ -2251,7 +2327,12 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 为什么不能「直接断」：裸 close 只让 Cloud 知道「掉了」，它会按临时故障
       // 处理（可能保留派发状态、等重连）。显式 `status{false, remote_disabled}`
       // + `bye` 才能让它立刻停止向本机路由。这也是协议 §4.4.1 存在的理由。
-      writeRemoteState(paths, localState)
+      //
+      // 落盘失败**不阻止**本次关闭：内存里的开关已经是 false，本机从这一刻起
+      // 零出站（fail-closed）。但必须如实告诉界面「重启后可能又开着」。
+      if (!persistAccessSwitch()) {
+        link.lastError = 'the switch could not be saved; remote access is off until the app restarts'
+      }
       cache.clear()
       resetGrantContext(grants)
       revokedContexts.clear()
@@ -2273,6 +2354,12 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 断连之后再等在途的注册/领取收敛：否则 `disable()` 已经返回、界面上
       // 显示「已关闭」，磁盘上却还在写一份凭据。
       await drainPairingFlights()
+      // 等待期间用户可能已经重新开启了远程访问：那次 enable 已经建立了新连接，
+      // 这里**不能**再把它按回 idle（socket 会一直开着、状态却说没连）。
+      if (accessEpoch !== epoch) {
+        publish()
+        return service()
+      }
       link.reportedServiceable = null
       transition(link, 'idle')
       publish()
@@ -2389,8 +2476,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     async forget() {
       // 顺序：先停路由（关开关）→ 清缓存/上下文 → **等在途配对收敛** →
       // 代际号 +1 并删凭据。
+      accessEpoch += 1
       localState = { ...localState, enabled: false }
-      writeRemoteState(paths, localState)
+      persistAccessSwitch()
       cache.clear()
       resetGrantContext(grants)
       revokedContexts.clear()
@@ -2430,8 +2518,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         await rotation.promise.catch(() => undefined)
       }
       // **必须在账户凭据清除之前调用**：那时 device_token 仍然有效。
+      accessEpoch += 1
       localState = { ...localState, enabled: false }
-      writeRemoteState(paths, localState)
+      persistAccessSwitch()
       // 1. 本地立即拒绝新请求（isEnabled 已为 false）
       // 2. 停止重连与在途尝试
       abortAttempt()

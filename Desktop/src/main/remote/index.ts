@@ -9,6 +9,7 @@ export {
   encodeRawPublicKey,
   generateDeviceKeyPair,
   helloSigningPayload,
+  inspectRemoteState,
   makeNonce,
   readRemoteState,
   sameCloudOrigin,

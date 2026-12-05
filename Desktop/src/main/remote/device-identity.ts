@@ -7,7 +7,7 @@ import {
   verify as cryptoVerify,
   type KeyObject
 } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { DEFAULT_CLOUD_ORIGIN } from '../../shared/contracts/remote'
@@ -608,14 +608,72 @@ const stateSchema = z.object({
 })
 export type RemoteLocalState = z.infer<typeof stateSchema>
 
-export function readRemoteState(paths: DeviceStorePaths): RemoteLocalState {
+/**
+ * 读不出来时用的状态：**关闭**。
+ *
+ * 这是 Remote Access 总开关的 fail-closed 基线——配置不存在、损坏、无权读取，
+ * 一律按「用户没有开启远程访问」处理，绝不以「设备凭据还在」或「上次连成功过」
+ * 推断开关是开的。
+ */
+const DEFAULT_REMOTE_STATE: RemoteLocalState = {
+  version: 1,
+  enabled: false,
+  cloudOrigin: DEFAULT_CLOUD_ORIGIN
+}
+
+/**
+ * 状态文件为什么不可信。
+ *
+ * `missing` 是正常的（新装/从未开启过）；`unreadable` 与 `corrupt` 是需要
+ * 说清楚的异常——用户看到「远程访问自己关了」时，唯一的排障线索就是它。
+ */
+export type RemoteStateProblem = 'missing' | 'unreadable' | 'corrupt'
+
+/**
+ * 读开关状态，**同时**报告读不出来的原因（供主进程记一条诊断日志）。
+ *
+ * 返回值里的 `state` 永远是可直接使用的（异常时就是关闭），调用方不需要
+ * 也不能对 `problem` 做「要不要降级」的二次判断——fail-closed 已经在这里做完了。
+ */
+export function inspectRemoteState(paths: DeviceStorePaths): {
+  state: RemoteLocalState
+  problem: RemoteStateProblem | null
+} {
+  let raw: string
   try {
-    const parsed = stateSchema.safeParse(JSON.parse(readFileSync(paths.statePath, 'utf8')))
-    if (parsed.success) return parsed.data
-  } catch {
-    /* 不存在或坏了：用默认值 */
+    raw = readFileSync(paths.statePath, 'utf8')
+  } catch (error) {
+    const code = (error as { code?: unknown }).code
+    // `ENOENT` 有两种来源：真的没配过（正常），以及**路径被占成了文件**——
+    // 后者读起来也是 ENOENT（Windows 尤其如此），但它是异常，要能被看见。
+    if (code === 'ENOENT') {
+      if (existsSync(paths.dir) && !directoryExists(paths.dir)) {
+        return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'unreadable' }
+      }
+      return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'missing' }
+    }
+    return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'unreadable' }
   }
-  return { version: 1, enabled: false, cloudOrigin: DEFAULT_CLOUD_ORIGIN }
+  try {
+    const parsed = stateSchema.safeParse(JSON.parse(raw))
+    if (parsed.success) return { state: parsed.data, problem: null }
+  } catch {
+    /* 非 JSON */
+  }
+  return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'corrupt' }
+}
+
+export function readRemoteState(paths: DeviceStorePaths): RemoteLocalState {
+  return inspectRemoteState(paths).state
+}
+
+/** `remote/` 目录是否真的是一个目录（用来区分「没配过」与「路径被占」）。 */
+function directoryExists(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 export function writeRemoteState(paths: DeviceStorePaths, state: RemoteLocalState): void {
