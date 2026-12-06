@@ -4,6 +4,8 @@ import { createLinkHarness, type LinkHarness } from "../helpers/link-server.js";
 import {
   grantAck,
   goOnline,
+  okRes,
+  reqFrames,
   seedDevice,
   seedUser,
   type DeviceKeys,
@@ -12,7 +14,7 @@ import {
 import { seedConsentRow } from "../helpers/mcp-consent.js";
 import { mcpResourceFor } from "../../src/mcp-oauth/constants.js";
 import { resetRateLimiter } from "../../src/security/rate-limit.js";
-import { REMOTE_GRANT_ACK_TIMEOUT_MS } from "../../src/link/schemas.js";
+import { REMOTE_GRANT_ACK_TIMEOUT_MS, REMOTE_TOOL_SCOPES } from "../../src/link/schemas.js";
 import { mcpAuthCodeHash } from "../../src/mcp-oauth/authorize-flow.js";
 
 /**
@@ -224,6 +226,139 @@ describe("在线设备：新建 Grant", () => {
     const epochs = await handle.sql<{ epoch: number }[]>`
       select epoch from mcp_grants where user_id = ${userId}`;
     expect(epochs[0]!.epoch).toBe(2);
+  });
+
+  it("scope 收窄 records+coffee → records：先撤后装、coffee 派发 SCOPE_DENIED（矩阵 #12）", async () => {
+    // 前提先锁死：被移除的 scope 对应的工具确实只依赖 coffee:read——
+    // 不得凭工具名假设（映射与 Desktop 侧 REMOTE_TOOL_SCOPES 逐项相同）。
+    expect(REMOTE_TOOL_SCOPES.list_beans).toBe("coffee:read");
+    expect(REMOTE_TOOL_SCOPES.search_records).toBe("records:read");
+
+    online = await goOnline(h, { deviceId, deviceToken, keys: deviceKeys });
+
+    // ---- 第一次授权：records:read + coffee:read ----
+    const first = await seedConsentRow(handle.sql, h.ctx.env, {
+      userId,
+      resource: mcpResourceFor(h.ctx.env.baseUrl),
+    });
+    const firstPost = postConsent({
+      rid: first.rid,
+      cookie: first.cookie,
+      csrf: first.csrf,
+      decision: "allow",
+      scopes: ["records:read", "coffee:read"],
+    });
+    const install1 = await online.next((f) => f.type === "grant_update");
+    expect(install1.op).toBe("install");
+    expect((install1.grant as { scopes: string[] }).scopes).toEqual(["records:read", "coffee:read"]);
+    const oldCtx = (install1.grant as { grant_ctx: string }).grant_ctx;
+    online.send(grantAck(install1.grant_epoch as number, true));
+    const firstRes = await firstPost;
+    expect(firstRes.status).toBe(302);
+
+    const grantId = await grantIdOf();
+
+    // ---- 第二次授权：只给 records:read（真正的收窄，不是扩张）----
+    const second = await seedConsentRow(handle.sql, h.ctx.env, {
+      userId,
+      resource: mcpResourceFor(h.ctx.env.baseUrl),
+    });
+    const secondPost = postConsent({
+      rid: second.rid,
+      cookie: second.cookie,
+      csrf: second.csrf,
+      decision: "allow",
+      scopes: ["records:read"],
+    });
+
+    // ---- D. 协议帧顺序：revoke old → ack → install narrowed → ack ----
+    const revoke = await online.next((f) => f.type === "grant_update" && f.op === "revoke");
+    expect(revoke.reason).toBe("scope_changed");
+    expect(revoke.grant_ctx).toBe(oldCtx);
+    // 撤销帧到达时旧 ctx 已从转发层移除（删映射先于发帧）。
+    const slotsAtRevoke = h.link.inspectForwarder().connections[0]?.grants ?? [];
+    expect(slotsAtRevoke.find((slot) => slot.grantCtx === oldCtx)).toBeUndefined();
+    online.send(grantAck(revoke.grant_epoch as number, true));
+
+    const install2 = await online.next((f) => f.type === "grant_update" && f.op === "install");
+    const narrowed = install2.grant as { grant_ctx: string; scopes: string[] };
+    expect(narrowed.scopes).toEqual(["records:read"]);
+    expect(narrowed.grant_ctx).not.toBe(oldCtx);
+
+    // ★ ack 之前：新 ctx 已登记但 installed=false —— 绝不可路由。
+    const slotBeforeAck = h.link
+      .inspectForwarder()
+      .connections[0]?.grants.find((slot) => slot.grantId === grantId);
+    expect(slotBeforeAck).toBeTruthy();
+    expect(slotBeforeAck!.installed).toBe(false);
+    expect(slotBeforeAck!.scopes).toEqual(["records:read"]);
+    const blocked = await h.link.dispatchToolCall({
+      userId,
+      grantId,
+      tool: "search_records",
+      arguments: {},
+    });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.error.code).toBe("GRANT_CONTEXT_INVALID");
+
+    online.send(grantAck(install2.grant_epoch as number, true));
+    const secondRes = await secondPost;
+    expect(secondRes.status).toBe(302);
+
+    // 帧顺序总账：install(扩张) → revoke(scope_changed) → install(收窄)。
+    expect(grantFrames().map((frame) => frame.op)).toEqual(["install", "revoke", "install"]);
+
+    // ---- A. Grant 与数据库 ----
+    const rows = await handle.sql<{ scopes: string[]; epoch: number; revoked_at: Date | null }[]>`
+      select scopes, epoch, revoked_at from mcp_grants where id = ${grantId}`;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.scopes).toEqual(["records:read"]);
+    expect(rows[0]!.revoked_at).toBeNull();
+    // 恰好 +1（1 → 2）：收窄不产生多余 epoch 增量。
+    expect(rows[0]!.epoch).toBe(2);
+
+    // ---- B. 转发层 ctx ----
+    const slots = h.link.inspectForwarder().connections[0]?.grants ?? [];
+    expect(slots.find((slot) => slot.grantCtx === oldCtx)).toBeUndefined();
+    const installedSlot = slots.find((slot) => slot.grantId === grantId);
+    expect(installedSlot).toBeTruthy();
+    expect(installedSlot!.installed).toBe(true);
+    expect(installedSlot!.grantCtx).toBe(narrowed.grant_ctx);
+    expect(installedSlot!.scopes).toEqual(["records:read"]);
+
+    // ---- C. 实际派发权限 ----
+    // 1) records:read 允许的工具 → 正常派发；req 带的是**新** ctx
+    //    （与旧 ctx 不同的缓存键 → 旧 ctx 下的缓存结果不可能被复用；
+    //    Desktop 侧「键含 grant_ctx」由 remote-cache-and-state 固化）。
+    const okDispatch = h.link.dispatchToolCall({
+      userId,
+      grantId,
+      tool: "search_records",
+      arguments: {},
+    });
+    const req = await online.next((f) => f.type === "req");
+    expect(req.grant_ctx).toBe(narrowed.grant_ctx);
+    expect(req.grant_ctx).not.toBe(oldCtx);
+    online.send(okRes(String(req.id), { from: "narrowed" }));
+    expect(await okDispatch).toMatchObject({ ok: true, data: { from: "narrowed" } });
+
+    // 2) 只需 coffee:read 的工具 → SCOPE_DENIED：
+    //    不发 req 帧 ⇒ Desktop 业务层根本不会被调用 ⇒ 也不会有成功执行审计。
+    const reqCountBefore = reqFrames(online).length;
+    const denied = await h.link.dispatchToolCall({
+      userId,
+      grantId,
+      tool: "list_beans",
+      arguments: {},
+    });
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.error.code).toBe("SCOPE_DENIED");
+    expect(reqFrames(online)).toHaveLength(reqCountBefore);
+    expect(h.link.inspectForwarder().counts).toMatchObject({
+      pending: 0,
+      queued: 0,
+      connection: 0,
+    });
   });
 });
 

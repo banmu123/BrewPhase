@@ -5,6 +5,23 @@
 > 仓库：`banmu123/BrewPhase`
 > 报告日期：2026-12-06
 > 修订：Phase 3.4.1 文档一致性修正（15 项矩阵编号对齐审计文档第五节、Git 元数据与统计修正；未改任何生产代码或测试）
+> 修订：Phase 3.4.2 证据补强（矩阵 #10 竞态两顺序、#12 scope 收窄方向——见下方「修订说明」及 `REMOTE_MCP_PHASE_3_4_2_REPORT.md`）
+
+---
+
+## 修订说明（Phase 3.4.2，2026-12-06）
+
+Phase 3.4.1 复核发现第 4 节将 #10、#12 标为【已有完整】，但其证据是间接的：
+
+- **#10**：此前只有 `request-registry` 单测（结算恰好一次）与 `link-forward` 单侧断言（abort 后恰一条 cancel），**没有在真实 `dispatchToolCall()` 链路上按确定性顺序实际执行「res 先到 / abort 先到」两个竞态分支**。
+- **#12**：此前只有扩张方向（records → records+coffee）的帧序与 epoch 断言，**没有收窄方向（records+coffee → records）的真实 Consent HTTP + WSS + DB 证据**，也未验证收窄后旧 scope 派发被 `SCOPE_DENIED` 拒且不发 req。
+
+Phase 3.4.2 补齐（**未改任何生产代码**；2 个测试文件 +354/−1，另 2 个文档文件 +22/−5）：
+
+- **#10**：`cloud/tests/link/dispatch-race.test.ts:453` 新增 describe「AbortSignal 与正常 res 的竞态（矩阵 #10）」——`:554` A 分支（res 先 settle → 同步窗口内 abort：成功不被覆盖、cancel 0 条、completed 恰 1、三层计数全零）、`:596` B 分支（abort 先 fail → 迟到 res 走 `link_duplicate_res`：REQUEST_CANCELLED 不被覆盖、恰 1 条 cancel(client_cancelled)、completed 0）；两分支均含重复 abort / 重复 res 幂等断言与「后续请求可用」。
+- **#12**：`cloud/tests/mcp-oauth/grant-sync-consent.test.ts:231` 新增「scope 收窄 records+coffee → records」——真实 PostgreSQL + 真实 WSS + 真实 Consent HTTP，帧序 revoke→ack→install→ack；DB 断言 scopes 只剩 `records:read`、`revoked_at` null、epoch 恰 2（:318）；ack 前 `installed=false` 且派发被 `GRANT_CONTEXT_INVALID` 拒；ack 后 `search_records` 走新 ctx（req 帧 `grant_ctx` ≠ 旧值）成功、`list_beans` 被 `SCOPE_DENIED` 拒且不发 req；前提锁死 `REMOTE_TOOL_SCOPES.list_beans === "coffee:read"`（先查映射，不凭名称假设）。原扩张测试（:182）保留未动。
+
+**结论**：#10/#12 由「间接证据的已有完整」升级为「两顺序 / 双方向真实执行的完整覆盖」；四分类计数不变（11+1+3+0=15）。本节为追加修订，正文第 4/5 节保留 3.4 原始记录不改写。详见 `REMOTE_MCP_PHASE_3_4_2_REPORT.md`。
 
 ---
 
@@ -68,9 +85,9 @@ Phase 3.4 提交（`3f6cbf1`）共 8 个文件，+458 / −23：
 | 7 | 撤销后 Desktop 重连 | Cloud `grant-revoke-sync.test.ts:182` + `cloud/tests/link/link-server.test.ts:1249/:1267`（E 段快照）；Desktop `Desktop/tests/unit/remote-grant-context.test.ts:63`「重连后的快照整体替换」——两侧分别固化 | 【已有完整】 |
 | 8 | Cloud 撤销与派发并发 | `cloud/tests/link/dispatch-race.test.ts:190/:263` 两条真值表（撤销先手 / 登记先手），确定性屏障 = `pauseNextLookup()`（:58-97 可暂停 lookup 包装器，测试设施、生产不可见） | 【已有完整】 |
 | 9 | 超时后迟到结果 | `cloud/tests/link/link-forward.test.ts:614`（REQUEST_TIMEOUT + `cancel(gateway_timeout)`，:631 reason 断言）+ `:636`（超时后迟到 res 不改变任何东西）；Desktop `Desktop/tests/integration/remote-admission.test.ts`「执行完成时已过 deadline → 不发 res、不落成功缓存、审计记超时」（`outcome.deliver=false`、`stage='expired'`）+ `remote-service.test.ts:1294` cancel 帧 P1-4（收到 cancel 状态零变化） | 【已有完整】 |
-| 10 | 取消与正常响应几乎同时 | `cloud/tests/link/request-registry.test.ts:124`「完成必须恰好一次」（二次 settle 返回 false、fail 后 settle 无效=先到者赢）+ `cloud/tests/link/link-forward.test.ts:704`（abort 后恰一次 `cancel(client_cancelled)`）+ `:724`（超时与断线同时只结算一次、不二次释放） | 【已有完整】 |
+| 10 | 取消与正常响应几乎同时 | `cloud/tests/link/request-registry.test.ts:124`「完成必须恰好一次」（二次 settle 返回 false、fail 后 settle 无效=先到者赢）+ `cloud/tests/link/link-forward.test.ts:704`（abort 后恰一次 `cancel(client_cancelled)`）+ `:724`（超时与断线同时只结算一次、不二次释放） | 【已有完整】（3.4.2 补证：`dispatch-race.test.ts:453` res 先 / abort 先两顺序真实执行——见顶部修订说明） |
 | 11 | 同 delivery_id 重复投递 | `Desktop/tests/integration/remote-service.test.ts:388`（同 id 同 hash → 回放 `meta.cached=true`、业务只执行一次）+ `:1406`（异 hash → PROTOCOL_VIOLATION、不覆盖原缓存）+ `cloud/tests/link/link-forward.test.ts:469`（重复 res 只完成一次） | 【已有完整】 |
-| 12 | Grant scope 被收窄 | `cloud/tests/mcp-oauth/grant-sync-consent.test.ts:180`「scope 变化 → 先 revoke 旧 ctx，再 install 新 ctx」（epoch 断言 :210）+ `:274`（ack 超时 → 仍 302，但该 grant 不可派发） | 【已有完整】 |
+| 12 | Grant scope 被收窄 | `cloud/tests/mcp-oauth/grant-sync-consent.test.ts:182`「scope 变化 → 先 revoke 旧 ctx，再 install 新 ctx」（epoch 断言 :228；3.4.1 时引用的 :180/:210 因 3.4.2 新增 2 行 import 顺移为 :182/:228）+ `:409`（ack 超时 → 仍 302，但该 grant 不可派发；原引 :274 同因顺移） | 【已有完整】（3.4.2 补证：`:231` 收窄方向真实 Consent HTTP + WSS + DB——见顶部修订说明） |
 | 13 | 旧 connectionId 迟到响应 | `cloud/tests/link/sync-lag.test.ts:579` describe「迟到响应的连接归属（矩阵 #13）」/ `:584` 测试 | 【新增】 |
 | 14 | 同 Grant 多 Session，撤一条 | `cloud/tests/mcp-http/session-grant.test.ts:86`「同一 Grant 撤一个 Session：S1 立即 401，S2 不受影响且仍可派发（矩阵 #14）」 | 【新增】 |
 | 15 | Cloud 重启后重建连接与快照 | `cloud/tests/link/link-server.test.ts:1267`「重启（resetDb:false）后重连：快照排除被撤 Grant，grant_epoch 从 DB 续增（矩阵 #15）」 | 【新增】 |
@@ -187,4 +204,4 @@ Phase 3.4 阶段实际执行（由本阶段执行产生）：
 
 ---
 
-*Phase 3.4 完成（本文档经 Phase 3.4.1 文档一致性修正）。按任务书要求，本阶段结束后停止——不开始 Phase 3.5 / Phase 4、不公开发布、不合并 main。*
+*Phase 3.4 完成（本文档经 Phase 3.4.1 文档一致性修正、Phase 3.4.2 证据补强修订——修订均为追加，正文保留原始记录）。按任务书要求，本阶段结束后停止——不开始 Phase 3.5 / Phase 4、不公开发布、不合并 main。*

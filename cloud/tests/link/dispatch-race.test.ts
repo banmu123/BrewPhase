@@ -3,6 +3,9 @@ import {
   createMemoryConnectionRegistry,
   type ConnectionRegistry,
 } from "../../src/link/connection-registry.js";
+import { createForwarder, type Forwarder } from "../../src/link/forwarder.js";
+import { createRequestRegistry } from "../../src/link/request-registry.js";
+import { gatewayResource } from "../../src/link/dispatch-guard.js";
 import { resetRateLimiter } from "../../src/security/rate-limit.js";
 import { createLinkHarness, type LinkHarness } from "../helpers/link-server.js";
 import {
@@ -417,5 +420,220 @@ describe("P1：AbortSignal 在 reserve / send 两个阶段", () => {
     expect(cancel.id).toBe(String(req.id));
     expect(cancel.reason).toBe("client_cancelled");
     expect(h.link.inspectForwarder().counts).toMatchObject({ pending: 0, connection: 0 });
+  });
+});
+
+// ---- 矩阵 #10：AbortSignal 与正常 res 的竞态 ----
+
+/**
+ * ## 为什么这一组要自建 Forwarder rig，而不是真 WebSocket
+ *
+ * 被测的是**同一个请求**上 `AbortSignal` 与正常 `res` 两个事件的先后：
+ *
+ * ```
+ * handleRes(...) 后紧跟 abort()   ← res 先赢，abort 必须是 no-op
+ * abort() 后紧跟 handleRes(...)   ← abort 先赢，迟到 res 必须被丢弃
+ * ```
+ *
+ * 真 socket 上 `res` 的到达是异步 I/O：测试没法在**同一个同步窗口**里
+ * 「先让 Cloud 处理完 res、再触发 abort」——任何 `sleep` 都只是在猜事件
+ * 顺序，而猜出来的顺序正是这类竞态测试最常见的假绿来源。
+ *
+ * 所以这里替换的只有**传输层**（`send` 换成帧捕获），其余全部是生产实现：
+ *
+ * - 真实 `createForwarder` + 真实 `RequestRegistry`；
+ * - 真实 PostgreSQL 准入（`admitDispatch` 查 grant / device / scope）；
+ * - 真实 `dispatchToolCall()` 全流程（含 AbortSignal 监听的挂载与摘除）；
+ * - `handleRes` 是 Forwarder 的**公开生产入口**（真链路上由
+ *   `link-server.ts` 的 `case "res"` 调用同一个函数）——不是测试钩子。
+ *
+ * 与 `sync-lag.test.ts` 开头的理由同类：被替换的必须是「构造时机」，
+ * 不是被测逻辑。
+ */
+describe("AbortSignal 与正常 res 的竞态（矩阵 #10）", () => {
+  type CapturedEvent = { level: string; msg: string; fields?: Record<string, unknown> };
+
+  function createAbortRig() {
+    const events: CapturedEvent[] = [];
+    const capture = (level: string) => (msg: string, fields?: Record<string, unknown>): void => {
+      events.push({ level, msg, fields });
+    };
+    /** 真正写出去的帧（按序）——传输层唯一被替换的部分。 */
+    const outbound: Array<Record<string, unknown>> = [];
+    const send = (_connectionId: string, text: string): boolean => {
+      outbound.push(JSON.parse(text) as Record<string, unknown>);
+      return true;
+    };
+    const registry = createMemoryConnectionRegistry();
+    const requests = createRequestRegistry();
+    const forwarder = createForwarder({
+      db: h.ctx.db.db,
+      logger: {
+        debug: capture("debug"),
+        info: capture("info"),
+        warn: capture("warn"),
+        error: capture("error"),
+      },
+      resource: gatewayResource(h.ctx.env.baseUrl),
+      registry,
+      send,
+      requests,
+    });
+    const connectionId = "conn_abort_race";
+
+    /** 绑定在线连接并装入快照（hello_ok 的等价物：装入即 installed）。 */
+    const connect = async (targetGrantId: string): Promise<void> => {
+      await registry.bind(
+        { userId, deviceId, connectionId, instanceId: "gw_test", serviceable: true },
+        0,
+      );
+      forwarder.onConnectionReady({
+        connectionId,
+        userId,
+        deviceId,
+        grantEpoch: 1,
+        grants: [
+          {
+            grant_ctx: "gc_abort_race",
+            grant_id: targetGrantId,
+            client_id: "chatgpt",
+            client_name: "ChatGPT",
+            scopes: ["records:read"] as never,
+            bound_user_id: userId,
+            epoch: 1,
+          },
+        ],
+      });
+    };
+
+    return { forwarder, outbound, events, requests, registry, connectionId, connect };
+  }
+
+  type AbortRig = ReturnType<typeof createAbortRig>;
+
+  const reqFramesOf = (rig: AbortRig) => rig.outbound.filter((frame) => frame.type === "req");
+  const cancelFramesOf = (rig: AbortRig) => rig.outbound.filter((frame) => frame.type === "cancel");
+  const completedOf = (rig: AbortRig) => rig.events.filter((event) => event.msg === "link_request_completed");
+  const duplicateResOf = (rig: AbortRig) => rig.events.filter((event) => event.msg === "link_duplicate_res");
+  const zeroCounts = { user: 0, device: 0, connection: 0, queued: 0, pending: 0 };
+
+  /** 派发 → 等 req 真正写出（此刻 dispatch 已挂在 `await promise` 上）。 */
+  async function startDispatch(
+    rig: AbortRig,
+    targetGrantId: string,
+    controller: AbortController,
+  ): Promise<{ dispatch: ReturnType<Forwarder["dispatchToolCall"]>; reqId: string }> {
+    const dispatch = rig.forwarder.dispatchToolCall({
+      userId,
+      grantId: targetGrantId,
+      tool: "search_records",
+      arguments: { race: true },
+      signal: controller.signal,
+    });
+    await waitUntil(() => reqFramesOf(rig).length >= 1, "req frame written");
+    const req = reqFramesOf(rig)[0] as { id: string };
+    return { dispatch, reqId: String(req.id) };
+  }
+
+  /** 后续请求必须照常可用（证明计数没被搞坏、槽位都还回来了）。 */
+  async function followUpDispatchOk(rig: AbortRig, targetGrantId: string): Promise<void> {
+    const before = reqFramesOf(rig).length;
+    const next = rig.forwarder.dispatchToolCall({
+      userId,
+      grantId: targetGrantId,
+      tool: "search_records",
+      arguments: { followUp: true },
+    });
+    await waitUntil(() => reqFramesOf(rig).length > before, "follow-up req frame");
+    const req = reqFramesOf(rig)[before] as { id: string };
+    rig.forwarder.handleRes(rig.connectionId, okRes(String(req.id), { followUp: true }));
+    expect(await next).toMatchObject({ ok: true, data: { followUp: true } });
+    expect(rig.requests.counts()).toMatchObject(zeroCounts);
+  }
+
+  it("res 先完成，随后同一同步窗口 abort → 成功不被覆盖、不发 cancel（矩阵 #10-A）", async () => {
+    grantId = await seedGrant(h, userId, { clientId: "chatgpt" });
+    const rig = createAbortRig();
+    await rig.connect(grantId);
+
+    const controller = new AbortController();
+    const { dispatch, reqId } = await startDispatch(rig, grantId, controller);
+
+    // ---- 同一同步窗口：先真实 res 入口，后 abort ----
+    rig.forwarder.handleRes(rig.connectionId, okRes(reqId, { winner: "res" }));
+    controller.abort();
+
+    const result = await withTimeout(
+      dispatch,
+      2_000,
+      "dispatch should settle with the res result even though abort followed in the same tick",
+    );
+
+    // ① 正常成功结果，abort 没有覆盖它。
+    expect(result).toMatchObject({ ok: true, data: { winner: "res" } });
+    // ② 已结算 → onAbort 早退：不发 cancel(client_cancelled)。
+    expect(cancelFramesOf(rig)).toHaveLength(0);
+    // ③ 恰好一次完成。
+    expect(completedOf(rig)).toHaveLength(1);
+    // ④ 三层计数全部归零（无重复释放、无悬挂占位）。
+    expect(rig.requests.counts()).toMatchObject(zeroCounts);
+
+    // ---- C：重复事件保护 ----
+    // 迟到的第二个 res（换了 data）：必须被当重复丢弃，不得改写结果。
+    rig.forwarder.handleRes(rig.connectionId, okRes(reqId, { winner: "late" }));
+    // 再 abort 一次（幂等）：不得补发 cancel。
+    controller.abort();
+    expect(completedOf(rig)).toHaveLength(1);
+    expect(duplicateResOf(rig)).toHaveLength(1);
+    expect(cancelFramesOf(rig)).toHaveLength(0);
+    expect(result).toMatchObject({ ok: true, data: { winner: "res" } });
+    expect(rig.requests.counts()).toMatchObject(zeroCounts);
+
+    // 后续正常请求依然可用。
+    await followUpDispatchOk(rig, grantId);
+  });
+
+  it("abort 先完成，随后正常 res 迟到 → REQUEST_CANCELLED 不被覆盖、恰一条 cancel（矩阵 #10-B）", async () => {
+    grantId = await seedGrant(h, userId, { clientId: "chatgpt" });
+    const rig = createAbortRig();
+    await rig.connect(grantId);
+
+    const controller = new AbortController();
+    const { dispatch, reqId } = await startDispatch(rig, grantId, controller);
+
+    // ---- 同一同步窗口：先 abort，后真实 res 入口（迟到的成功）----
+    controller.abort();
+    rig.forwarder.handleRes(rig.connectionId, okRes(reqId, { winner: "late" }));
+
+    const result = await withTimeout(
+      dispatch,
+      2_000,
+      "dispatch should settle with REQUEST_CANCELLED even though a res arrived right after abort",
+    );
+
+    // ① 先手是 abort：REQUEST_CANCELLED，迟到成功不得改写错误码。
+    expect(result).toMatchObject({ ok: false, error: { code: "REQUEST_CANCELLED" } });
+    expect(result).not.toMatchObject({ ok: true });
+    // ② 只允许一条 cancel(client_cancelled)。
+    const cancels = cancelFramesOf(rig);
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0]).toMatchObject({ id: reqId, reason: "client_cancelled" });
+    // ③ 迟到 res 被忽略：从未产生 link_request_completed，只记了重复。
+    expect(completedOf(rig)).toHaveLength(0);
+    expect(duplicateResOf(rig)).toHaveLength(1);
+    // ④ 计数全部归零，没有二次释放。
+    expect(rig.requests.counts()).toMatchObject(zeroCounts);
+
+    // ---- C：重复事件保护 ----
+    controller.abort();
+    rig.forwarder.handleRes(rig.connectionId, okRes(reqId, { winner: "later" }));
+    expect(cancelFramesOf(rig)).toHaveLength(1);
+    expect(completedOf(rig)).toHaveLength(0);
+    expect(duplicateResOf(rig)).toHaveLength(2);
+    expect(result).toMatchObject({ ok: false, error: { code: "REQUEST_CANCELLED" } });
+    expect(rig.requests.counts()).toMatchObject(zeroCounts);
+
+    // 后续正常请求依然可用。
+    await followUpDispatchOk(rig, grantId);
   });
 });
