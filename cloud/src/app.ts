@@ -13,6 +13,7 @@ import { routeAuth } from "./routes/auth.js";
 import { routeHealth } from "./routes/health.js";
 import { routeOauth } from "./routes/oauth.js";
 import { routeMcpDevices } from "./mcp-devices/index.js";
+import { routeMcpGrants } from "./mcp-grants/index.js";
 import { routeMcpOAuth } from "./routes/mcp-oauth.js";
 import { routeMcpHttp } from "./routes/mcp-http.js";
 import { routeMcpDiscovery } from "./routes/mcp-discovery.js";
@@ -104,6 +105,10 @@ export function createApp(ctx: AppContext): AppHono {
   // Remote MCP 设备管理。挂在这里而不是混进 routeAuth：
   // 设备面的路由与账号面的路由有各自的限流桶与错误码域。
   routeMcpDevices(app, ctx);
+  // Remote MCP 用户级 Grant 管理（Phase 3.1）：撤销自己名下的授权。
+  // 与设备面同样只认用户 JWT；`/mcp/grants/*` 与 `POST /mcp` 数据端点
+  // 是不同路径（前者是子路径资源，后者是根端点），互不冲突。
+  routeMcpGrants(app, ctx);
 
   /**
    * MCP 浏览器授权。

@@ -941,6 +941,12 @@ export interface RevokeMcpGrantsAndSessionsByClientInput {
   now: Date;
 }
 
+/** 一条**实际被本次撤销**的 Grant 的最小标识（通知在线设备用）。 */
+export interface RevokedGrantRef {
+  grantId: string;
+  userId: string;
+}
+
 /**
  * 撤销某 `client_id` 下的**全部未撤销 Grant 与 Session**（`client_id_mismatch`
  * 语义，设计 §5.3）。跨用户、跨 resource；不误伤其它 client；不删除历史行。
@@ -967,7 +973,18 @@ export interface RevokeMcpGrantsAndSessionsByClientInput {
 export async function revokeMcpGrantsAndSessionsByClient(
   tx: McpOAuthTransaction,
   input: RevokeMcpGrantsAndSessionsByClientInput,
-): Promise<{ revokedGrantCount: number; revokedSessionCount: number }> {
+): Promise<{
+  revokedGrantCount: number;
+  revokedSessionCount: number;
+  /**
+   * **实际被本次 UPDATE 撤销**的 Grant 标识（Phase 3.1-D）。
+   *
+   * 来自撤销 UPDATE 的 `RETURNING`——只有 CAS 获胜且行上 `revoked_at IS NULL`
+   * 的记录才会出现在这里，调用方据此通知在线设备，**不需要也不允许**在
+   * 事务外重新查询去「猜」哪些 Grant 刚刚被撤销。
+   */
+  revokedGrants: RevokedGrantRef[];
+}> {
   const { clientId, now } = input;
 
   // 1) Grant：撤销 + epoch +1（单条语句，不先读后写）。
@@ -1002,5 +1019,173 @@ export async function revokeMcpGrantsAndSessionsByClient(
     },
   });
 
-  return { revokedGrantCount: grants.length, revokedSessionCount: sessions.length };
+  return {
+    revokedGrantCount: grants.length,
+    revokedSessionCount: sessions.length,
+    revokedGrants: grants.map((grant) => ({ grantId: grant.id, userId: grant.userId })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 用户级 Grant 撤销（Phase 3.1-A）
+//
+// 与上面两条路径的分工：
+// - `revokeMcpGrantsAndSessionsByClient`：**跨用户**的系统动作（CIMD
+//   mismatch），由 client 维度触发；
+// - `revokeMcpSessionsByGrant`：只撤 Session 不动 Grant 的半成品（审计
+//   报告 §1 已确认它没有生产调用点）；
+// - 本函数：**单个用户**撤销**自己名下**的一条 Grant——「Web 撤销授权」
+//   的业务事务本体。Grant 与全部关联 Session 在**同一个事务**里失效，
+//   这是设计 §9.6 第 5 条的验收本体。
+// ---------------------------------------------------------------------------
+
+export interface RevokeMcpGrantInput {
+  grantId: string;
+  /**
+   * 撤销发起者的用户 id。**只能来自已验证的身份**（JWT claims），调用方
+   * 绝不能把它从请求体透传——否则归属校验形同虚设。
+   */
+  userId: string;
+  /**
+   * 撤销原因（进审计 detail，如 `user_revoke`）。**不**写入
+   * `mcp_sessions.revoked_reason`：Session 死掉的直接原因是「它的 Grant
+   * 被撤销了」，那才是排障者在这列里要找的答案；用户的动作动机只在
+   * Grant 级审计里记一次。
+   */
+  reason: string;
+  ipHash?: string | undefined;
+}
+
+export type RevokeMcpGrantOutcome =
+  | {
+      ok: true;
+      kind: "revoked";
+      grantId: string;
+      userId: string;
+      clientId: string;
+      /** 撤销后的新 epoch（旧值 + 1）。 */
+      epoch: number;
+      revokedAt: Date;
+      revokedSessionCount: number;
+    }
+  | {
+      ok: true;
+      kind: "already_revoked";
+      grantId: string;
+      epoch: number;
+      revokedAt: Date;
+    }
+  | { ok: false; kind: "not_found" };
+
+/**
+ * 用户撤销自己名下的一条 Grant，并**在同一事务**里撤销它的全部 Session。
+ *
+ * ## 为什么自己开事务，而不像 `revokeMcpSessionsByGrant` 那样接受外部 tx
+ *
+ * 这是用户动作的**顶层业务边界**：不存在「外层还有一个更大的事务」。
+ * 自己开事务让归属校验、epoch 递增、Session 撤销、聚合审计四件事的原子性
+ * 由函数自己保证——调用方（路由层）没有机会把它们拆到两个提交里。
+ *
+ * ## 归属与并发
+ *
+ * `SELECT … WHERE id = ? AND user_id = ? FOR UPDATE`（同
+ * `createMcpSessionInTransaction` 的锁序：grant 行永远先于 session 行）：
+ *
+ * - **不存在**与**不属于这个用户**返回同一个 `not_found`——分开会让
+ *   grant_id 变成一条归属探针（与设备路由 `404` 的取向一致）。
+ * - 两个并发撤销被 grant 行锁串行化：READ COMMITTED 下后到者解除阻塞时
+ *   重读行，看到 `revoked_at IS NOT NULL` → 返回 `already_revoked`，
+ *   **零写入、零审计**。状态转换只发生一次，epoch 只 +1。
+ *
+ * ## epoch 原子递增
+ *
+ * `epoch = epoch + 1` 写在同一条 UPDATE 里（与
+ * `revokeMcpGrantsAndSessionsByClient` 相同的纪律），禁止先 SELECT 再由
+ * 应用层算好写回——那样两个并发读会算出同一个新值。
+ *
+ * ## 审计策略：与业务同事务，失败即回滚
+ *
+ * 采用 `revokeMcpGrantsAndSessionsByClient` 的**阻断式**策略，而不是
+ * `revokeMcpSessionsByGrant` 的 `auditOrIgnore`：撤销是安全关键的用户决策，
+ * 「撤了却没记账」会让审计无法回答「这条授权是谁在何时撤掉的」。审计失败
+ * → 事务整体回滚 → Grant 与 Session 都保持原状——注释、实现、行为三者
+ * 一致，不存在「声称回滚、实际吞掉」的缝隙。
+ *
+ * 审计内容只有 grantId / clientId / reason / 计数 / ip hash——**绝不**记录
+ * 任何 token、code 或凭据（同 `db/audit.ts` 的纪律）。
+ */
+export async function revokeMcpGrantAndSessions(
+  deps: McpOAuthDeps,
+  input: RevokeMcpGrantInput,
+): Promise<RevokeMcpGrantOutcome> {
+  const now = readClock(deps);
+
+  return deps.db.transaction(async (tx): Promise<RevokeMcpGrantOutcome> => {
+    // 1) 归属校验 + 行锁（带归属条件的 FOR UPDATE）。
+    const grantRows = await tx
+      .select({
+        id: mcpGrants.id,
+        userId: mcpGrants.userId,
+        clientId: mcpGrants.clientId,
+        revokedAt: mcpGrants.revokedAt,
+        epoch: mcpGrants.epoch,
+      })
+      .from(mcpGrants)
+      .where(and(eq(mcpGrants.id, input.grantId), eq(mcpGrants.userId, input.userId)))
+      .for("update")
+      .limit(1);
+    const grant = grantRows[0];
+    if (!grant) return { ok: false, kind: "not_found" };
+
+    // 2) 幂等：已撤销 → 不重复递增 epoch、不重复撤 Session、不重复审计。
+    if (grant.revokedAt !== null) {
+      return { ok: true, kind: "already_revoked", grantId: grant.id, epoch: grant.epoch, revokedAt: grant.revokedAt };
+    }
+
+    // 3) Grant：撤销 + epoch 原子 +1（单条 UPDATE，不先读后写）。
+    const updated = await tx
+      .update(mcpGrants)
+      .set({ revokedAt: now, epoch: sql`${mcpGrants.epoch} + 1` })
+      .where(and(eq(mcpGrants.id, grant.id), isNull(mcpGrants.revokedAt)))
+      .returning({ epoch: mcpGrants.epoch, revokedAt: mcpGrants.revokedAt });
+    const grantRow = updated[0];
+    if (!grantRow || grantRow.revokedAt === null) {
+      // 锁在手里时这个分支不可达（revoked_at 不可能被并发改写）；
+      // 保留它是因为「returning 之后仍然判空」让类型系统替我们守住
+      // 「epoch / revokedAt 一定有值」这条假设。
+      throw new Error("grant revoke update returned no row");
+    }
+
+    // 4) Session：同一事务里撤掉全部未撤销的（锁序 grant → session）。
+    const sessions = await tx
+      .update(mcpSessions)
+      .set({ revokedAt: now, revokedReason: "grant_revoked" })
+      .where(and(eq(mcpSessions.grantId, grant.id), isNull(mcpSessions.revokedAt)))
+      .returning({ id: mcpSessions.id });
+
+    // 5) 聚合审计：**与业务同事务**（见函数注释——失败即整体回滚）。
+    await recordAuthEvent(tx, {
+      eventType: "mcp_grant_revoked",
+      userId: grant.userId,
+      ipHash: input.ipHash ?? "",
+      detail: {
+        grantId: grant.id,
+        clientId: grant.clientId,
+        reason: input.reason,
+        revokedSessionCount: sessions.length,
+        epoch: grantRow.epoch,
+      },
+    });
+
+    return {
+      ok: true,
+      kind: "revoked",
+      grantId: grant.id,
+      userId: grant.userId,
+      clientId: grant.clientId,
+      epoch: grantRow.epoch,
+      revokedAt: grantRow.revokedAt,
+      revokedSessionCount: sessions.length,
+    };
+  });
 }

@@ -79,7 +79,13 @@ export type AuthEventType =
   | "mcp_cimd_no_store_rejected"
   | "mcp_cimd_client_id_conflict"
   // mismatch 身份失效的**唯一**聚合审计（与撤销同事务提交，设计 §5.3）。
-  | "mcp_client_id_mismatch";
+  | "mcp_client_id_mismatch"
+  // ---- 用户级 Grant 撤销（Phase 3.1-A）----
+  //
+  // 用户在自己的授权管理入口撤销一条 Grant 的**唯一**聚合审计（与撤销
+  // 同事务提交）。只记 grantId / clientId / reason / 计数——**绝不**记
+  // 任何 token、code 或凭据（同 `mcp_client_id_mismatch` 的取向）。
+  | "mcp_grant_revoked";
 
 export interface AuthEventInput {
   eventType: AuthEventType;

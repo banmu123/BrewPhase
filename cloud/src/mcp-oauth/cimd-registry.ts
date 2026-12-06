@@ -354,6 +354,17 @@ export interface CimdRegistryDeps {
   singleflight?: FetchSingleflight;
   /** 审计写入（**非阻断**：失败只吞掉，不影响主流程）。 */
   audit: (input: AuthEventInput) => Promise<void>;
+  /**
+   * mismatch 批量撤销**提交之后**的在线设备通知钩子（Phase 3.1-D）。
+   *
+   * - 只在 CAS 获胜、事务**已提交**且确有 Grant 被撤销时调用；
+   * - 参数是撤销事务 `RETURNING` 出来的真实清单——不是重查出来的猜测；
+   * - **尽力而为**：实现方必须自己做逐 grant 错误隔离（见
+   *   `revokeGrantsFromOnlineDevices`）；本层再兜一层 try/catch，任何异常
+   *   都不改变本次 authorize 的 terminal 失败结果，更不会回滚已提交的撤销。
+   * - 省略时不通知（纯 HTTP 测试 / 无 WSS 进程的语义）。
+   */
+  onGrantsRevoked?: (grants: ReadonlyArray<{ grantId: string; userId: string }>) => Promise<void>;
 }
 
 /* -------------------------------------------------------------------------- *
@@ -731,7 +742,7 @@ async function applyTerminalOnExistingRow(
         const counts = await revokeMcpGrantsAndSessionsByClient(tx, { clientId, now: completedAt });
         return { casWon: true as const, ...counts };
       }
-      return { casWon: true as const };
+      return { casWon: true as const, revokedGrants: [] as const };
     });
 
     if (!result.casWon) {
@@ -745,6 +756,17 @@ async function applyTerminalOnExistingRow(
 
     if (isMismatch) {
       // `mcp_client_id_mismatch` 已在撤销事务内写入，这里不再重复记。
+      // 通知在线设备：**事务已提交**，只对真正被撤销的 Grant 发（CAS 失败时
+      // `result.casWon === false`，根本走不到这里；撤销零行时列表为空）。
+      // 通知是尽力而为：实现方逐 grant 隔离错误，这里再兜底一层，任何失败
+      // 都不改变已提交的 terminal 状态，也不影响本次 400 响应。
+      if (result.revokedGrants.length > 0 && deps.onGrantsRevoked) {
+        try {
+          await deps.onGrantsRevoked(result.revokedGrants);
+        } catch {
+          /* 非阻断：撤销已提交，通知失败由钩子实现方记账 */
+        }
+      }
       return fail("terminal", "client_id_mismatch", detail);
     }
 

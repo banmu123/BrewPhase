@@ -40,7 +40,14 @@ export type ErrorCode =
    * 合成一个码会让「Desktop 拿用户 token 去连 WSS」这类错误看起来像
    * 「登录过期」，排障方向从一开始就是错的。
    */
-  | "device_unauthorized";
+  | "device_unauthorized"
+  /**
+   * 用户级 MCP Grant 操作的目标不存在（或不属于当前用户）。
+   *
+   * 与 `device_not_found` 同一取向：**「不存在」与「不是你的」返回同一个
+   * 404**，grant_id 不允许成为归属探针。固定文案，不区分两种情形。
+   */
+  | "grant_not_found";
 
 export class AppError extends Error {
   readonly code: ErrorCode;
@@ -199,6 +206,13 @@ export const invalidDeviceState = (description: string) =>
  */
 export const deviceUnauthorized = () =>
   new AppError("device_unauthorized", 401, "device credentials rejected");
+
+/**
+ * 用户级 Grant 操作的目标不存在。**固定文案**：
+ * 「不存在」与「不属于当前用户」共用同一个 404（归属探针防护，
+ * 同 `deviceNotFound` 的取向）。
+ */
+export const grantNotFound = () => new AppError("grant_not_found", 404, "grant not found");
 
 export interface ErrorBody {
   error: ErrorCode;

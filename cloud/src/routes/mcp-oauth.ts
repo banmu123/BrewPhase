@@ -60,7 +60,7 @@ import {
   type CimdRegistryDeps,
   type RegistryFailure,
 } from "../mcp-oauth/cimd-registry.js";
-import { syncGrantToOnlineDevice } from "../mcp-oauth/grant-sync.js";
+import { syncGrantToOnlineDevice, revokeGrantsFromOnlineDevices } from "../mcp-oauth/grant-sync.js";
 import {
   AUTH_PAGE_HEADERS,
   authPageHeaders,
@@ -359,6 +359,25 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
     now,
     cooldown: registryCooldown,
     audit: (input) => audit(ctx, input),
+    /**
+     * mismatch 批量撤销的提交后通知（Phase 3.1-D）。
+     *
+     * `revokeGrantsFromOnlineDevices` 内部已做逐 grant 错误隔离、永不抛错；
+     * 这里只负责把失败结果落一条固定枚举日志（不含 grant_ctx / scope）。
+     * 通知失败不影响已提交的撤销——`admitDispatch` 的数据库重读是安全边界。
+     */
+    onGrantsRevoked: async (grants) => {
+      const results = await revokeGrantsFromOnlineDevices(ctx, grants, "client_id_mismatch");
+      for (const entry of results) {
+        if (entry.result.status === "failed" || entry.result.status === "skipped_offline") {
+          ctx.logger.warn("mcp_cimd_revoke_sync_failed", {
+            grantId: entry.grantId.slice(0, 8),
+            status: entry.result.status,
+            reason: entry.result.reason,
+          });
+        }
+      }
+    },
   });
 
   // -------------------------------------------------------------------------
