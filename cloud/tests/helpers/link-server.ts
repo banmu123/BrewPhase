@@ -47,6 +47,8 @@ export async function createLinkHarness(
     idleTimeoutMs?: number;
     helloTimeoutMs?: number;
     now?: () => number;
+    /** 单调时钟注入（预算 / 排队预算的同源采样测试用；生产同名 option 已存在）。 */
+    nowMono?: () => number;
     logLevel?: "debug" | "info" | "warn" | "error";
     /** 是否清空业务表（默认 true）。模拟「Cloud 重启但数据库不变」时传 false。 */
     resetDb?: boolean;
@@ -70,6 +72,7 @@ export async function createLinkHarness(
     idleTimeoutMs,
     helloTimeoutMs,
     now,
+    nowMono,
     logLevel,
     resetDb: shouldReset = true,
     lifecycleHooks,
@@ -103,6 +106,7 @@ export async function createLinkHarness(
     idleTimeoutMs,
     helloTimeoutMs,
     now,
+    nowMono,
     lifecycleHooks,
     registry: customRegistry,
     sweepIntervalMs,

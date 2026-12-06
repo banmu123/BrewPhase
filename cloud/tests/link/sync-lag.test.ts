@@ -575,3 +575,40 @@ describe("恢复：只有新的 hello_ok 快照", () => {
     expect(fresh?.syncLagCause).toBeNull();
   });
 });
+
+describe("迟到响应的连接归属（矩阵 #13）", () => {
+  // 为什么仍用 rig 而不是真 WSS：真实连接上「entry 还活着、res 却来自别的
+  // connectionId」这个窗口不可稳定构造——连接被顶替/断开时 `onConnectionClosed`
+  // 会先把在途 entry 结算掉，迟到的 res 会走 `isSettled` 分支而不是 mismatch
+  // 分支。与本文件开头同一类理由：被替换的必须是「构造时机」，不是被测逻辑。
+  it("res 来自旧 connectionId → warn 并忽略；新连接的请求不受影响", async () => {
+    const rig = createRig();
+    // 新连接已建立（conn-2），其上登记了一条请求。
+    await rig.connect({ connectionId: "conn-2", grants: [{ grantId: "grant-a", grantCtx: "gc_a" }] });
+    const reserved = rig.reserve({ deliveryId: "req_1", connectionId: "conn-2", grantId: "grant-a", grantCtx: "gc_a" });
+    expect(reserved.kind).toBe("admitted");
+    const entry = (reserved as { entry: PendingRequest }).entry;
+
+    // 旧连接（conn-1，已被顶替）的迟到 res：同一个 delivery_id 已被新连接复用。
+    rig.forwarder.handleRes("conn-1", okRes("req_1", { fromOldConnection: true }));
+
+    const warn = rig.events.find((event) => event.msg === "link_res_from_other_connection");
+    expect(warn?.level).toBe("warn");
+    expect(warn?.fields).toMatchObject({ deliveryId: "req_1", expected: "conn-2", actual: "conn-1" });
+    // 不结算、不释放计数、不记完成日志——新连接不得被旧响应污染。
+    expect(entry.state).toBe("sent");
+    expect(rig.requests.counts()).toMatchObject({ user: 1, device: 1, connection: 1, queued: 0, pending: 1 });
+    expect(rig.events.some((event) => event.msg === "link_request_completed")).toBe(false);
+    // 迟到响应不改变授权快照，也不得触碰 syncLag 或发任何 grant_update。
+    const conn = rig.forwarder.inspect().connections.find((item) => item.connectionId === "conn-2");
+    expect(conn?.syncLag).toBe(false);
+    expect(conn?.syncLagCause).toBeNull();
+    expect(rig.outbound.filter((frame) => frame.type === "grant_update")).toHaveLength(0);
+
+    // 新连接自己的 res 照常完成，且结果是它自己的（旧响应的数据没有落进去）。
+    rig.forwarder.handleRes("conn-2", okRes("req_1", { real: true }));
+    expect(entry.state).toBe("settled");
+    expect(entry.result).toMatchObject({ ok: true, data: { real: true } });
+    expect(rig.requests.counts()).toMatchObject({ user: 0, device: 0, connection: 0, queued: 0, pending: 0 });
+  });
+});

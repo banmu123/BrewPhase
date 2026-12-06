@@ -1264,6 +1264,42 @@ describe("E. hello_ok 的 Grant 快照", () => {
     }
   });
 
+  it("重启（resetDb:false）后重连：快照排除被撤 Grant，grant_epoch 从 DB 续增（矩阵 #15）", async () => {
+    const first = await createLinkHarness();
+    let second: LinkHarness | null = null;
+    try {
+      const user = await seedUser(first);
+      const device = await seedDevice(first, { userId: user, grantEpoch: 5 });
+      await seedGrant(first, user, { clientId: "alive" });
+      const doomed = await seedGrant(first, user, { clientId: "doomed" });
+
+      const before = await handshake(first, device);
+      expect(before.grant_epoch).toBe(5);
+      expect(
+        (before.grants as Array<Record<string, unknown>>).map((g) => g.client_id).sort(),
+      ).toEqual(["alive", "doomed"]);
+
+      // 「撤销已提交」：撤销事务本身由 grant-revoke-service 测试覆盖，
+      // 这里只构造它的库终态（revoked_at + epoch 递增），发生在重启之前。
+      await first.ctx.db.db.update(mcpGrants).set({ revokedAt: new Date() }).where(eq(mcpGrants.id, doomed));
+      await first.ctx.db.db.update(mcpDevices).set({ grantEpoch: 6 }).where(eq(mcpDevices.id, device.deviceId));
+      await first.close();
+
+      // 「重启」= 新进程级对象，但数据库还是同一个（所以不能 resetDb）。
+      second = await createLinkHarness({ resetDb: false });
+      expect(second.link.connectionCount()).toBe(0);
+
+      const after = await handshake(second, device);
+      // 快照按 isNull(revokedAt) 重建：被撤 Grant 不出现。
+      expect((after.grants as Array<Record<string, unknown>>).map((g) => g.client_id)).toEqual(["alive"]);
+      // epoch 从 DB 续增（不归零、不回退）。
+      expect(after.grant_epoch).toBe(6);
+    } finally {
+      if (second) await second.close();
+      await first.close();
+    }
+  });
+
   it("空 grants 不影响握手（仍然允许连接）", async () => {
     const h = await createLinkHarness();
     try {

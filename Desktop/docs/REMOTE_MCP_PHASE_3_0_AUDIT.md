@@ -207,8 +207,9 @@
 2. `computeDeadline` finite/clamp 防御 + 单测（NaN、±Infinity、超 30s、早于 now、内部参数 fail-fast）✅——见 `cloud/tests/link/compute-deadline.test.ts`；
 3. 不接线（方案③）：`handler.ts` 零逻辑改动；回归断言「`X-Deadline` 头与 `_meta.deadline` 不改变 `req.deadline_ms`」在 `cloud/tests/mcp-http/forwarding.test.ts`。
 
-### Phase 3.4 — Cloud / Desktop 并发集成测试
+### Phase 3.4 — Cloud / Desktop 并发集成测试（已完成）
 按第五节矩阵 15 项逐条落地（每项 7 列断言），补 P2-2 行为固化；全量回归。
+**验收状态（2026-12-06）**：15/15 项断言落地全绿——§4 `nowMono()` 单次采样修复 + 确定性回归（变异验证过）；#13/#14/#15 三项本阶段新增组合测试、#1 补断言、#4 随 3.1 落地转为完整；P2-2 环形窗口测试完好无重复。两端全量：Cloud 89 文件 1802 测试、Desktop 137 文件 2259 测试全绿。详见 `Desktop/docs/REMOTE_MCP_PHASE_3_4_REPORT.md`。
 
 **依赖顺序**：3.1 与 3.2 可并行（互不触碰对方文件）；3.3 依赖 3.1 无；3.4 依赖前三者（矩阵中第 2/3/7 项需要 3.1 的入口）。
 
@@ -217,25 +218,25 @@
 ## 五、并发场景测试矩阵（15 项）
 
 列含义：**初始 → 操作顺序 → Cloud 预期 → Desktop 预期 → DB 预期 → 错误码 → 帧许可**（帧：`req`=允许发请求帧，`cancel`=允许发取消帧，`grant_update`=允许发授权帧，×=禁止）。
-「已有」= 现有测试已覆盖（Phase 3.4 只需固化/补断言）；「新增」= 需 3.1/3.2 先行。
+状态列按 Phase 3.4 实际断言取证四分类：**已有测试且完整**（读过实际断言，不重复新增）／**已有测试+本阶段补充断言**／**本阶段新增测试**／**暂无法覆盖及原因**（本阶段无）。
 
 | # | 场景 | 初始状态 | 并发操作顺序 | Cloud 预期 | Desktop 预期 | DB 预期 | 错误码 | 帧许可 | 状态 |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | 排队时客户端断开 | 设备忙（连接满），请求 A 入队 | A 入队 → HTTP 断开（signal abort） | `finish(A)` 立即结算、摘队列、不占计数 | 从未收到 A | 无变化 | `REQUEST_CANCELLED` | ×req ×cancel | 已有（link-forward:655） |
-| 2 | 发送前 Grant 被撤销 | Grant 已装（installed），A 已 reserve 未写出 | 撤销（删映射→`rejectByGrantCtx`）↔ A 最终核对 | A 被撤销先手结算；最终核对发现 ctx 非当前 → 不发 req | 无感知 | `revoked_at` 置位、`epoch+1` | `GRANT_REVOKED` | ×req（cancel 仅对 frameSent） | 已有（dispatch-race:32-40） |
-| 3 | 发送后 Grant 被撤销 | A 已 `req` 在途 | 撤销 → A 的 `res` 迟到到达 | 撤销结算 A（GRANT_REVOKED）→ 迟到 res 被 `isSettled` 忽略 | 执行完、`res` 被丢；ctx 已被 revoke 帧清除 | `revoked_at` 置位 | `GRANT_REVOKED`（调用方） | grant_update revoke ✓ | 已有（dispatch-race:209+） |
-| 4 | 在线 revoke ack 成功 | Grant 已装，在线 | DB 撤销 → 发 `grant_update revoke` → ack(applied) | 撤销完成、无 syncLag、派发继续按 DB 拒 | ctx 移除、缓存 drop、ack true | `revoked_at` 置位（同事务撤 Sessions） | 后续派发 `GRANT_REVOKED` | grant_update revoke ✓ | 部分（grant-sync:522；入口需 3.1） |
-| 5 | 在线但无 revoke ack | 同上 | 发 revoke → ack 超时（sweep 判定） | `markSyncLag(ack_timeout)` → **整机停路由**（所有派发 `GRANT_CONTEXT_INVALID`）；fail-closed | 不可知（可能已应用） | `revoked_at` 已提交（不回滚） | `GRANT_CONTEXT_INVALID` | ×req 直到新 hello_ok | 已有（sync-lag:517） |
-| 6 | 撤销前已离线 | 设备离线（无连接） | DB 撤销 → 通知返回 offline | 不伪造在线状态、返回 offline、不抛错；派发按 DB 拒 | 无帧 | `revoked_at` 置位 | `DEVICE_OFFLINE`（派发）/ `GRANT_REVOKED`（撤销后） | ×grant_update | 已有（grant-sync:296） |
-| 7 | 撤销后 Desktop 重连 | 设备曾离线被撤 | 重连握手 → `hello_ok` | 快照按 `isNull(revokedAt)` 重建，不含被撤 Grant | 新 ctx 集合原子替换（同步屏障），旧 ctx 消失 | 无变化 | 后续 `GRANT_CONTEXT_INVALID` | hello_ok 不含被撤项 | 已有（link-server hello；需补「撤销后」组合断言→新增） |
-| 8 | Cloud 撤销与派发并发 | 在线，Grant 有效 | 撤销事务 ↔ `dispatchToolCall` 同步入 | 线性化于 `reserve()`：要么撤销先结算（不发 req），要么登记先（撤销必命中）——真值表见 forwarder:1037-1042 | 视结果 | `revoked_at` 最终置位 | `GRANT_REVOKED` 或正常结果 | 依线性化结果 | 已有（dispatch-race:249,272） |
-| 9 | 超时后迟到结果 | A 在途，`deadlineMono` 已过 | sweep 判超时 → Desktop `res` 迟到 | 超时结算 A + 发 `cancel(gateway_timeout)`；迟到 res 被忽略 | 执行完；若自身也过期 → `deliver=false` 不发 res、丢占位 | 无变化 | `REQUEST_TIMEOUT` | cancel ✓（仅 frameSent） | 已有（link-forward 超时 + remote-service 过期路径） |
-| 10 | 取消与正常响应几乎同时 | A 已发出 | abort ↔ `res` 同 tick 竞态 | `finish()` 单一收口：先到者赢，另一方 no-op；恰好一次 cancel | 执行完成、结果写缓存（回放安全） | 无变化 | `REQUEST_CANCELLED` 或正常 | cancel 至多 1 条 | 已有（registry 单测 + link-forward:683） |
-| 11 | 同 delivery_id 重复投递 | A 已完成（settled 或缓存 done） | 同 id 同 hash 再投 / 同 id 异 hash 再投 | Cloud：重复 `res` → debug 忽略；Desktop：同 hash → 缓存回放，异 hash → 拒绝不覆盖 | 回放不重复执行（审计如实 +1 行） | 无变化 | 正常 / `PROTOCOL_VIOLATION` | ×req（回放直接 res） | 已有（request-handler 缓存分支；补 Desktop 收重复 req 断言→新增） |
-| 12 | Grant scope 被收窄 | Grant 有效，scope A+B | 再授权只选 A（epoch+1）→ `replaceGrant` | 旧 ctx revoke + 新 ctx install，未 ack 前 `installed=false` 不可派发 | 旧 ctx 撤销 + 缓存 drop，新 ctx 装入 | `scopes` 更新、`epoch+1`、`revoked_at=null` | 收窄前 scope → `SCOPE_DENIED` | grant_update revoke+install ✓ | 已有（grant-sync-consent:210） |
-| 13 | 旧 connectionId 迟到响应 | 连接被顶替，旧 conn 的 res 迟到 | 新连接已握手 → 旧 conn `res` 到达 | `entry.connectionId !== connectionId` → 忽略 + warn，**不污染新连接** | — | 无变化 | 无（忽略） | × | 已有（forwarder:562-569；补断言固化→新增） |
-| 14 | 同 Grant 多 Session，撤一条 | Grant 有效，Session S1/S2 | 撤 S1（RFC 7009 单条） | S1 逐请求 401/403；S2 与 Grant 不受影响、派发照常 | 无感知（Session 是 Cloud 侧概念） | 仅 `S1.revoked_at`；Grant 不动 | S1 请求 `UNAUTHORIZED`；S2 正常 | 无帧 | 已有（revoke-route + session-lifecycle；补「S2 仍可派发」组合→新增） |
-| 15 | Cloud 重启后重建连接与快照 | 撤销已提交，进程重启 | 新进程 ← Desktop 重连 → `hello_ok` | `grant_epoch` 从 DB 续增（不归零），快照不含被撤 Grant | 全量替换授权表 | 无变化 | 后续 `GRANT_CONTEXT_INVALID` | hello_ok ✓ | 已有（bumpGrantEpoch 注释 + link-server；组合断言→新增） |
+| 1 | 排队时客户端断开 | 设备忙（连接满），请求 A 入队 | A 入队 → HTTP 断开（signal abort） | `finish(A)` 立即结算、摘队列、不占计数 | 从未收到 A | 无变化 | `REQUEST_CANCELLED` | ×req ×cancel | 已有测试+本阶段补断言（link-forward:655：REQUEST_CANCELLED、不发 req、无 cancel 帧、三层计数全零、后续请求可复用槽位） |
+| 2 | 发送前 Grant 被撤销 | Grant 已装（installed），A 已 reserve 未写出 | 撤销（删映射→`rejectByGrantCtx`）↔ A 最终核对 | A 被撤销先手结算；最终核对发现 ctx 非当前 → 不发 req | 无感知 | `revoked_at` 置位、`epoch+1` | `GRANT_REVOKED` | ×req（cancel 仅对 frameSent） | 已有测试且完整（dispatch-race:32-40） |
+| 3 | 发送后 Grant 被撤销 | A 已 `req` 在途 | 撤销 → A 的 `res` 迟到到达 | 撤销结算 A（GRANT_REVOKED）→ 迟到 res 被 `isSettled` 忽略 | 执行完、`res` 被丢；ctx 已被 revoke 帧清除 | `revoked_at` 置位 | `GRANT_REVOKED`（调用方） | grant_update revoke ✓ | 已有测试且完整（dispatch-race:209+） |
+| 4 | 在线 revoke ack 成功 | Grant 已装，在线 | DB 撤销 → 发 `grant_update revoke` → ack(applied) | 撤销完成、无 syncLag、派发继续按 DB 拒 | ctx 移除、缓存 drop、ack true | `revoked_at` 置位（同事务撤 Sessions） | 后续派发 `GRANT_REVOKED` | grant_update revoke ✓ | 已有测试且完整（3.1 落地后由「部分」转完整：grant-revoke-service 事务 + grant-revoke-sync:92 ack applied） |
+| 5 | 在线但无 revoke ack | 同上 | 发 revoke → ack 超时（sweep 判定） | `markSyncLag(ack_timeout)` → **整机停路由**（所有派发 `GRANT_CONTEXT_INVALID`）；fail-closed | 不可知（可能已应用） | `revoked_at` 已提交（不回滚） | `GRANT_CONTEXT_INVALID` | ×req 直到新 hello_ok | 已有测试且完整（sync-lag:517 + grant-revoke-sync:135 ack 超时） |
+| 6 | 撤销前已离线 | 设备离线（无连接） | DB 撤销 → 通知返回 offline | 不伪造在线状态、返回 offline、不抛错；派发按 DB 拒 | 无帧 | `revoked_at` 置位 | `DEVICE_OFFLINE`（派发）/ `GRANT_REVOKED`（撤销后） | ×grant_update | 已有测试且完整（grant-sync:296 + grant-revoke-sync:182 skipped_offline） |
+| 7 | 撤销后 Desktop 重连 | 设备曾离线被撤 | 重连握手 → `hello_ok` | 快照按 `isNull(revokedAt)` 重建，不含被撤 Grant | 新 ctx 集合原子替换（同步屏障），旧 ctx 消失 | 无变化 | 后续 `GRANT_CONTEXT_INVALID` | hello_ok 不含被撤项 | 已有测试且完整（Cloud grant-revoke-sync:182 + link-server E 段；Desktop remote-grant-context:63 整体替换——两侧分别固化，跨进程组合理由见 3.4 报告） |
+| 8 | Cloud 撤销与派发并发 | 在线，Grant 有效 | 撤销事务 ↔ `dispatchToolCall` 同步入 | 线性化于 `reserve()`：要么撤销先结算（不发 req），要么登记先（撤销必命中）——真值表见 forwarder:1037-1042 | 视结果 | `revoked_at` 最终置位 | `GRANT_REVOKED` 或正常结果 | 依线性化结果 | 已有测试且完整（dispatch-race:249,272 确定性屏障） |
+| 9 | 超时后迟到结果 | A 在途，`deadlineMono` 已过 | sweep 判超时 → Desktop `res` 迟到 | 超时结算 A + 发 `cancel(gateway_timeout)`；迟到 res 被忽略 | 执行完；若自身也过期 → `deliver=false` 不发 res、丢占位 | 无变化 | `REQUEST_TIMEOUT` | cancel ✓（仅 frameSent） | 已有测试且完整（link-forward:630/636 + remote-service 过期路径） |
+| 10 | 取消与正常响应几乎同时 | A 已发出 | abort ↔ `res` 同 tick 竞态 | `finish()` 单一收口：先到者赢，另一方 no-op；恰好一次 cancel | 执行完成、结果写缓存（回放安全） | 无变化 | `REQUEST_CANCELLED` 或正常 | cancel 至多 1 条 | 已有测试且完整（request-registry「完成必须恰好一次」+ link-forward:683 恰一条 cancel） |
+| 11 | 同 delivery_id 重复投递 | A 已完成（settled 或缓存 done） | 同 id 同 hash 再投 / 同 id 异 hash 再投 | Cloud：重复 `res` → debug 忽略；Desktop：同 hash → 缓存回放，异 hash → 拒绝不覆盖 | 回放不重复执行（审计如实 +1 行） | 无变化 | 正常 / `PROTOCOL_VIOLATION` | ×req（回放直接 res） | 已有测试且完整（remote-service:388 同 hash 回放、:1406 异 hash PROTOCOL_VIOLATION + link-forward:469 重复 res 忽略） |
+| 12 | Grant scope 被收窄 | Grant 有效，scope A+B | 再授权只选 A（epoch+1）→ `replaceGrant` | 旧 ctx revoke + 新 ctx install，未 ack 前 `installed=false` 不可派发 | 旧 ctx 撤销 + 缓存 drop，新 ctx 装入 | `scopes` 更新、`epoch+1`、`revoked_at=null` | 收窄前 scope → `SCOPE_DENIED` | grant_update revoke+install ✓ | 已有测试且完整（grant-sync-consent:210） |
+| 13 | 旧 connectionId 迟到响应 | 连接被顶替，旧 conn 的 res 迟到 | 新连接已握手 → 旧 conn `res` 到达 | `entry.connectionId !== connectionId` → 忽略 + warn，**不污染新连接** | — | 无变化 | 无（忽略） | × | 本阶段新增测试（sync-lag「迟到响应的连接归属」：`link_res_from_other_connection` 此前零覆盖，rig 确定性构造） |
+| 14 | 同 Grant 多 Session，撤一条 | Grant 有效，Session S1/S2 | 撤 S1（RFC 7009 单条） | S1 逐请求 401/403；S2 与 Grant 不受影响、派发照常 | 无感知（Session 是 Cloud 侧概念） | 仅 `S1.revoked_at`；Grant 不动 | S1 请求 `UNAUTHORIZED`；S2 正常 | 无帧 | 本阶段新增测试（session-grant「同一 Grant 撤一个 Session」：RFC 7009 撤 S1 → S1 401 + S2 仍可派发 + DB 仅 S1、Grant/epoch 不动） |
+| 15 | Cloud 重启后重建连接与快照 | 撤销已提交，进程重启 | 新进程 ← Desktop 重连 → `hello_ok` | `grant_epoch` 从 DB 续增（不归零），快照不含被撤 Grant | 全量替换授权表 | 无变化 | 后续 `GRANT_CONTEXT_INVALID` | hello_ok ✓ | 本阶段新增测试（link-server E「重启 resetDb:false 重连」：快照排除被撤 Grant + grant_epoch 从 DB 续增不归零） |
 
 ---
 
@@ -274,6 +275,6 @@
 | 3.1 | 新增：事务回滚、入口归属校验、撤销后派发 `GRANT_REVOKED`、离线撤销、重连快照排除、ack 超时 syncLag；既有 `mcp-oauth/*`、`link/*` 全绿 | Node 20 + pnpm | **PostgreSQL**（本机 `127.0.0.1:54329`，Docker 需在跑——Phase 0 起该环境多次缺席，须先验证；不接受 mock 代替事务测试） | `pnpm -C cloud test` 全量；Desktop 零改动 |
 | 3.2 | 新增：cancel 帧零状态变化断言、重复投递回放、TTL/LRU 二选一行为、`handleReq` 异常兜底；既有 `remote-*` 全绿 | Node 20 | 无需（Desktop SQLite 单测） | `pnpm -C Desktop test` 全量（含 Local MCP 回归）+ typecheck |
 | 3.3 | 新增：`computeDeadline` NaN/负/超限 clamp 单测；若接线：「只缩短」集成断言（更晚的 clientDeadline 不延长预算） | Node 20 | 无需 | `cloud/src/link` 相关套件 + `mcp-http` 既有测试 |
-| 3.4 | 15 项矩阵逐条落地全绿（7 列断言齐全）；P2-2 固化 | Node 20 + PostgreSQL | PostgreSQL | 两端全量：`pnpm -C cloud test` + `pnpm -C Desktop test` + `pnpm -C Desktop typecheck` + `remote-safety-panel` E2E |
+| 3.4 ✅ | 15 项矩阵逐条落地全绿（7 列断言齐全）；P2-2 固化 | Node 20 + PostgreSQL | PostgreSQL | 两端全量：`pnpm -C cloud test` + `pnpm -C Desktop test` + `pnpm -C Desktop typecheck` + `remote-safety-panel` E2E——2026-12-06 实测全绿，详见 3.4 报告 |
 
 **通用红线**：不改 Kill Switch、不动 8 工具面、不合并 RFC 7009 与 Grant 撤销语义、不创建超出上述清单的 Migration、每阶段独立 commit 不合并 main。

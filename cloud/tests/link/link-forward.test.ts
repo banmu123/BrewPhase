@@ -678,6 +678,27 @@ describe("deadline 与 cancel", () => {
     // 收尾：让在途两条结束，避免影响 afterEach 的收敛。
     for (const frame of reqFrames(online)) online.send(okRes(String(frame.id), {}));
     await Promise.all([a, b]);
+    // 取消收口后三层计数必须全部归还：排队项没占、在途两条各释放一次、
+    // 没有悬挂的 user/device/connection 占位。
+    expect(h.link.inspectForwarder().counts).toMatchObject({
+      user: 0,
+      device: 0,
+      connection: 0,
+      queued: 0,
+      pending: 0,
+    });
+    // Desktop 从未收到 A 的 req → 不发任何 cancel 帧。
+    expect(online.frames.filter((frame) => frame.type === "cancel")).toHaveLength(0);
+    // a/b 的 req 走的是 waitForReqCount / reqFrames（只读 frames 全量），
+    // 从未从 pending 取走。不清掉的话下一次 next(req) 会拿回旧帧——回旧 id
+    // 的 res 只会被判重复丢弃，新请求就永远等不到回包。
+    for (let i = online.pending.length - 1; i >= 0; i--) {
+      if (online.pending[i]?.type === "req") online.pending.splice(i, 1);
+    }
+    // 释放出的槽位与队列能被后续请求正常占用（不只是归零）。
+    const again = await dispatchAndReply(online);
+    expect(again.result.ok).toBe(true);
+    expect(h.link.inspectForwarder().counts).toMatchObject({ pending: 0, queued: 0, connection: 0 });
   });
 
   it("已发出的请求被取消 → 发 cancel(client_cancelled)，返回 REQUEST_CANCELLED", async () => {
@@ -794,5 +815,115 @@ describe("deadline 与 cancel", () => {
     h.link.sweep(performance.now() + 1);
     expect(await promise).toMatchObject({ ok: false, error: { code: "REQUEST_TIMEOUT", retryable: true } });
     expect(h.link.inspectForwarder().counts).toMatchObject({ pending: 0, queued: 0, connection: 0 });
+  });
+});
+
+// ---- Phase 3.4 §4：单调时钟必须单次采样 ----
+
+describe("Phase 3.4：单调时钟单次采样", () => {
+  /**
+   * 重建一个带**注入单调时钟**的 harness。
+   *
+   * beforeEach 建的那个没有时钟注入；换掉它并重新播种（新 harness 默认
+   * `resetDb`，旧数据会被清掉）。afterEach 关的是这里赋回去的 `h`。
+   */
+  async function recreateWithClock(nowMono: () => number): Promise<void> {
+    await h.close();
+    h = await createLinkHarness({ nowMono });
+    userId = await seedUser(h);
+    const device = await seedDevice(h, userId);
+    deviceId = device.deviceId;
+    deviceKeys = device.keys;
+    deviceToken = device.deviceToken;
+    grantId = await seedGrant(h, userId, { scopes: ["records:read", "coffee:read"] });
+  }
+
+  it("同一次派发只采样一次：排队预算与 deadline 同源，到期结算 DEVICE_BUSY、计数归零", async () => {
+    let samples = 0;
+    await recreateWithClock(() => {
+      samples += 1;
+      return performance.now();
+    });
+    online = await goOnline(h, { deviceId, deviceToken, keys: deviceKeys });
+
+    // 先占满两条在途（它们的采样发生在快照之前）。
+    const a = h.link.dispatchToolCall({ userId, grantId, tool: "search_records", arguments: { n: 1 } });
+    const b = h.link.dispatchToolCall({ userId, grantId, tool: "search_records", arguments: { n: 2 } });
+    await online.waitForReqCount(2);
+
+    // 快照之后的唯一采样者只能是第三条派发。
+    const before = samples;
+    const c = h.link.dispatchToolCall({ userId, grantId, tool: "search_records", arguments: { n: 3 } });
+    await waitUntil(() => h.link.inspectForwarder().counts.queued === 1, "C queued");
+
+    // 核心断言：整条派发路径（deadlineMono + reserve 的 queuedAtMono）
+    // 只消费**一次**采样——双采样实现（修复前）在这里是 2。
+    expect(samples - before).toBe(1);
+
+    // 排队预算 2 秒：sweep 推到 +3s，C 必须以 DEVICE_BUSY 结算。
+    // 这同时证明 queuedAtMono 来自那次**已校验的有限**采样——
+    // 若它来自第二次未校验采样（NaN），`nowMono - NaN >= 2000` 恒为 false，
+    // 排队预算静默失效，C 将永远悬在这里。
+    h.link.sweep(performance.now() + 3_000);
+    expect(await c).toMatchObject({ ok: false, error: { code: "DEVICE_BUSY" } });
+    // 排队项从未离开 Cloud：不发 req、也不发 cancel。
+    expect(reqFrames(online)).toHaveLength(2);
+    expect(online.frames.filter((f) => f.type === "cancel")).toHaveLength(0);
+
+    // 收尾：释放 A/B，pending / queued / 三层计数全部归零。
+    for (const frame of reqFrames(online)) online.send(okRes(String(frame.id), {}));
+    await Promise.all([a, b]);
+    expect(h.link.inspectForwarder().counts).toMatchObject({
+      user: 0,
+      device: 0,
+      connection: 0,
+      pending: 0,
+      queued: 0,
+    });
+  });
+
+  it("派发窗口内时钟变坏：不存在第二次未校验采样，排队预算仍能结算", async () => {
+    // 时钟策略：未武装时全有限（握手、前两条派发）；武装后第一次采样
+    // 有限、其后一律 NaN——精确复刻「两次采样之间时钟变坏」的形状。
+    let armed = false;
+    let finiteUsed = false;
+    let nanSamples = 0;
+    await recreateWithClock(() => {
+      if (!armed) return performance.now();
+      if (!finiteUsed) {
+        finiteUsed = true;
+        return performance.now();
+      }
+      nanSamples += 1;
+      return Number.NaN;
+    });
+    online = await goOnline(h, { deviceId, deviceToken, keys: deviceKeys });
+
+    const a = h.link.dispatchToolCall({ userId, grantId, tool: "search_records", arguments: { n: 1 } });
+    const second = h.link.dispatchToolCall({ userId, grantId, tool: "search_records", arguments: { n: 2 } });
+    await online.waitForReqCount(2);
+
+    armed = true;
+    const c = h.link.dispatchToolCall({ userId, grantId, tool: "search_records", arguments: { n: 3 } });
+    await waitUntil(() => h.link.inspectForwarder().counts.queued === 1, "C queued");
+    armed = false;
+
+    // 固定实现只采样一次（且那一次有限）→ 第二次 NaN 采样根本不存在。
+    // 修复前的实现会在这里拿到 1：第二次采样既未校验又写进了 queuedAtMono。
+    expect(nanSamples).toBe(0);
+
+    // 排队预算必须照常工作（queuedAtMono 有限的直接证明）。
+    h.link.sweep(performance.now() + 3_000);
+    expect(await c).toMatchObject({ ok: false, error: { code: "DEVICE_BUSY" } });
+
+    for (const frame of reqFrames(online)) online.send(okRes(String(frame.id), {}));
+    await Promise.all([a, second]);
+    expect(h.link.inspectForwarder().counts).toMatchObject({
+      user: 0,
+      device: 0,
+      connection: 0,
+      pending: 0,
+      queued: 0,
+    });
   });
 });

@@ -1031,13 +1031,22 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
       toolBudgetMs,
       hardDeadlineMs,
     });
-    const deadlineMono = nowMono() + (deadlineMs - nowMs);
+    // 单调时钟**只采样一次**：`deadlineMono` 与 `reserve` 的 `nowMono`
+    // （排队预算的起点 `queuedAtMono`）必须来自同一次**经过校验**的采样。
+    // 两次采样之间时钟若变坏，第二次的 NaN 会静默写进 `queuedAtMono`——
+    // `nowMono - NaN >= queueBudgetMs` 恒为 false，2 秒排队预算就此失效
+    //（请求仍能靠 `deadlineMono` 超时，但 DEVICE_BUSY 分支不再触发）。
+    const monoNow = nowMono();
+    if (!Number.isFinite(monoNow)) {
+      throw new RangeError("dispatchToolCall: monotonic clock is not finite");
+    }
+    const deadlineMono = monoNow + (deadlineMs - nowMs);
     // 进入 RequestRegistry 之前的最后一道闸：`deadlineMono` 必须有限。
     // sweep 的判据是 `nowMono >= deadlineMono`，NaN 会让它恒为 false——
-    // 一次 NaN 时钟就会造出「永不超时」的在途请求。computeDeadline 已保证
-    // `deadlineMs`/`nowMs` 有限，这里只兜住单调时钟本身（`nowMono`）。
+    // 一次 NaN 时钟就会造出「永不超时」的在途请求。`monoNow` 已校验有限、
+    // `deadlineMs`/`nowMs` 由 computeDeadline 保证有限，这里防的是和溢出。
     if (!Number.isFinite(deadlineMono)) {
-      throw new RangeError("dispatchToolCall: monotonic clock is not finite");
+      throw new RangeError("dispatchToolCall: computed deadlineMono is not finite");
     }
 
     const requestHash = computeRequestHash({
@@ -1075,7 +1084,8 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
       grantCtx,
       deadlineMs,
       deadlineMono,
-      nowMono: nowMono(),
+      // 同一次已校验的采样（不重新调 nowMono()）：排队预算与 deadline 同源。
+      nowMono: monoNow,
       arguments: input.arguments,
     });
 

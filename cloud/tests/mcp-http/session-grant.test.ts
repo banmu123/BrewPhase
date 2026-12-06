@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { closeTestDb, ensureDatabaseOrThrow, getTestDb, resetDb } from "../helpers/db.js";
+import { decodeJwtPayload } from "../helpers/mcp-token.js";
 import { signMcpAccessToken } from "../../src/mcp-oauth/tokens.js";
 import {
   createMcpHttpHarness,
@@ -80,6 +81,63 @@ describe("Session 实时回查（sid 层，失败 → 401）", () => {
        where user_id = ${bearer.userId}`;
 
     await expectStatus(bearer.accessToken, 401);
+  });
+
+  it("同一 Grant 撤一个 Session：S1 立即 401，S2 不受影响且仍可派发（矩阵 #14）", async () => {
+    // 同一用户、同一 Grant、不同 Session（与 revoke-route 的 issueTokens 同判据）。
+    const s1 = await obtainMcpBearer(h, { scope: "records:read" });
+    const s2 = await obtainMcpBearer(h, { scope: "records:read" });
+    expect(s2.userId).toBe(s1.userId);
+    const sid1 = decodeJwtPayload(s1.accessToken).sid as string;
+    const sid2 = decodeJwtPayload(s2.accessToken).sid as string;
+    expect(sid1).not.toBe(sid2);
+    const rows = await handle.sql<{ id: string; grant_id: string }[]>`
+      select id, grant_id from mcp_sessions where user_id = ${s1.userId}`;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.grant_id).toBe(rows[1]!.grant_id);
+    const grantBefore = await handle.sql<{ epoch: number }[]>`
+      select epoch from mcp_grants where id = ${rows[0]!.grant_id}`;
+
+    // RFC 7009 撤 S1：走真端点，不是直改库。端点按设计只撤 refresh_token
+    // （access_token → 400 unsupported_token_type，revoke-route 已固化）。
+    const revokeRes = await h.app.request("/mcp/oauth/revoke", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: s1.refreshToken, client_id: s1.clientId }).toString(),
+    });
+    expect(revokeRes.status).toBe(200);
+
+    // S1 逐请求 401；S2 照常 200 且能派发到 link。
+    await expectStatus(s1.accessToken, 401);
+    expect((await h.app.request(discover(s2.accessToken))).status).toBe(200);
+    const before = h.link.calls.length;
+    const call = await h.app.request(
+      modernRequest(
+        {
+          jsonrpc: "2.0",
+          id: 21,
+          method: "tools/call",
+          params: { name: "search_records", arguments: {}, _meta: modernEnvelope() },
+        },
+        { token: s2.accessToken, mcpName: "search_records" },
+      ),
+    );
+    expect(call.status).toBe(200);
+    expect(h.link.calls.length).toBe(before + 1);
+    expect(h.link.calls[before]?.userId).toBe(s1.userId);
+
+    // DB：只有 S1.revoked_at；S2 与 Grant 行都不动。
+    const after = await handle.sql<{ id: string; revoked_at: Date | null }[]>`
+      select id, revoked_at from mcp_sessions where user_id = ${s1.userId}`;
+    expect(after.find((r) => r.id === sid1)?.revoked_at).not.toBeNull();
+    expect(after.find((r) => r.id === sid2)?.revoked_at).toBeNull();
+    const grant = await handle.sql<{ revoked_at: Date | null; epoch: number }[]>`
+      select g.revoked_at, g.epoch from mcp_grants g
+        join mcp_sessions s on s.grant_id = g.id
+       where s.id = ${sid1}`;
+    expect(grant[0]!.revoked_at).toBeNull();
+    // 撤 Session 不动 Grant：epoch 不 bump（那是 Grant 撤销才有的动作）。
+    expect(grant[0]!.epoch).toBe(grantBefore[0]!.epoch);
   });
 
   it("Session 已过 absolute_expires_at → 401", async () => {
