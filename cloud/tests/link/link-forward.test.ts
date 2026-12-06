@@ -724,4 +724,75 @@ describe("deadline 与 cancel", () => {
     const offline = await h.link.dispatchToolCall({ userId, grantId, tool: "search_records", arguments: {} });
     expect(offline).toMatchObject({ ok: false, error: { code: "DEVICE_OFFLINE" } });
   });
+
+  // ---- Phase 3.3：非有限 clientDeadline 不得破坏 deadline 计算 ----
+
+  it("clientDeadline=NaN → req 的 deadline_ms 仍是有限的服务端预算", async () => {
+    online = await goOnline(h, { deviceId, deviceToken, keys: deviceKeys });
+    const before = Date.now();
+    const promise = h.link.dispatchToolCall({
+      userId,
+      grantId,
+      tool: "search_records",
+      arguments: {},
+      clientDeadline: Number.NaN,
+    });
+    const frame = await online.next((f) => f.type === "req");
+    const deadline = frame.deadline_ms as number;
+    // JSON 里 NaN 会被序列化成 null——帧字段必须是真数字，且落在 15 秒预算内。
+    expect(Number.isFinite(deadline)).toBe(true);
+    expect(deadline).toBeGreaterThan(before + 14_000);
+    expect(deadline).toBeLessThan(before + 16_000);
+
+    online.send(okRes(String(frame.id), {}));
+    expect((await promise).ok).toBe(true);
+    expect(h.link.inspectForwarder().counts).toMatchObject({ pending: 0, queued: 0 });
+  });
+
+  it("clientDeadline=Infinity 不延长预算，且请求能被 sweep 正常结算（不永久挂起）", async () => {
+    online = await goOnline(h, { deviceId, deviceToken, keys: deviceKeys });
+    const before = Date.now();
+    const promise = h.link.dispatchToolCall({
+      userId,
+      grantId,
+      tool: "search_records",
+      arguments: {},
+      clientDeadline: Number.POSITIVE_INFINITY,
+    });
+    const frame = await online.next((f) => f.type === "req");
+    const deadline = frame.deadline_ms as number;
+    expect(Number.isFinite(deadline)).toBe(true);
+    // 关键：没有被 Infinity 拉长（那会让 deadlineMono=Infinity → 永不超时）。
+    expect(deadline).toBeLessThan(before + 16_000);
+
+    // 推到 15 秒预算之后：必须超时收敛——这正是「不永久挂起」的证明。
+    h.link.sweep(performance.now() + 20_000);
+    expect(await promise).toMatchObject({ ok: false, error: { code: "REQUEST_TIMEOUT", retryable: true } });
+    const cancel = await online.next((f) => f.type === "cancel");
+    expect(cancel.reason).toBe("gateway_timeout");
+    expect(h.link.inspectForwarder().counts).toMatchObject({ pending: 0, queued: 0, connection: 0 });
+  });
+
+  it("clientDeadline 已过期 → clamp 到 now（立即截止），第一次 sweep 即 REQUEST_TIMEOUT", async () => {
+    online = await goOnline(h, { deviceId, deviceToken, keys: deviceKeys });
+    const before = Date.now();
+    const promise = h.link.dispatchToolCall({
+      userId,
+      grantId,
+      tool: "search_records",
+      arguments: {},
+      clientDeadline: before - 5_000,
+    });
+    const frame = await online.next((f) => f.type === "req");
+    const deadline = frame.deadline_ms as number;
+    expect(Number.isFinite(deadline)).toBe(true);
+    // 既不是原样透传的过去时刻（before - 5_000），也不是 15 秒预算——
+    // 而是派发当刻的 now：剩余预算为 0，下一次 sweep 立即命中。
+    expect(deadline).toBeGreaterThanOrEqual(before);
+    expect(deadline).toBeLessThan(before + 5_000);
+
+    h.link.sweep(performance.now() + 1);
+    expect(await promise).toMatchObject({ ok: false, error: { code: "REQUEST_TIMEOUT", retryable: true } });
+    expect(h.link.inspectForwarder().counts).toMatchObject({ pending: 0, queued: 0, connection: 0 });
+  });
 });

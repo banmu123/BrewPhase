@@ -168,9 +168,9 @@
 
 | 文件 | 为什么必须改 |
 |---|---|
-| `cloud/src/mcp-http/handler.ts` | 唯一的 `dispatchToolCall` HTTP 调用点（`:180`）——按冻结的协议决策传入 clientDeadline（或明确不传并注释原因） |
-| `cloud/src/link/forwarder.ts` | `computeDeadline` 加 `Number.isFinite` 防御 + clamp（NaN/负数/超上限一律忽略 clientDeadline，退回自有预算）——P1-3 的后半段 |
-| `cloud/src/link/schemas.ts` | 仅当协议决定引入新常量（如允许的 `_meta` 键名、最大提前量）时 |
+| `cloud/src/mcp-http/handler.ts` | 唯一的 `dispatchToolCall` HTTP 调用点（`:180`）——**冻结方案③：明确不传 clientDeadline**，取消只经 `signal` 传播（已由注释与回归测试固化，零逻辑改动） |
+| `cloud/src/link/forwarder.ts` | ✅ 已实施：`computeDeadline` 非有限值防御（clientDeadline 非有限忽略、有限值 clamp 进 `[now, budgeted]`、30 秒绝对上限参与取小、内部参数 `RangeError` fail-fast）+ `createForwarder` 构造期预算校验 + `deadlineMono` 进 Registry 前的有限性闸 |
+| `cloud/src/link/schemas.ts` | 未改：无新常量（15s / 30s 保持原值） |
 
 ### Phase 3.4 — Cloud / Desktop 并发集成测试
 
@@ -202,10 +202,10 @@
 3. TTL 二选一（P1-5）；
 4. 审计口径文档（P2-3）。
 
-### Phase 3.3 — MCP HTTP deadline 传递与预算验证
-1. **协议冻结决策**（见第七节）：SDK 无字段 → `_meta` 自定义键 / HTTP 头 / 不实现 三选一；
-2. `computeDeadline` finite/clamp 防御 + 单测（NaN、负数、超 30s、早于 now）；
-3. 若接线：`handler.ts` 传值 + 集成测试证明「clientDeadline 只缩短」（给更晚的值 → 结果等于 15s/30s 预算；给更早的值 → 提前超时）。
+### Phase 3.3 — MCP HTTP deadline 传递与预算验证（已完成）
+1. **协议冻结决策**（见第七节第 4 条）：SDK 无字段 → 选定方案③（不实现客户端 deadline）；
+2. `computeDeadline` finite/clamp 防御 + 单测（NaN、±Infinity、超 30s、早于 now、内部参数 fail-fast）✅——见 `cloud/tests/link/compute-deadline.test.ts`；
+3. 不接线（方案③）：`handler.ts` 零逻辑改动；回归断言「`X-Deadline` 头与 `_meta.deadline` 不改变 `req.deadline_ms`」在 `cloud/tests/mcp-http/forwarding.test.ts`。
 
 ### Phase 3.4 — Cloud / Desktop 并发集成测试
 按第五节矩阵 15 项逐条落地（每项 7 列断言），补 P2-2 行为固化；全量回归。
@@ -261,7 +261,7 @@
 1. **Grant 撤销入口形态**：独立端点（非 RFC 7009），单事务「Grant `revoked_at`+`epoch+1` → Sessions 批撤 → 聚合审计」，锁序 `mcp_grants → mcp_sessions`；通知走 `grant-sync` 既有纪律（先 DB 后通知、失败不回滚、离线跳过）。**是否复用 `revokeMcpSessionsByGrant` 传 tx，冻结为「是」**（其 doc 注释正是为此设计）。
 2. **通知失败的定性**：ack 超时 → `syncLag` 整机停路由（已有机制），**不回滚 DB**——冻结为与 grant-sync 完全一致。
 3. **cimd mismatch 补通知**：冻结为「补」，与用户撤销共用编排；理由：P1-2 纵深缺口且实现零新增机制。
-4. **clientDeadline**：冻结建议——**Phase 3.3 先做「协议决策 + NaN/clamp 防御」，不急于接线**。SDK 2.4.0 无字段是硬事实；若无真实客户端诉求，方案 ③（不实现、文档化 15s/30s 自有预算 + signal 断开传播）是诚实且最小的选择。若接线，只允许 `_meta`/HTTP 头且**仅缩短**。
+4. **clientDeadline**：**已冻结为方案③并实施（Phase 3.3）**——MCP HTTP v1 不接受客户端自定义 deadline（不加 `X-Deadline` 类 Header、不读 `_meta.deadline`、不改 SDK）。SDK 2.4.0 无字段是硬事实；客户端取消经 `AbortSignal` 传播，预算由服务端 15s/30s 自管，`computeDeadline` 对非有限 clientDeadline 一律忽略、有限值只允许缩短。若将来有真实客户端诉求再评估接线，且仅允许「只缩短 + finite/clamp」。
 5. **`handleCancel`**：冻结为「v1 语义 = 状态零变化的知情通知」，修正注释、补测试；**禁止**加 `cache.drop()`。异步中断留给 v2（与 `request-handler.ts:259` 的 waiter 预告一致）。
 6. **ResultCache TTL**：冻结为二选一，实施时择一，不允许「声明但不生效」继续存在。
 7. **审计口径**：撤销/取消后已执行读取照常记审计（如实），文档写明「审计行 ≠ 调用方收到的结果」。

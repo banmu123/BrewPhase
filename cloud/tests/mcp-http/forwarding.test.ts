@@ -284,6 +284,84 @@ describe("真实 WSS 链路（真实 PostgreSQL + 真实 forwarder）", () => {
     expect(body.result.content[0]?.text).toContain("Ethiopia");
   });
 
+  it("客户端 deadline 输入（X-Deadline 头 / _meta.deadline）不参与预算——服务端 15 秒自管", async () => {
+    // Phase 3.3 冻结（方案③）：MCP HTTP v1 不接受客户端自定义 deadline。
+    // 这里同时注入「专用 Header」与「自定义 _meta 键」两种形态，断言
+    // req.deadline_ms 仍是服务端默认预算——客户端给的过去时刻既不能
+    // 把预算改小，也不能以任何方式进入 deadline 计算。
+    const userId = await seedUser(lh, "mcp-deadline");
+    const device = await seedDevice(lh, userId);
+    const grantId = await seedGrant(lh, userId, { clientId: "chatgpt", scopes: ["records:read"] });
+    online = await goOnline(lh, device);
+
+    const resource = mcpResourceFor(lh.ctx.env.baseUrl);
+    const sessionRows = await lh.ctx.db.db
+      .insert(mcpSessions)
+      .values({
+        userId,
+        grantId,
+        clientId: "chatgpt",
+        issuedScope: ["records:read"],
+        resource,
+        absoluteExpiresAt: new Date(Date.now() + 90 * 24 * 3600_000),
+      })
+      .returning({ id: mcpSessions.id });
+    const token = await signMcpAccessToken(
+      lh.ctx.keyRing,
+      { userId, sessionId: sessionRows[0]!.id, clientId: "chatgpt", scope: ["records:read"] },
+      { issuer: lh.ctx.env.baseUrl, resource, ttlSeconds: 900 },
+    );
+
+    const clientDeadline = Date.now() - 60_000; // 一个早已过去的「截止时间」
+    const pending = fetch(`http://127.0.0.1:${lh.server.port}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/call",
+        "mcp-name": "search_records",
+        // 冻结的「不接入」：这两个输入都不得改变预算。
+        "x-deadline": String(clientDeadline),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "search_records",
+          arguments: { search: "ethiopia" },
+          _meta: { ...modernEnvelope(), deadline: clientDeadline },
+        },
+      }),
+    });
+
+    const req = await online.next((f) => f.type === "req");
+    const deadline = req.deadline_ms as number;
+    // 服务端默认预算：有限、在未来约 15 秒——不是客户端给的过去时刻。
+    expect(Number.isFinite(deadline)).toBe(true);
+    expect(deadline).toBeGreaterThan(Date.now() + 14_000);
+    expect(deadline).toBeLessThan(Date.now() + 16_000);
+    expect(deadline).not.toBe(clientDeadline);
+
+    online.send({
+      v: 1,
+      type: "res",
+      id: req.id,
+      ts: Date.now(),
+      ok: true,
+      data: { items: [], total: 0, has_more: false },
+      meta: { duration_ms: 1, cached: false },
+    });
+    const res = await pending;
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      result: { isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(body.result.isError).toBeUndefined();
+  });
+
   it("设备离线（未连接）→ DEVICE_OFFLINE 工具结果（真实 forwarder 的判定）", async () => {
     const userId = await seedUser(lh, "mcp-offline");
     const device = await seedDevice(lh, userId);

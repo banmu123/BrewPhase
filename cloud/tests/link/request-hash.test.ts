@@ -3,11 +3,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson, computeRequestHash } from "../../src/link/request-hash.js";
-import { computeDeadline } from "../../src/link/forwarder.js";
 import {
   REMOTE_ERROR_CODES,
-  REMOTE_HARD_DEADLINE_MS,
-  REMOTE_TOOL_BUDGET_MS,
   REMOTE_TOOL_SCOPES,
   REMOTE_TOOLS,
   filterScopes,
@@ -118,29 +115,8 @@ describe("canonicalJson 的五条规则", () => {
   });
 });
 
-describe("deadline 预算（协议运行时 §7.2）", () => {
-  const now = 1_800_000_000_000;
-
-  it("默认 15 秒", () => {
-    expect(computeDeadline({ nowMs: now })).toBe(now + REMOTE_TOOL_BUDGET_MS);
-  });
-
-  it("硬上限 30 秒：工具预算被调大也压到 30 秒", () => {
-    expect(computeDeadline({ nowMs: now, toolBudgetMs: 120_000 })).toBe(now + REMOTE_HARD_DEADLINE_MS);
-  });
-
-  it("clientDeadline 只能收紧，不能延长", () => {
-    expect(computeDeadline({ nowMs: now, clientDeadline: now + 1_000 })).toBe(now + 1_000);
-    // 客户端的 60 秒不该让 Cloud 多等：仍然取 15 秒。
-    expect(computeDeadline({ nowMs: now, clientDeadline: now + 60_000 })).toBe(
-      now + REMOTE_TOOL_BUDGET_MS,
-    );
-  });
-
-  it("clientDeadline 早于现在 → 原样返回（调用方据此立刻超时）", () => {
-    expect(computeDeadline({ nowMs: now, clientDeadline: now - 5 })).toBe(now - 5);
-  });
-});
+// deadline 预算测试已迁至 compute-deadline.test.ts（Phase 3.3：预算语义与
+// 非有限值防御收拢到一个专组；本文件只保留请求指纹测试）。
 
 describe("工具面与 scope 映射", () => {
   it("8 个工具，且每个都有 scope 映射（没有漏项）", () => {

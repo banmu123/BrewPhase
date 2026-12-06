@@ -254,8 +254,23 @@ Cloud 侧等不到 ack，就会走 fail-closed **暂停该设备的全部 grant*
 | Desktop 执行 | 受 `deadline_ms` 约束 | 见 §7.3 的执行现实 |
 
 ```
-deadline_ms = min(now_epoch + tool_budget, now_epoch + 30_000, client_deadline)
+deadline_ms = min(now_epoch + tool_budget, now_epoch + 30_000 [, client_deadline])
 ```
+
+**MCP HTTP v1 不接受客户端自定义 deadline（Phase 3.3 冻结，方案③）**：
+
+- 不新增 `X-Deadline` / `X-Timeout` 之类的 HTTP Header，不读取客户端
+  `_meta.deadline`——客户端给的任何时间**不进入**上面的公式；
+  锁定的 `@modelcontextprotocol/server@2.4.0` 工具回调上下文也没有
+  deadline 字段，HTTP 断开信号走 `Request.signal → AbortSignal` 传播；
+- 服务端 15 秒默认预算、30 秒绝对硬上限由 Cloud 自管，任何注入的
+  内部预算参数也压不破 `now + 30_000`；
+- 内部调用方的 `clientDeadline`（`forwarder.ts`，当前生产恒不传）**只能
+  收紧**：有限值取 `max(now, min(budgeted, clientDeadline))`——更晚的值
+  不延长预算，已经过去的值 clamp 到 `now`（立即截止）；
+- **非有限值（NaN / ±Infinity）一律忽略**，退回服务端预算——`NaN` 的
+  `deadlineMono` 会让超时判断永远不成立（请求永不超时）；
+  服务端自己的 `nowMs` / 预算参数若非有限则直接 `RangeError`（fail-fast）。
 
 ### 7.3 执行现实：同步 handler 不可中断
 

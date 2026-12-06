@@ -60,7 +60,15 @@ export interface DispatchToolCallInput {
   grantId: string;
   tool: string;
   arguments: unknown;
-  /** 调用方（未来的 MCP HTTP 层）的截止时间（epoch 毫秒）。**只能收紧**。 */
+  /**
+   * 内部调用方的截止时间（epoch 毫秒）。**只能收紧**；非有限值
+   * （NaN / ±Infinity）一律忽略，退回服务端预算（见 `computeDeadline`）。
+   *
+   * **MCP HTTP v1 不传它**（Phase 3.3 冻结方案③）：HTTP 客户端的取消经
+   * `signal` 传播，预算由服务端 15s/30s 自管——SDK 2.4.0 的回调上下文没有
+   * deadline 字段，不为此引入自定义 Header 或 `_meta` 键。此字段保留给
+   * 未来的**内部**调用方。
+   */
   clientDeadline?: number;
   /** 调用方取消（HTTP 断开）。排队中则不发；已发出则尽力 cancel。 */
   signal?: AbortSignal;
@@ -250,6 +258,15 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
   const ackTimeoutMs = deps.ackTimeoutMs ?? REMOTE_GRANT_ACK_TIMEOUT_MS;
   const toolBudgetMs = deps.toolBudgetMs ?? REMOTE_TOOL_BUDGET_MS;
   const hardDeadlineMs = deps.hardDeadlineMs ?? REMOTE_HARD_DEADLINE_MS;
+  // 预算配置在构造期就完全确定（生产只走上面的常量默认值）：非有限值在这里
+  // fail-fast，不让它潜伏到第一次派发——那时 `deadlineMono` 会变成 NaN，
+  // 而 sweep 的 `nowMono >= NaN` 恒为 false，请求将永远等不到超时。
+  if (!Number.isFinite(toolBudgetMs)) {
+    throw new RangeError("createForwarder: toolBudgetMs must be a finite number");
+  }
+  if (!Number.isFinite(hardDeadlineMs)) {
+    throw new RangeError("createForwarder: hardDeadlineMs must be a finite number");
+  }
   const requests = deps.requests ?? createRequestRegistry();
   const logger = deps.logger;
 
@@ -1015,6 +1032,13 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
       hardDeadlineMs,
     });
     const deadlineMono = nowMono() + (deadlineMs - nowMs);
+    // 进入 RequestRegistry 之前的最后一道闸：`deadlineMono` 必须有限。
+    // sweep 的判据是 `nowMono >= deadlineMono`，NaN 会让它恒为 false——
+    // 一次 NaN 时钟就会造出「永不超时」的在途请求。computeDeadline 已保证
+    // `deadlineMs`/`nowMs` 有限，这里只兜住单调时钟本身（`nowMono`）。
+    if (!Number.isFinite(deadlineMono)) {
+      throw new RangeError("dispatchToolCall: monotonic clock is not finite");
+    }
 
     const requestHash = computeRequestHash({
       v: REMOTE_PROTOCOL_VERSION,
@@ -1237,12 +1261,28 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
  * 预算计算（协议运行时 §7.2）。
  *
  * ```
- * deadline_ms = min(now + toolBudget, now + 30_000, clientDeadline)
+ * deadline_ms = min(now + toolBudget, now + hardCap, now + 30_000)
+ *             = 上式与 clientDeadline 的更早者（仅当 clientDeadline 有限）
  * ```
  *
- * `clientDeadline` 只能**收紧**：调用方（未来的 MCP HTTP 层）给一个更早的
- * 截止时间是合理的（它的客户端在等），但给一个更晚的绝不意味着 Cloud 应该
- * 多等——那会让 Desktop 在一个早已没人等的请求上继续查库。
+ * 四条规则：
+ *
+ * 1. **服务端预算永远在**：默认 15 秒工具预算、30 秒绝对硬上限。即使内部
+ *    工具预算被调大、或注入了更大的 `hardDeadlineMs`，也压不破 `now + 30_000`；
+ * 2. **`clientDeadline` 只能收紧**：有限值取 `max(now, min(budgeted, client))`
+ *    ——更晚的值不延长预算（Cloud 不为一个已经没人等的请求多查库），已经
+ *    过去的值 clamp 到 `now`（立即截止，由下一次 sweep 结算）；
+ * 3. **非有限的 `clientDeadline` 一律忽略**：NaN / ±Infinity 是非法提示，
+ *    退回服务端预算——`Math.min(budgeted, NaN)` 会污染整个计算，而
+ *    `deadlineMono = NaN` 让超时判断永远不成立；
+ * 4. **服务端自己的输入 fail-fast**：`nowMs` / `toolBudgetMs` / `hardDeadlineMs`
+ *    非有限直接 `RangeError`——它们是时钟与配置，不是可忽略的提示，
+ *    静默回退只会把一个坏时钟藏到下一次派发。
+ *
+ * 最后还有一道 `Number.isFinite` 闸：`nowMs` 有限时第三项
+ * `now + 30_000` 必然有限，它保证预算和不会溢出成 `Infinity`
+ * （`Infinity` 的 `deadlineMono` 同样等于「永不超时」）——这道闸是留给
+ * 「30 秒常量将来被调大」的协议级改动的，不是当前可达路径。
  */
 export function computeDeadline(input: {
   nowMs: number;
@@ -1252,7 +1292,31 @@ export function computeDeadline(input: {
 }): number {
   const toolBudget = input.toolBudgetMs ?? REMOTE_TOOL_BUDGET_MS;
   const hardCap = input.hardDeadlineMs ?? REMOTE_HARD_DEADLINE_MS;
-  const budgeted = Math.min(input.nowMs + toolBudget, input.nowMs + hardCap);
-  if (input.clientDeadline === undefined) return budgeted;
-  return Math.min(budgeted, input.clientDeadline);
+  if (!Number.isFinite(input.nowMs)) {
+    throw new RangeError("computeDeadline: nowMs must be a finite number");
+  }
+  if (!Number.isFinite(toolBudget)) {
+    throw new RangeError("computeDeadline: toolBudgetMs must be a finite number");
+  }
+  if (!Number.isFinite(hardCap)) {
+    throw new RangeError("computeDeadline: hardDeadlineMs must be a finite number");
+  }
+  const nowMs = input.nowMs;
+  // `REMOTE_HARD_DEADLINE_MS` 作为第三项参与取小：注入更大的 hardCap 也不能
+  // 放行超过 30 秒的预算——「30 秒绝对上限」是协议事实，不是可调参数。
+  const budgeted = Math.min(nowMs + toolBudget, nowMs + hardCap, nowMs + REMOTE_HARD_DEADLINE_MS);
+
+  // clientDeadline 是**外部提示**：只接受有限值，且 clamp 进 [now, budgeted]。
+  const client = input.clientDeadline;
+  const deadline =
+    client !== undefined && Number.isFinite(client) ? Math.max(nowMs, Math.min(budgeted, client)) : budgeted;
+
+  if (!Number.isFinite(deadline)) {
+    // 当前「三项取小」结构下理论不可达：`nowMs` 有限时
+    // `nowMs + REMOTE_HARD_DEADLINE_MS` 必然有限（加一个远小于该量级 ulp
+    // 的数只会舍入、不会溢出）。保留这道闸是为了让「若将来 30 秒常量被
+    // 调大」这种协议级改动也不会静默放出一个 Infinity 截止时间。
+    throw new RangeError("computeDeadline: computed deadline is not finite");
+  }
+  return deadline;
 }
