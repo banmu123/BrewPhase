@@ -211,21 +211,45 @@ export interface GrantRevokeBatchEntry {
 }
 
 /**
+ * 批量撤销通知的**设备级**最大并发数（Phase 3.1.1）。
+ *
+ * 依据：`REMOTE_GRANT_ACK_TIMEOUT_MS = 3s` 是单条通知的最坏占用时长；
+ * 帧很小、`bumpGrantEpoch` 是不同行的 UPDATE，8 路并发不会给 WSS 或
+ * 数据库造成可观压力，却能把「N 台设备 × 3s」的串行最坏值压到
+ * `ceil(N/8) × 3s`。固定 worker 数——不是无限制 `Promise.all`。
+ */
+export const MAX_CONCURRENT_REVOKE_NOTIFY = 8;
+
+/**
  * 批量撤销同步：CIMD `client_id_mismatch` 这类**跨用户**批量撤销的提交后
- * 通知（Phase 3.1-D）。
+ * 通知（Phase 3.1-D；调度优化见 Phase 3.1.1）。
  *
- * ## 单连接查询，逐 grant 通知
+ * ## 调度模型：按设备分组 —— 组内串行，组间有界并发
  *
- * 一批撤销往往落在同一个用户（同一台设备）上：`inspectForwarder()` 只调
- * 一次，按 userId 建索引，之后每个 grant 各自走 `link.revokeGrant`——
- * 协议里 `grant_update` 本来就是按 grant 逐条发的，这里不为「省帧」发明
- * 批量帧。
+ * **同设备必须串行**，这是协议现实而非风格选择（`forwarder.ts` 实读结论）：
+ * - 每条连接只有**一个** `pendingAck` 槽（`sendGrantUpdateAndAwait`）。同一
+ *   连接上两条 `grant_update` 同时在途时，后一条会把前一条 resolve 成
+ *   `"offline"`（supersede）——并发即互相顶掉，两条都拿不到真实 ack。
+ * - `handleGrantAck` 按 `grant_epoch` 精确匹配；epoch 由
+ *   `bumpGrantEpoch` 递增，但**帧顺序**要靠 `serialize(deviceId)` 临界段
+ *   保证。Desktop 对 `<= 当前` 的帧一律丢弃，乱序 = 静默丢帧。
+ * - 因此本函数对同一 deviceId 的多条撤销**显式按输入顺序逐条 await**，
+ *   不依赖调用时机去碰 forwarder 的串行链。
  *
- * ## 错误隔离
+ * **不同设备可以并发**：连接、`pendingAck`、`serialize` 链都按 deviceId
+ * 独立；`syncLag` 是连接级状态且只在重新握手时重建，并发通知之间互不
+ * 可见——一台设备的 ack 超时（3s）只会占住一个 worker，不会拖住其他
+ * 设备的撤销通知。
  *
- * 任意单个 grant 的通知失败（抛错、设备无响应）**绝不**阻断其余 grant 的
- * 通知——一个设备卡住不能让其他用户的设备继续挂着已撤销的授权。每个条目
- * 独立 try/catch，失败折叠成该条目自己的 `failed` 结果。
+ * ## 结果与错误隔离
+ *
+ * - 返回数组**严格按输入顺序**（按 index 回填，与调度完成顺序无关）。
+ * - 每条 grant 独立 try/catch，失败折叠成该条目自己的 `failed` 结果，
+ *   绝不把异常伪装成成功，也绝不让单台设备的失败阻断其余条目。
+ * - 离线设备在分组阶段就地回填 `skipped_offline`，不进队列。
+ *
+ * **数据库撤销先于本函数，本函数的任何结果都不影响它**——`admitDispatch`
+ * 每次派发重读数据库，那才是最终安全边界。
  */
 export async function revokeGrantsFromOnlineDevices(
   ctx: AppContext,
@@ -255,25 +279,49 @@ export async function revokeGrantsFromOnlineDevices(
     }
   }
 
-  const entries: GrantRevokeBatchEntry[] = [];
-  for (const grant of grants) {
+  // 按 deviceId 分组（协议的串行单元是设备，不是用户），保留组内输入顺序。
+  const results: GrantRevokeBatchEntry[] = new Array(grants.length);
+  const groups = new Map<string, Array<{ index: number; grant: RevokedGrantRef }>>();
+  grants.forEach((grant, index) => {
     const deviceId = deviceByUser.get(grant.userId);
     if (!deviceId) {
-      entries.push({ ...grant, result: { status: "skipped_offline" } });
-      continue;
+      results[index] = { ...grant, result: { status: "skipped_offline" } };
+      return;
     }
-    try {
-      const outcome = await link.revokeGrant({ deviceId, grantId: grant.grantId, reason });
-      if (outcome.ok) {
-        entries.push({ ...grant, result: { status: "revoked", deviceId } });
-      } else if (outcome.reason === "not_installed") {
-        entries.push({ ...grant, result: { status: "not_installed", deviceId } });
-      } else {
-        entries.push({ ...grant, result: { status: "failed", reason: outcome.reason, deviceId } });
+    const bucket = groups.get(deviceId);
+    if (bucket) bucket.push({ index, grant });
+    else groups.set(deviceId, [{ index, grant }]);
+  });
+
+  // 组间有界并发：固定 worker 数的取号循环（cursor 递增是同步段，无竞态）。
+  // worker 只消费队列，不共享可变业务状态；组内异常已被 per-grant catch
+  // 吸收，worker 本身不会 reject。
+  const queue = [...groups.entries()];
+  let cursor = 0;
+  const runWorker = async (): Promise<void> => {
+    for (;;) {
+      const current = cursor;
+      cursor += 1;
+      const entry = queue[current];
+      if (!entry) return;
+      const [deviceId, bucket] = entry;
+      for (const { index, grant } of bucket) {
+        try {
+          const outcome = await link.revokeGrant({ deviceId, grantId: grant.grantId, reason });
+          if (outcome.ok) {
+            results[index] = { ...grant, result: { status: "revoked", deviceId } };
+          } else if (outcome.reason === "not_installed") {
+            results[index] = { ...grant, result: { status: "not_installed", deviceId } };
+          } else {
+            results[index] = { ...grant, result: { status: "failed", reason: outcome.reason, deviceId } };
+          }
+        } catch {
+          results[index] = { ...grant, result: { status: "failed", reason: "exception", deviceId } };
+        }
       }
-    } catch {
-      entries.push({ ...grant, result: { status: "failed", reason: "exception", deviceId } });
     }
-  }
-  return entries;
+  };
+  const workerCount = Math.min(MAX_CONCURRENT_REVOKE_NOTIFY, queue.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
 }
