@@ -325,3 +325,62 @@ describe("按连接拒绝「尚未写出」的请求", () => {
     });
   });
 });
+
+describe("settledIds 512 环形窗口（P2-2 行为固化）", () => {
+  it("窗口内重复 res 识别为已结算；超 512 后最早的 id 被淘汰、pending 不受影响、计数归零", () => {
+    const registry = createRequestRegistry();
+
+    // 先挂一条**未结算**的 pending：验证窗口滚动对未结算请求零影响。
+    // 连接/设备上限是 2，所以它占一个槽位后，循环里每次只再占一个（随占随还）。
+    const pending = reserve(registry, { deliveryId: "req_pending" }) as { entry: PendingRequest };
+    expect(pending.entry.state).toBe("sent");
+
+    // 结算 513 条：第 513 条入窗时，最早的 req_w0 被挤出（窗口 = 512）。
+    // 每条都立即 settle（槽位随占随还），并在循环里验证「不出现重复 settle」。
+    let firstEntry: PendingRequest | undefined;
+    for (let i = 0; i < 513; i += 1) {
+      const reserved = reserve(registry, { deliveryId: `req_w${i}` }) as { entry: PendingRequest };
+      if (i === 0) firstEntry = reserved.entry;
+      expect(reserved.entry.state).toBe("sent");
+      expect(
+        registry.settle(reserved.entry, { ok: true, data: i, meta: { duration_ms: 1, cached: false } }),
+      ).toBe(true);
+      // 5) 同一条目重复 settle 一律 false：先到者赢，计数不会二次下降。
+      expect(
+        registry.settle(reserved.entry, { ok: true, data: -i, meta: { duration_ms: 2, cached: false } }),
+      ).toBe(false);
+      expect(registry.counts().pending).toBeLessThanOrEqual(2);
+    }
+
+    // 1) 窗口内的已结算 ID 被正确识别为重复（forwarder 据此区分 duplicate / unknown）
+    expect(registry.isSettled("req_w1")).toBe(true);
+    expect(registry.isSettled("req_w100")).toBe(true);
+    expect(registry.isSettled("req_w512")).toBe(true);
+
+    // 2) 超过 512 条之后，最早的 settled ID 被淘汰
+    expect(registry.isSettled("req_w0")).toBe(false);
+
+    // 3) 被淘汰的旧 ID 再次到达 = 未知 ID：不再被识别为 settled
+    expect(registry.get("req_w0")).toBeUndefined();
+
+    // 4) 未结算的 pending 请求不受窗口影响
+    expect(registry.isSettled("req_pending")).toBe(false);
+    expect(registry.get("req_pending")).toBeDefined();
+    expect(registry.counts()).toMatchObject({ pending: 1, queued: 0 });
+
+    // 7) 迟到 res 不会让已经结束的请求重新变为有效：
+    //    条目已摘表 → settle 返回 false；被淘汰 → isSettled 仍为 false（不复活）。
+    expect(firstEntry).toBeDefined();
+    expect(
+      registry.settle(firstEntry!, { ok: true, data: "late", meta: { duration_ms: 3, cached: false } }),
+    ).toBe(false);
+    expect(registry.isSettled("req_w0")).toBe(false);
+    expect(registry.get("req_w0")).toBeUndefined();
+
+    // 6) pending 正常结算后，全部计数归零
+    expect(
+      registry.settle(pending.entry, { ok: true, data: "done", meta: { duration_ms: 1, cached: false } }),
+    ).toBe(true);
+    expect(registry.counts()).toMatchObject({ user: 0, device: 0, connection: 0, pending: 0, queued: 0 });
+  });
+});

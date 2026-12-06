@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openDatabase, type DatabaseHandle } from '../../src/main/database/client'
 import { ApplicationEvents } from '../../src/main/application/events/application-events'
 import { RecordService } from '../../src/main/application/records/record-service'
@@ -24,7 +24,56 @@ import { startMockGateway, publicKeyOf, MOCK_DEVICE_TOKEN, type MockGateway } fr
 import { testWebSocketFactory, type TestWebSocket } from '../helpers/ws-client'
 import type { WebSocketFactory } from '../../src/main/remote/link-client'
 import { buildStatus, createLinkState } from '../../src/main/remote/link-state'
-import { REMOTE_CHANNELS, type RemoteGrant } from '../../src/shared/contracts/remote'
+import { REMOTE_CACHE_TTL_MS, REMOTE_CHANNELS, type RemoteGrant } from '../../src/shared/contracts/remote'
+
+/**
+ * P2-1 故障注入：在「依赖注入 / 现有 mock 机制」的边界上制造同步异常。
+ *
+ * - `execute`：让 `executeTool` 抛一次——此时 `beginInflight` 已完成，
+ *   异常发生在占位之后（准入链第 11 步），用于验证占位收敛；
+ * - `lookup`：让准入链第 4 步的 `lookupGrant` 抛一次——此时还没查缓存，
+ *   用于验证「异常兜底不删既有 done 结果」。
+ *
+ * 标志位用完自动复位，`beforeEach` 再兜底清零，避免失败用例把故障泄漏给
+ * 后续用例。`marker` 是必须**不出现**在任何 res 帧与日志里的异常文本。
+ */
+const faultState = vi.hoisted(() => ({
+  execute: false,
+  lookup: false,
+  marker: 'SECRET_internal_fault_marker_9f2b'
+}))
+
+vi.mock('../../src/main/application/mcp-tools/tool-executor', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../src/main/application/mcp-tools/tool-executor')>()
+  return {
+    ...actual,
+    executeTool: ((...args: Parameters<typeof actual.executeTool>) => {
+      if (faultState.execute) {
+        faultState.execute = false
+        throw new Error(faultState.marker)
+      }
+      return actual.executeTool(...args)
+    }) as typeof actual.executeTool
+  }
+})
+
+vi.mock('../../src/main/remote/grant-context', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/main/remote/grant-context')>()
+  return {
+    ...actual,
+    lookupGrant: ((
+      state: Parameters<typeof actual.lookupGrant>[0],
+      ctx: Parameters<typeof actual.lookupGrant>[1]
+    ) => {
+      if (faultState.lookup) {
+        faultState.lookup = false
+        throw new Error(faultState.marker)
+      }
+      return actual.lookupGrant(state, ctx)
+    }) as typeof actual.lookupGrant
+  }
+})
 
 /**
  * RemoteService 端到端。
@@ -96,6 +145,9 @@ beforeEach(async () => {
   currentUserId = USER
   gateway = null
   service = null
+  // 故障注入不跨用例泄漏（失败用例可能没消费掉标志位）。
+  faultState.execute = false
+  faultState.lookup = false
 })
 
 afterEach(async () => {
@@ -161,6 +213,8 @@ function makeService(overrides: {
    * 起始为 null 来假装测过。
    */
   webSocketFactory?: WebSocketFactory
+  /** 覆盖调试日志（默认丢弃；cancel 诊断事件与异常兜底日志的断言用）。 */
+  log?: (line: string) => void
 } = {}): RemoteService {
   return createRemoteService({
     db: handle.db,
@@ -174,7 +228,7 @@ function makeService(overrides: {
     webSocketFactory: overrides.webSocketFactory ?? testWebSocketFactory,
     clientVersion: '0.1.4-test',
     onChanged: overrides.onChanged as never,
-    log: () => undefined
+    log: overrides.log ?? (() => undefined)
   })
 }
 
@@ -1232,5 +1286,408 @@ describe('lastError 生命周期（R1 可观测性）', () => {
         audit: { consecutiveFailures: 0, totalFailures: 0, lastFailureAt: null }
       }).lastError
     ).toBeNull()
+  })
+})
+
+// MARK: - cancel 帧（P1-4：v1 语义 = 状态零变化的知情通知）
+
+describe('cancel 帧（P1-4）', () => {
+  let logs: string[] = []
+
+  async function bootstrap() {
+    logs = []
+    gateway = await startMockGateway({
+      grants: [
+        {
+          grantCtx: 'gc_a',
+          grantId: 'grt_a',
+          clientId: 'chatgpt',
+          clientName: 'ChatGPT',
+          scopes: ['records:read', 'tags:read', 'coffee:read', 'canvas:read'],
+          boundUserId: USER,
+          epoch: 1
+        }
+      ],
+      allowedTools: ALL_TOOLS,
+      grantEpoch: 5
+    })
+    gatewayUrl = gateway!.url
+    const seeded = await seedDevice()
+    await enableSwitch(seeded.paths)
+    service = makeService({ log: (line) => logs.push(line) })
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+    return seeded
+  }
+
+  it('测试1：合法 req 完成后收到 cancel → 缓存条目数量与状态零变化', async () => {
+    await bootstrap()
+    gateway!.sendReq({
+      id: 'req-c1',
+      tool: 'list_beans',
+      args: {},
+      grantCtx: 'gc_a',
+      requestHash: computeRequestHash({ v: 1, tool: 'list_beans', arguments: {} })
+    })
+    const first = await gateway!.waitForRes('req-c1')
+    expect(first.ok).toBe(true)
+    // done 结果已入缓存
+    expect(service!.diagnose().cacheEntries).toBe(1)
+    expect(service!.diagnose().inflight).toBe(0)
+
+    gateway!.sendCancel('req-c1')
+    // 先证明 cancel **已被处理**（稳定诊断事件），再断言状态零变化——
+    // 否则「还没处理到」也会让缓存断言碰巧通过。
+    await waitFor(() => logs.join('\n').includes('remote_cancel_ignored_sync_handler'))
+
+    expect(service!.diagnose().cacheEntries).toBe(1)
+    expect(service!.diagnose().inflight).toBe(0)
+    expect(service!.status().grants).toHaveLength(1)
+    expect(service!.status().linkState).toBe('online')
+    expect(service!.diagnose().lastCloseCode).toBeNull()
+  })
+
+  it('测试2：cancel 后同 grant_ctx + delivery_id + request_hash 重投 → cached 回放，executeTool 不再执行', async () => {
+    await bootstrap()
+    let calls = 0
+    // 必须带上 this 绑定：searchForMcp 是原型方法（内部用 this.db），
+    // 裸调用会让 this 变 undefined，异常被执行器吞成 INTERNAL_ERROR。
+    const original = services.records.searchForMcp.bind(services.records)
+    services.records.searchForMcp = ((input) => {
+      calls += 1
+      return original(input)
+    }) as typeof services.records.searchForMcp
+    try {
+      const args = {}
+      const hash = computeRequestHash({ v: 1, tool: 'search_records', arguments: args })
+      gateway!.sendReq({ id: 'req-c2', tool: 'search_records', args, grantCtx: 'gc_a', requestHash: hash })
+      const first = await gateway!.waitForRes('req-c2')
+      expect(first.ok).toBe(true)
+      expect(calls).toBe(1)
+
+      gateway!.sendCancel('req-c2')
+      await waitFor(() => logs.join('\n').includes('remote_cancel_ignored_sync_handler'))
+
+      gateway!.sendReq({ id: 'req-c2', tool: 'search_records', args, grantCtx: 'gc_a', requestHash: hash })
+      await waitFor(() => gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-c2').length >= 2)
+      const results = gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-c2')
+      expect(results[1].ok).toBe(true)
+      expect(results[1].meta).toMatchObject({ cached: true })
+      // cancel 绝不能把 done 清掉——否则这次重投会重新执行（calls 变 2）。
+      expect(calls).toBe(1)
+    } finally {
+      services.records.searchForMcp = original
+    }
+  })
+
+  it('测试3：cancel 不使已有 done 结果失效——条目数不变、回放数据一致', async () => {
+    await bootstrap()
+    const args = {}
+    const hash = computeRequestHash({ v: 1, tool: 'search_records', arguments: args })
+    gateway!.sendReq({ id: 'req-c3', tool: 'search_records', args, grantCtx: 'gc_a', requestHash: hash })
+    const first = await gateway!.waitForRes('req-c3')
+    expect(first.ok).toBe(true)
+    const originalData = first.data
+
+    gateway!.sendCancel('req-c3')
+    await waitFor(() => logs.join('\n').includes('remote_cancel_ignored_sync_handler'))
+
+    // done 结果没有被删（条目数不变），也没有失效（回放数据逐字段一致）
+    expect(service!.diagnose().cacheEntries).toBe(1)
+    expect(service!.diagnose().inflight).toBe(0)
+
+    gateway!.sendReq({ id: 'req-c3', tool: 'search_records', args, grantCtx: 'gc_a', requestHash: hash })
+    await waitFor(() => gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-c3').length >= 2)
+    const results = gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-c3')
+    expect(results[1].meta).toMatchObject({ cached: true })
+    expect(results[1].data).toEqual(originalData)
+  })
+
+  it('测试4：相同 delivery_id 但 request_hash 不同 → PROTOCOL_VIOLATION，不覆盖原缓存', async () => {
+    await bootstrap()
+    const argsA = {}
+    const hashA = computeRequestHash({ v: 1, tool: 'search_records', arguments: argsA })
+    gateway!.sendReq({ id: 'req-c4', tool: 'search_records', args: argsA, grantCtx: 'gc_a', requestHash: hashA })
+    const first = await gateway!.waitForRes('req-c4')
+    expect(first.ok).toBe(true)
+
+    gateway!.sendCancel('req-c4')
+    await waitFor(() => logs.join('\n').includes('remote_cancel_ignored_sync_handler'))
+
+    // 换内容不换 id：缓存里是 hashA，这次带 hashB → 协议拒绝（ST-6）
+    const argsB = { limit: 5 }
+    const hashB = computeRequestHash({ v: 1, tool: 'search_records', arguments: argsB })
+    gateway!.sendReq({ id: 'req-c4', tool: 'search_records', args: argsB, grantCtx: 'gc_a', requestHash: hashB })
+    await waitFor(() => gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-c4').length >= 2)
+    const afterReject = gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-c4')
+    expect(afterReject[1].ok).toBe(false)
+    expect((afterReject[1].error as { code: string }).code).toBe('PROTOCOL_VIOLATION')
+
+    // 原缓存未被覆盖：换回原 hash 仍回放**原始**数据
+    gateway!.sendReq({ id: 'req-c4', tool: 'search_records', args: argsA, grantCtx: 'gc_a', requestHash: hashA })
+    await waitFor(() => gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-c4').length >= 3)
+    const all = gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-c4')
+    expect(all[2].meta).toMatchObject({ cached: true })
+    expect(all[2].data).toEqual(first.data)
+    expect(service!.diagnose().cacheEntries).toBe(1)
+  })
+
+  it('测试5：非法 cancel 帧不影响连接状态，后续 req 正常', async () => {
+    await bootstrap()
+    // 缺 id：strict schema 拒绝；id 类型错：同样拒绝。两者都不得扰动连接。
+    gateway!.send({ v: 1, type: 'cancel', ts: Date.now() })
+    gateway!.send({ v: 1, type: 'cancel', ts: Date.now(), id: 123 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+
+    expect(logs.join('\n')).toContain('malformed cancel ignored')
+    expect(service!.status().linkState).toBe('online')
+    expect(service!.diagnose().socketOpen).toBe(true)
+    expect(service!.diagnose().lastCloseCode).toBeNull()
+
+    gateway!.sendReq({
+      id: 'req-c5',
+      tool: 'list_beans',
+      args: {},
+      grantCtx: 'gc_a',
+      requestHash: computeRequestHash({ v: 1, tool: 'list_beans', arguments: {} })
+    })
+    const res = await gateway!.waitForRes('req-c5')
+    expect(res.ok).toBe(true)
+  })
+})
+
+// MARK: - handleReq 顶层异常兜底（P2-1）
+
+describe('handleReq 顶层异常兜底（P2-1）', () => {
+  let logs: string[] = []
+
+  async function bootstrap() {
+    logs = []
+    gateway = await startMockGateway({
+      grants: [
+        {
+          grantCtx: 'gc_a',
+          grantId: 'grt_a',
+          clientId: 'chatgpt',
+          clientName: 'ChatGPT',
+          scopes: ['records:read', 'tags:read', 'coffee:read', 'canvas:read'],
+          boundUserId: USER,
+          epoch: 1
+        }
+      ],
+      allowedTools: ALL_TOOLS,
+      grantEpoch: 5
+    })
+    gatewayUrl = gateway!.url
+    const seeded = await seedDevice()
+    await enableSwitch(seeded.paths)
+    service = makeService({ log: (line) => logs.push(line) })
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+    return seeded
+  }
+
+  const hashOf = (tool: string, args: unknown) => computeRequestHash({ v: 1, tool, arguments: args })
+
+  it('A. 请求处理期间发生异常 → 返回 INTERNAL_ERROR + 固定安全文案', async () => {
+    await bootstrap()
+    faultState.execute = true
+    gateway!.sendReq({ id: 'req-f-a', tool: 'list_beans', args: {}, grantCtx: 'gc_a', requestHash: hashOf('list_beans', {}) })
+    const res = await gateway!.waitForRes('req-f-a')
+    expect(res.ok).toBe(false)
+    expect((res.error as { code: string }).code).toBe('INTERNAL_ERROR')
+    // 固定安全文案：与 remoteMessageFor 的 INTERNAL_ERROR 口径一致
+    expect((res.error as { message: string }).message).toBe(
+      'An unexpected error occurred while processing the request.'
+    )
+    expect((res.error as { retryable: boolean }).retryable).toBe(false)
+    // 故障只注入一次（标志位自复位），后续请求恢复常态
+    expect(faultState.execute).toBe(false)
+  })
+
+  it('B. 异常内容不出现在 res 帧与普通日志中', async () => {
+    await bootstrap()
+    faultState.execute = true
+    gateway!.sendReq({ id: 'req-f-b', tool: 'list_beans', args: {}, grantCtx: 'gc_a', requestHash: hashOf('list_beans', {}) })
+    const res = await gateway!.waitForRes('req-f-b')
+    expect(res.ok).toBe(false)
+
+    // 任何出站帧都不含异常文本
+    expect(JSON.stringify(gateway!.received)).not.toContain(faultState.marker)
+    // 普通日志也不含异常文本——但兜底事件本身必须可观测
+    expect(logs.join('\n')).not.toContain(faultState.marker)
+    expect(logs.join('\n')).toContain('replying INTERNAL_ERROR')
+    expect(logs.join('\n')).not.toContain('SECRET_internal_fault')
+  })
+
+  it('C. 异常不会导致 WebSocket 连接被错误关闭', async () => {
+    await bootstrap()
+    faultState.execute = true
+    gateway!.sendReq({ id: 'req-f-c', tool: 'list_beans', args: {}, grantCtx: 'gc_a', requestHash: hashOf('list_beans', {}) })
+    const res = await gateway!.waitForRes('req-f-c')
+    expect(res.ok).toBe(false)
+
+    // 给足时间让任何迟到的 close 回调落地
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(service!.status().linkState).toBe('online')
+    expect(service!.diagnose().socketOpen).toBe(true)
+    expect(service!.diagnose().lastCloseCode).toBeNull()
+    // 授权状态不受影响
+    expect(service!.status().grants).toHaveLength(1)
+  })
+
+  it('D. 异常后后续正常 req 仍能执行', async () => {
+    await bootstrap()
+    faultState.execute = true
+    gateway!.sendReq({ id: 'req-f-d1', tool: 'list_beans', args: {}, grantCtx: 'gc_a', requestHash: hashOf('list_beans', {}) })
+    const faulted = await gateway!.waitForRes('req-f-d1')
+    expect(faulted.ok).toBe(false)
+
+    gateway!.sendReq({ id: 'req-f-d2', tool: 'list_beans', args: {}, grantCtx: 'gc_a', requestHash: hashOf('list_beans', {}) })
+    const next = await gateway!.waitForRes('req-f-d2')
+    expect(next.ok).toBe(true)
+  })
+
+  it('E. 缓存状态不损坏：未完成占位被收敛，同 delivery_id 重投可重新执行', async () => {
+    await bootstrap()
+    const args = {}
+    const hash = hashOf('list_beans', args)
+    // 异常发生在 beginInflight 之后（executeTool 抛出）
+    faultState.execute = true
+    gateway!.sendReq({ id: 'req-f-e', tool: 'list_beans', args, grantCtx: 'gc_a', requestHash: hash })
+    const faulted = await gateway!.waitForRes('req-f-e')
+    expect(faulted.ok).toBe(false)
+
+    // 占位必须被清掉：不滞留（否则同 id 此后一直被当成「正在执行」而拒绝）
+    expect(service!.diagnose().cacheEntries).toBe(0)
+    expect(service!.diagnose().inflight).toBe(0)
+
+    // 同 delivery_id 重投：收敛正确则重新执行；占位滞留则会 PROTOCOL_VIOLATION
+    gateway!.sendReq({ id: 'req-f-e', tool: 'list_beans', args, grantCtx: 'gc_a', requestHash: hash })
+    await waitFor(() => gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-f-e').length >= 2)
+    const results = gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-f-e')
+    expect(results[1].ok).toBe(true)
+    expect(results[1].meta).toMatchObject({ cached: false })
+    expect(service!.diagnose().cacheEntries).toBe(1)
+    expect(service!.diagnose().inflight).toBe(0)
+  })
+
+  it('F. 异常兜底不产生未处理的 Promise rejection', async () => {
+    await bootstrap()
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason)
+    }
+    process.on('unhandledRejection', onRejection)
+    try {
+      faultState.execute = true
+      gateway!.sendReq({ id: 'req-f-f', tool: 'list_beans', args: {}, grantCtx: 'gc_a', requestHash: hashOf('list_beans', {}) })
+      const res = await gateway!.waitForRes('req-f-f')
+      expect(res.ok).toBe(false)
+      // 给足事件循环轮次，让潜在的 rejection 有机会浮出
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(rejections).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onRejection)
+      faultState.execute = false
+    }
+  })
+
+  it('G. 同一个 delivery_id 的异常兜底不丢既有 done 结果', async () => {
+    await bootstrap()
+    const args = {}
+    const hash = hashOf('list_beans', args)
+    // 1) 先成功一次 → done 入缓存
+    gateway!.sendReq({ id: 'req-f-g', tool: 'list_beans', args, grantCtx: 'gc_a', requestHash: hash })
+    const first = await gateway!.waitForRes('req-f-g')
+    expect(first.ok).toBe(true)
+    expect(service!.diagnose().cacheEntries).toBe(1)
+
+    // 2) 同 delivery_id 的下一次投递在**查缓存之前**的准入链上抛异常
+    //    （lookupGrant 是缓存查询前最后一个可注入的依赖边界）
+    faultState.lookup = true
+    gateway!.sendReq({ id: 'req-f-g', tool: 'list_beans', args, grantCtx: 'gc_a', requestHash: hash })
+    await waitFor(() => gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-f-g').length >= 2)
+    const afterFault = gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-f-g')
+    expect(afterFault[1].ok).toBe(false)
+    expect((afterFault[1].error as { code: string }).code).toBe('INTERNAL_ERROR')
+
+    // 既有 done 结果没有被异常兜底清掉
+    expect(service!.diagnose().cacheEntries).toBe(1)
+    expect(service!.diagnose().inflight).toBe(0)
+
+    // 3) 再投递 → 仍回放原结果（没被重新执行、没被覆盖）
+    gateway!.sendReq({ id: 'req-f-g', tool: 'list_beans', args, grantCtx: 'gc_a', requestHash: hash })
+    await waitFor(() => gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-f-g').length >= 3)
+    const all = gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-f-g')
+    expect(all[2].meta).toMatchObject({ cached: true })
+    expect(all[2].data).toEqual(first.data)
+    expect(service!.diagnose().cacheEntries).toBe(1)
+  })
+})
+
+// MARK: - ResultCache TTL 生产接线（P1-5）
+
+describe('ResultCache TTL 生产接线（P1-5）', () => {
+  it('health 看门狗在正常连接期间触发 sweep：过期条目被清掉，连接与回放语义不受影响', async () => {
+    gateway = await startMockGateway({
+      grants: [
+        {
+          grantCtx: 'gc_a',
+          grantId: 'grt_a',
+          clientId: 'chatgpt',
+          clientName: 'ChatGPT',
+          scopes: ['records:read', 'tags:read', 'coffee:read', 'canvas:read'],
+          boundUserId: USER,
+          epoch: 1
+        }
+      ],
+      allowedTools: ALL_TOOLS,
+      grantEpoch: 5,
+      heartbeatMs: 200,
+      // 失联判定给足余量：拨快 monotonic 时钟会放大 staleMs，而这里要验证的
+      // 是 sweep，不是心跳（看门狗节拍 = max(1s, min(heartbeatMs, 5s)) = 1s）。
+      idleTimeoutMs: 600_000
+    })
+    gatewayUrl = gateway!.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+    service = makeService()
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+
+    const args = {}
+    const hash = computeRequestHash({ v: 1, tool: 'list_beans', arguments: args })
+    gateway!.sendReq({ id: 'req-ttl', tool: 'list_beans', args, grantCtx: 'gc_a', requestHash: hash })
+    const first = await gateway!.waitForRes('req-ttl')
+    expect(first.ok).toBe(true)
+    expect(service!.diagnose().cacheEntries).toBe(1)
+
+    // 把 monotonic 时钟拨快超过 TTL：看门狗的下一拍 `cache.sweep(performance.now())`
+    // 就是唯一可能的清除者（不断线、不撤 grant、不清缓存、不触上限）。
+    // 等待窗口结束立刻还原，不影响其它用例的时间基准。
+    const ownBefore = Object.getOwnPropertyDescriptor(performance, 'now')
+    const realNow = performance.now.bind(performance)
+    const perf = performance as { now: () => number }
+    perf.now = () => realNow() + REMOTE_CACHE_TTL_MS + 5_000
+    try {
+      await waitFor(() => service!.diagnose().cacheEntries === 0, 5_000)
+    } finally {
+      if (ownBefore) Object.defineProperty(performance, 'now', ownBefore)
+      else delete (performance as { now?: unknown }).now
+    }
+
+    // sweep 不伤害连接：状态机、心跳判定都还正常
+    expect(service!.status().linkState).toBe('online')
+    expect(service!.diagnose().socketOpen).toBe(true)
+    expect(service!.diagnose().lastCloseCode).toBeNull()
+
+    // TTL 清掉之后，同 delivery_id 重投会重新执行（回放不再依赖过期结果）
+    gateway!.sendReq({ id: 'req-ttl', tool: 'list_beans', args, grantCtx: 'gc_a', requestHash: hash })
+    await waitFor(() => gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-ttl').length >= 2)
+    const results = gateway!.received.filter((f) => f.type === 'res' && f.id === 'req-ttl')
+    expect(results[1].ok).toBe(true)
+    expect(results[1].meta).toMatchObject({ cached: false })
+    expect(service!.diagnose().cacheEntries).toBe(1)
   })
 })

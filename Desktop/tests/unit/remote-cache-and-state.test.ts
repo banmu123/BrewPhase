@@ -157,6 +157,110 @@ describe('结果缓存：清理时机', () => {
   })
 })
 
+describe('ResultCache TTL sweep（P1-5：生产接线的行为契约）', () => {
+  it('inflight 占位按 startedAtMono 到期被清（异常滞留的时间兜底）', () => {
+    const cache = createResultCache({ ttlMs: 100 })
+    const key = cacheKey('gc_a', 'r1')
+    expect(cache.beginInflight(key, 'h')).toBe(true)
+
+    cache.sweep(performance.now() + 101)
+    expect(cache.get(key)).toBeUndefined()
+    expect(cache.snapshot().inflight).toBe(0)
+  })
+
+  it('未到期的 inflight 占位不被清扫（执行中不会被误删）', () => {
+    const cache = createResultCache({ ttlMs: 10_000 })
+    const key = cacheKey('gc_a', 'r1')
+    cache.beginInflight(key, 'h')
+    cache.sweep(performance.now() + 50)
+    expect(cache.get(key)?.state).toBe('inflight')
+  })
+
+  it('TTL 清理之后同 delivery_id 重投：可重新占位、重新落结果（不会卡死）', () => {
+    const cache = createResultCache({ ttlMs: 100 })
+    const key = cacheKey('gc_a', 'r1')
+    cache.beginInflight(key, 'h1')
+    cache.put(key, { requestHash: 'h1', ok: true, data: { v: 1 }, completedAtMono: 0, durationMs: 1 })
+
+    cache.sweep(1_000) // 0 → 1000 超过 TTL
+    expect(cache.get(key)).toBeUndefined()
+
+    // 重投：若旧占位还在，beginInflight 会返回 false（协议拒绝）
+    expect(cache.beginInflight(key, 'h1')).toBe(true)
+    cache.put(key, { requestHash: 'h1', ok: true, data: { v: 2 }, completedAtMono: 1_000, durationMs: 1 })
+    expect(cache.get(key)).toMatchObject({ state: 'done', data: { v: 2 } })
+  })
+
+  it('sweep 不破坏未过期条目的回放数据（逐字段等价）', () => {
+    const cache = createResultCache({ ttlMs: 60_000 })
+    const key = cacheKey('gc_a', 'r1')
+    cache.beginInflight(key, 'sha256:aa')
+    cache.put(key, {
+      requestHash: 'sha256:aa',
+      ok: true,
+      data: { items: [1, 2, 3] },
+      completedAtMono: 1_000,
+      durationMs: 7
+    })
+
+    cache.sweep(1_500) // 未过期
+    expect(cache.get(key)).toMatchObject({
+      state: 'done',
+      requestHash: 'sha256:aa',
+      ok: true,
+      data: { items: [1, 2, 3] },
+      durationMs: 7
+    })
+  })
+
+  it('LRU 顺序：命中把条目移到最新，淘汰时最久未用的先走', () => {
+    const cache = createResultCache({ maxEntries: 3 })
+    for (const id of ['r1', 'r2', 'r3']) {
+      cache.put(cacheKey('gc_a', id), { requestHash: 'h', ok: true, data: id, completedAtMono: 0, durationMs: 1 })
+    }
+    // 命中 r1 → r1 变成最新；再插入 r4 → 淘汰的应是 r2（最久未用），不是 r1
+    expect(cache.get(cacheKey('gc_a', 'r1'))?.state).toBe('done')
+    cache.put(cacheKey('gc_a', 'r4'), { requestHash: 'h', ok: true, data: 'r4', completedAtMono: 0, durationMs: 1 })
+
+    expect(cache.get(cacheKey('gc_a', 'r1'))?.state).toBe('done')
+    expect(cache.get(cacheKey('gc_a', 'r2'))).toBeUndefined()
+    expect(cache.get(cacheKey('gc_a', 'r4'))?.state).toBe('done')
+  })
+
+  it('sweep 之后 dropGrantContext / clear 的行为仍然正确', () => {
+    const cache = createResultCache({ ttlMs: 100 })
+    cache.put(cacheKey('gc_a', 'old'), { requestHash: 'h', ok: true, data: 1, completedAtMono: 0, durationMs: 1 })
+    cache.put(cacheKey('gc_a', 'new'), { requestHash: 'h', ok: true, data: 2, completedAtMono: 990, durationMs: 1 })
+    cache.put(cacheKey('gc_b', 'new'), { requestHash: 'h', ok: true, data: 3, completedAtMono: 990, durationMs: 1 })
+
+    cache.sweep(1_000) // 只有 gc_a/old 过期（1000 - 0 > 100）
+    expect(cache.dropGrantContext('gc_a')).toBe(1) // 只剩 gc_a/new
+    expect(cache.get(cacheKey('gc_b', 'new'))?.state).toBe('done')
+
+    cache.clear()
+    expect(cache.snapshot()).toEqual({ entries: 0, bytes: 0, inflight: 0 })
+  })
+
+  it('条数与字节双上限在 sweep 之后仍然生效', () => {
+    const cache = createResultCache({ ttlMs: 60_000, maxEntries: 2, maxBytes: 4_096 })
+    cache.sweep(performance.now() + 1) // 先扫一次，不改变任何策略
+    for (const id of ['r1', 'r2', 'r3']) {
+      cache.put(cacheKey('gc_a', id), { requestHash: 'h', ok: true, data: id, completedAtMono: 0, durationMs: 1 })
+    }
+    expect(cache.snapshot().entries).toBe(2)
+    expect(cache.get(cacheKey('gc_a', 'r1'))).toBeUndefined()
+
+    cache.put(cacheKey('gc_a', 'big'), {
+      requestHash: 'h',
+      ok: true,
+      data: 'x'.repeat(1000),
+      completedAtMono: 0,
+      durationMs: 1
+    })
+    expect(cache.snapshot().bytes).toBeLessThanOrEqual(4_096)
+  })
+})
+
 describe('退避（协议 §10.1）', () => {
   it('首次重连延迟落在 [500, 1000] ms 区间（抖动后）', () => {
     for (const r of [0, 0.25, 0.5, 0.75, 1]) {

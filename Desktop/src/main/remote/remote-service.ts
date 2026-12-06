@@ -75,7 +75,7 @@ import {
   type LinkState
 } from './link-state'
 import { backoffDelayMs, shouldResetBackoff } from './reconnect'
-import { createResultCache, type ResultCache } from './result-cache'
+import { cacheKey, createResultCache, type ResultCache } from './result-cache'
 import { createRequestHandler, writeRemoteAudit } from './request-handler'
 import { effectiveScopes, effectiveTools, isRemoteTool } from './remote-policy'
 import type { DeviceClaimResult, DeviceRegistrar, DeviceRegistrarFactory } from './registration'
@@ -1178,7 +1178,46 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       dropConnection(4009, 'protocol violation')
       return
     }
-    const outcome = handleRequest(parsed.data)
+    // ---- 顶层异常兜底（P2-1）----
+    //
+    // `handleRequest` 的业务错误都以结果返回，但整条同步链上仍可能出现未捕获
+    // 异常（依赖注入、缓存、未来 handler 改动）。它一旦冒泡就会穿到
+    // `link-client.ts` 的 `onmessage`（那里没有 catch），后果是：Cloud 收不到
+    // 任何 res、只能干等到 deadline，异常文本还可能进日志。这里统一收敛成
+    // 一条固定文案的 `INTERNAL_ERROR`：连接不断、授权状态不动、后续请求不受影响。
+    const startedMono = performance.now()
+    let outcome: ReturnType<typeof handleRequest>
+    try {
+      outcome = handleRequest(parsed.data)
+    } catch {
+      // **不打印异常对象**：SQL 片段、绝对路径、堆栈一律不进日志，也不进 res
+      // （安全运维 §6.5.4.1 的日志纪律；与 `remoteMessageFor` 的口径一致）。
+      log(`[remote] request handler threw; replying INTERNAL_ERROR (id=${parsed.data.id})`)
+      // 缓存收敛：**只清本次未完成的 inflight 占位**，绝不无条件 `cache.drop`。
+      //
+      // - 占位滞留的代价：同一 `delivery_id` 此后一直被当成「正在执行」而拒绝，
+      //   直到断线才恢复——所以异常在 `beginInflight` 之后时要清掉它；
+      // - 但若该键已有 done 结果（异常发生在查缓存之前的准入链上），删掉它会让
+      //   同 id 的重投从「回放」变成「重新执行」（重复执行 + 重复审计）。
+      // 同步边界下两种状态互斥，按状态判断即为精确收敛。
+      const key = cacheKey(parsed.data.grant_ctx, parsed.data.id)
+      const entry = cache.get(key)
+      if (entry?.state === 'inflight') cache.drop(key)
+      // 不会重复发送：成功路径的 res 在本函数 return 前才发，与这条 catch 互斥。
+      transport?.send(
+        buildResFrame({
+          id: parsed.data.id,
+          ok: false,
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: 'An unexpected error occurred while processing the request.',
+            retryable: false
+          },
+          meta: { duration_ms: Math.round(performance.now() - startedMono), cached: false }
+        })
+      )
+      return
+    }
     // `deliver=false` 只有一个来源：执行完成时已过 deadline（协议 §7.4）。
     // 此时**不发** res——Cloud 已经超时返回，补发一个迟到的成功只会自相矛盾。
     if (!outcome.deliver) {
@@ -1238,11 +1277,36 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
 
   const handleCancel = (frame: unknown): void => {
     const parsed = remoteCancelSchema.safeParse(frame)
-    if (!parsed.success) return
-    // 同步 handler 无法中断；这里只清占位，让后续同 id 的投递可以重新执行。
-    // 结果回来后仍会写缓存——但那次调用的 res 已被丢弃，不构成泄漏。
-    void parsed.data.id
-    log('[remote] cancel received (sync handler cannot be interrupted)')
+    if (!parsed.success) {
+      // 畸形 cancel：协议 §7.3 是 best-effort 单向帧——不回话、不断连、
+      // 不改任何状态，只留一条可观测日志（连接必须保持原样）。
+      log('[remote] malformed cancel ignored')
+      return
+    }
+    /**
+     * v1 取消语义：**状态零变化的知情通知**（协议 §7.3，best-effort）。
+     *
+     * 同步 handler 结构上无法被 cancel 中断：27 个工具全同步，
+     * `beginInflight → put/drop` 在同一个同步块内完成（request-handler.ts），
+     * cancel 帧到达时那次执行必然已经结束、占位已被结果替换。因此这里
+     * **刻意不碰任何状态**，这是设计事实而非遗漏：
+     *
+     * - 不清 ResultCache：清了会删掉已完成的幂等回放结果，让同
+     *   `delivery_id` 被重复执行、重复审计（P1-4 明令禁止）；
+     * - 不动 Grant 上下文、不动 `revokedContexts`；
+     * - 不改审计记录：迟到 cancel 绝不删除已写审计。
+     *
+     * 云端时序自洽：Cloud 先结算（`REQUEST_CANCELLED` 回给调用方）→ 尽力发
+     * cancel → 本地执行照常完成、结果照常写缓存 → 迟到的 `res` 被 Cloud 按
+     * 已结算忽略。没有双重结算，也不需要本地配合清理。
+     * 真正的中断语义留给 v2 异步工具（request-handler.ts 的 waiter 预告）。
+     *
+     * `remote_cancel_ignored_sync_handler` 是固定事件名：日志检索与测试
+     * 断言的稳定锚点，不随文案调整而变化。
+     */
+    log(
+      `[remote] cancel ignored (sync handler cannot be interrupted) event=remote_cancel_ignored_sync_handler id=${parsed.data.id}`
+    )
   }
 
   const handleDrain = (frame: unknown): void => {
@@ -1269,6 +1333,16 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     if (healthTimer) clearInterval(healthTimer)
     link.lastPongAtMono = performance.now()
     healthTimer = setInterval(() => {
+      // ResultCache 的 TTL 清扫搭这趟看门狗（P1-5）：不另起定时器。
+      //
+      // - 心跳每 1–5s 一拍，`REMOTE_CACHE_TTL_MS` 是 60s，节拍足够密；
+      // - `sweep` 是同步 Map 遍历，与请求处理在同一线程上串行执行，
+      //   不存在与 normal request 处理的缓存竞争；
+      // - done 按 `completedAtMono`、inflight 按 `startedAtMono` 判龄
+      //   （判定在 `result-cache.ts` 内，这里只负责调用）；
+      // - 生命周期不变：仍由 `clearTimers()`（断线 / 停止 / 关开关 /
+      //   用户切换）统一清理，不产生额外的定时器泄漏面。
+      cache.sweep(performance.now())
       const last = link.lastPongAtMono
       if (last === null) return
       const staleMs = performance.now() - last
