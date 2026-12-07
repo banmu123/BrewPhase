@@ -6,6 +6,12 @@
 > 报告日期：2026-12-07
 > 阶段性质：**只改文档**。未触碰 `cloud/src/**`、`Desktop/src/**`、测试、协议帧、Scope、工具列表、错误码、OAuth、WSS、Kill Switch、Local MCP、Migration
 
+> **修订（Phase 3.4.4，2026-12-07）**：本报告 §4 表格第 ③ 行的
+> 「`already_revoked` 幂等但重发通知」已被 3.4.4 的源码复核推翻——路由只**重试一次**
+> 在线同步，`revokeInstalled()` 在发帧前就删除 `byGrantId` / `byCtx`，重试返回
+> `not_installed`、不发帧。权威表述见 `REMOTE_MCP_SECURITY_OPERATIONS.md` §4.1.8.2 ③；
+> 本报告其余内容保留原始记录，不改写。
+
 ---
 
 ## 1. Git 基线
