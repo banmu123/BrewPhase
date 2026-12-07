@@ -426,7 +426,9 @@ docker compose --env-file .env.production logs -f cloud \
 **Host 与 Origin 校验必须仍然生效**——不允许为了让连接成功而放宽白名单：
 
 ```bash
-# Host 不在白名单 → 必须 403 host_not_allowed
+# Host 与 TLS SNI 不一致 → **421 Misdirected Request**（Caddy 边缘拒绝，Phase 4.2R）
+# 注意：这是 Caddy 的 strict_sni_host 判定，不是 Cloud 的 host_not_allowed（403）。
+# 两者是不同层的拒绝，排障时不要混为一谈：421 时 Cloud 根本没收到请求。
 curl -s -o /dev/null -w '%{http_code}\n' --http1.1 \
   -H 'Host: evil.example.com' \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
@@ -434,9 +436,9 @@ curl -s -o /dev/null -w '%{http_code}\n' --http1.1 \
   -H 'Sec-WebSocket-Protocol: brewphase.remote.v1' \
   -H 'Authorization: Bearer bp_dev_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' \
   https://api.phase.commitbrew.com/device-link
-# 期望 403
+# 期望 421
 
-# Origin 不在白名单 → 必须 403 origin_not_allowed
+# Origin 不在白名单 → 必须 403 origin_not_allowed（这一层才是 Cloud 判的）
 # （WSS 白名单 = BASE_URL Origin ∪ CORS_ORIGINS，见 R2）
 curl -s -o /dev/null -w '%{http_code}\n' --http1.1 \
   -H 'Origin: https://evil.example.com' \
@@ -619,6 +621,6 @@ docker compose "${DFLAGS[@]}" up -d cloud
 - [ ] Caddyfile 通过 `caddy validate`（**有变量**与**无变量**两种都验过）
 - [ ] HTTPS 证书有效、HTTP 跳转 HTTPS
 - [ ] `smoke-test.mjs` 全部 PASS
-- [ ] WSS 真机验收 9 项完成，且 Host/Origin 负例仍 403
+- [ ] WSS 真机验收 9 项完成；Host/SNI 不匹配负例返回 **421**，Origin 负例仍 **403**
 - [ ] 升级前备份已生成并验证可读（备份命令走容器内 `$POSTGRES_USER`）
 - [ ] 日志抽查无 query、无 Authorization、无工具正文
