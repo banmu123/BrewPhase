@@ -243,7 +243,7 @@ HTTP CORS 未扩大：`/health` 带恶意 Origin 时无 `Access-Control-*` 响�
 | Staging 用户 | `users=2`（不能默认当测试账号） |
 | `auth_sessions` | 3 |
 | `mcp_devices` / `mcp_grants` | **0 / 0**（配对前后均未变） |
-| Desktop 安装版 | `/Applications/BrewPhase.app` **0.2.5**（与 `Desktop/package.json` 一致），含 Remote Access 设置面板（`RemoteAccessPanel.tsx`） |
+| Desktop 安装版 | `/Applications/BrewPhase.app` **0.2.5**（与 `Desktop/package.json` 一致）。**组件存在 ≠ 界面可用**（Phase 4.2-R2B 修正）：`RemoteAccessPanel.tsx` 在仓库里，但 `feature-visibility.ts:23-24` 把 `REMOTE_ACCESS_VISIBLE` 与 `CLOUD_ACCOUNT_VISIBLE` 都硬编码为 `false`（编译期常量，无 env 覆盖）→ 已安装 0.2.5 的**登录入口与配对入口在 UI 上不可达**，只能显示保底安全面板 |
 | 本机 userData | 存在，但**没有 `remote/`**（从未配对） |
 
 ### 12.2 为什么没有继续配对
@@ -254,7 +254,7 @@ HTTP CORS 未扩大：`/health` 带恶意 Origin 时无 `Access-Control-*` 响�
    → 标记 **`STAGING OAUTH PROVIDER NOT VERIFIED`**。未修改任何 Provider 配置。
 3. **配对会写入真实用户 profile**：未确认隔离前不应把设备凭据写进本机现有 BrewPhase 数据目录。
 
-### 12.3 userData 隔离：Electron 层已实测
+### 12.3 userData 隔离：Electron 探针 ≠ BrewPhase 行为（Phase 4.2-R2B 修正）
 
 用独立探针 App（非 BrewPhase）在 Electron **24.22.2** 上实测：
 
@@ -263,23 +263,33 @@ HTTP CORS 未扩大：`/health` 带恶意 Origin 时无 `Access-Control-*` 响�
 | 默认 | `/Users/banmu/Library/Application Support/udprobe` |
 | `--user-data-dir=/tmp/udprobe-profile` | `/private/tmp/udprobe-profile` |
 
-结论：`--user-data-dir` **确实**改变 `app.getPath('userData')`。因此建议的人工配对方式为：
+**这个结论只对裸 Electron 成立，不能搬到 BrewPhase 上。** BrewPhase 的隔离参数是环境变量：
+
+- `index.ts:188-196`：`resolveUserDataDir(appData, isPackaged, process.env.BREWPHASE_USER_DATA_DIR)` → 命中即 `app.setPath('userData', …)`，且发生在 `requestSingleInstanceLock()` **之前**（实例锁一并隔离）；
+- `data-location.ts:44`：`activeDataDir()` 优先读同一个变量；
+- `paths.ts`：打包版默认目录是 `~/Library/Application Support/BrewPhase`（`PACKAGED_USER_DATA_NAME`），不是 `brewphase-desktop`。
+
+正确启动方式：
 
 ```bash
+mkdir -p "$HOME/Library/Application Support/BrewPhase-staging-4.2r2b"
+chmod 700 "$HOME/Library/Application Support/BrewPhase-staging-4.2r2b"
+
 env -u ELECTRON_RUN_AS_NODE \
-  /Applications/BrewPhase.app/Contents/MacOS/BrewPhase \
-  --user-data-dir="$HOME/Library/Application Support/BrewPhase-staging-4.2"
+  BREWPHASE_CLOUD_BASE_URL=https://api.phase.commitbrew.com \
+  BREWPHASE_USER_DATA_DIR="$HOME/Library/Application Support/BrewPhase-staging-4.2r2b" \
+  <测试App>/Contents/MacOS/BrewPhase
 ```
 
 （本机 shell 环境里存在 `ELECTRON_RUN_AS_NODE=1`，直接启动会把 Electron 当 Node 跑，必须先 unset。）
 
-BrewPhase 自身启动后的实际路径**尚未**在 UI 中确认 → 记 **NOT VERIFIED**，配对前必须先看一眼设置页路径。
+判定依据只能是真实启动日志 `[boot] main module loaded (userData=…, packaged=true)`，不能靠「传了参数就以为隔离了」。
 
 ### 12.4 需要人工完成的最小步骤
 
 1. 用**独立的 Google/GitHub 测试身份**登录 Staging。预期独立 Staging 测试用户会使用户数增加；**最终用户数量以真实 OAuth 登录后的数据库只读查询为准**，本报告不预设具体数值。
 2. 确认 Provider 控制台四条回调均指向 `https://api.phase.commitbrew.com`（Desktop 两条 + MCP 两条）。
-3. 用上面的 `--user-data-dir` 启动 0.2.5，设置 → 远程访问 → 开启 → 发起设备注册。
+3. 用上面的 `BREWPHASE_USER_DATA_DIR` 启动**测试构建版**（0.2.5 的入口被 flag 关闭，不能用它配对），设置 → 远程访问 → 开启 → 发起设备注册。
 4. 在浏览器完成确认码；等待 Desktop 领取 `device_token` 并建立 WSS。
 5. 只回传非敏感结果：`mcp_devices` 是否 +1、状态是否 `active`、`/ready` 的 `connection_count`。
 

@@ -233,14 +233,21 @@ export const CLOUD_ACCOUNT_VISIBLE = false
 
 1. **核对 Provider 回调**（控制台，10 分钟）：Google 与 GitHub 各确认一条 `https://api.phase.commitbrew.com/oauth/callback/{google,github}`。若为生产 App，则应另建 Staging 专用 App（Google 官方要求分项目）。
 2. **准备测试身份**：一个专用 Google 账号**或**专用 GitHub 账号（GitHub 更省事：scope 留空，任何账号可用）。
-3. **构建测试 Desktop**：分支 `ops/remote-mcp-phase-4-2r2-identity-feasibility` 或后续专门分支上，仅将 `feature-visibility.ts` 两个常量置 `true`，产出未签名测试 App。
-4. **以独立 userData 启动**：
+3. **构建测试 Desktop**：分支 `ops/remote-mcp-phase-4-2r2-identity-feasibility` 或后续专门分支上，仅将 `feature-visibility.ts` 两个常量置 `true`，产出测试 App（独立 Bundle ID / Product Name）。
+4. **以独立 userData 启动**（**Phase 4.2-R2B 修正：`--user-data-dir` 对 BrewPhase 无效，见下**）：
    ```bash
+   mkdir -p "$HOME/Library/Application Support/BrewPhase-staging-4.2r2b"
+   chmod 700 "$HOME/Library/Application Support/BrewPhase-staging-4.2r2b"
+
    env -u ELECTRON_RUN_AS_NODE \
      BREWPHASE_CLOUD_BASE_URL=https://api.phase.commitbrew.com \
-     <测试App>/Contents/MacOS/BrewPhase \
-     --user-data-dir="$HOME/Library/Application Support/BrewPhase-staging-4.2"
+     BREWPHASE_USER_DATA_DIR="$HOME/Library/Application Support/BrewPhase-staging-4.2r2b" \
+     <测试App>/Contents/MacOS/BrewPhase
    ```
+   - **`BREWPHASE_USER_DATA_DIR` 才是应用实际识别的隔离参数**：`index.ts:188-196` 把它传给 `resolveUserDataDir()`，命中即 `app.setPath('userData', userDataDir)`，且该调用在 `requestSingleInstanceLock()` 之前（实例锁也随之隔离）；`data-location.ts:44` 的 `activeDataDir()` 也优先读同一变量。
+   - 旧稿写的 `--user-data-dir` 只对**裸 Electron 探针**成立：那是一次独立 App 的实测，**不能代替 BrewPhase 自身的验证**。BrewPhase 不读这个开关。
+   - 必须用真实启动日志确认：`[boot] main module loaded (userData=<实际路径>, packaged=true)`（`index.ts:197`）。
+   - 测试目录必须是**新建的空目录**；若已存在且含未知数据，停止，不得删除或覆盖。
 5. **UI 内完成**：登录 → 设置页确认显示的 Cloud 地址为 `https://api.phase.commitbrew.com` → 开启远程访问（范围确认）→ 配对新设备 → 输入 6 位确认码 → 等待 `device_token` 领取。
 6. **只回传非敏感状态**：`mcp_devices` 是否 +1、状态是否 `active`、`/ready` 的 `connection_count`。
 7. **保留该设备 `active`**，供 4.3 复用。
@@ -271,10 +278,17 @@ export const CLOUD_ACCOUNT_VISIBLE = false
 |---|---|---|---|
 | 无效 token | 可 | 已实测 | 101 后 5s `link_hello_timeout`（**不是**认证成功） |
 | malformed Bearer | 可 | 已实测 | 401 |
-| 错误签名 | 可（**无需私钥**） | 用 `bp_dev_*` 真实 token 但 hello 签名填随机 64 字节 | 握手拒绝，`link_upgrade_rejected` / 对应 stage，**设备状态不变** |
-| nonce 重放 | 可，但需抓一次真实 hello | 抓取真实设备首帧 hello，重放同一帧 | `nonce-store.checkAndRecord()` 返回 `replay` → 拒绝；**不撤销设备**（`handshake.ts:143-145` 只在 revoked/suspended 分支改状态） |
-| 时间偏差超限 | **需第二台测试设备** | 需真实私钥签名 `ts±>120s` 的 hello → 只能用「自建 Ed25519 密钥 + 走真实注册流程」的临时设备 | 拒绝，stage=`ts_skew` |
-| 版本区间无交集 | **需第二台测试设备** | 同上，`min/max_version` 无交集 | 拒绝，stage=`version` |
+| 错误签名 | 可（**无需私钥**） | 用 `bp_dev_*` 真实 token 但 hello 签名填随机 64 字节 | **WS 已建立后**的 hello 阶段拒绝：日志 `link_handshake_rejected`（`phase:"verify"`, `kind:"unauthorized"`），close **4001**；**不是** HTTP Upgrade 拒绝。设备状态不变（`verifyHandshake` 全函数只有 1 处 `select`，无 update/insert） |
+| nonce 重放 | 可，但需抓一次真实 hello | 抓取真实设备首帧 hello，重放同一帧 | 同上事件，`kind:"unauthorized"`，close **4001**（`handshake.ts:182` 把 `replay` 归 unauthorized）；容量耗尽才是 `kind:"nonce_capacity"` → close **1011**。设备状态不变 |
+| 时间偏差超限 | **需第二台测试设备** | 需真实私钥签名 `ts±>120s` 的 hello → 只能用「自建 Ed25519 密钥 + 走真实注册流程」的临时设备 | `link_handshake_rejected`，`kind:"protocol"`，`detail:"clock skew"`（`handshake.ts:163`），close **4001**。**不存在** `stage=ts_skew` 这种字段 |
+| 版本区间无交集 | **需第二台测试设备** | 同上，`min/max_version` 无交集 | `link_handshake_rejected`，`kind:"version"`，close **4002**（`VERSION_UNSUPPORTED`） |
+| 设备已撤销 / 已暂停 | 需第二台或消耗该设备 | 撤销后重连 | `kind:"revoked"` → close **4003**；`kind:"suspended"` → close **4005** |
+
+> **事件名分两层，不可混写**（Phase 4.2-R2B 修正）：
+> - **HTTP Upgrade 阶段**（还没建立 WS）：`link_upgrade_rejected`，带 `stage` ∈ `lifecycle | path | query | host | origin | subprotocol | token`（`link-server.ts:396-403`），HTTP 状态码 400/401/403。
+> - **hello 阶段**（WS 已 101，设备认证中）：`link_handshake_rejected`，带 `phase:"verify"` 与 `kind`，关闭码见上表。
+>
+> 把「错误签名」写成 `link_upgrade_rejected` 是错的：签名在 hello 帧里，Upgrade 阶段还没读到它。
 | 设备撤销后连接 | 可（但会消耗该设备） | 需另建设备或用第二台，撤销后重连 | close `4003`；`dispatch` 得 `DEVICE_REVOKED` |
 
 结论：**WSS-01～09 与「错误签名 / nonce 重放」只需 1 台设备**；「时间偏差 / 版本不兼容 / 设备撤销」需要 **1 台额外临时设备**（其私钥由测试侧生成并持有，绝不复用真机私钥）。这一条要写进 4.3 的准备工作，否则到时会被卡住。
