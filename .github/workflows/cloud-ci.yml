@@ -548,6 +548,22 @@ jobs:
           grep -q "Valid configuration" /tmp/caddy-ok.log
           echo "caddy validate OK for $(grep -E '^BREWPHASE_DOMAIN=' .env.production | cut -d= -f2-)"
 
+      # Phase 4.2R：Host/SNI 边缘加固必须留在配置里，且不得用访问日志换可观测性。
+      - name: Caddyfile must keep SNI/Host hardening and bounded timeouts
+        run: |
+          set -o pipefail
+          grep -qE '^\s*strict_sni_host\s+on\s*$' Caddyfile \
+            || { echo "::error::Caddyfile lost 'strict_sni_host on' (unknown Host would answer empty 200)"; exit 1; }
+          grep -qE '^\s*read_header\s+30s\s*$' Caddyfile \
+            || { echo "::error::Caddyfile lost read_header 30s"; exit 1; }
+          grep -qE '^\s*idle\s+10m\s*$' Caddyfile \
+            || { echo "::error::Caddyfile lost idle 10m (must stay above the 60s WSS idle timeout)"; exit 1; }
+          if grep -qE '^\s*log\b' Caddyfile; then
+            echo "::error::Caddyfile enables an access log — it would record one-time OAuth code/state in query strings"
+            exit 1
+          fi
+          echo "ok: strict_sni_host on, bounded timeouts intact, no access log"
+
       - name: Caddyfile must fail when the domain or email is missing
         run: |
           set -o pipefail

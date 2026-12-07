@@ -66,6 +66,19 @@
 			# 空闲连接上限：必须 > REMOTE_IDLE_TIMEOUT_MS(60s)，取 10 分钟留足余量。
 			idle 10m
 		}
+
+		# SNI 与 HTTP Host 必须一致（Phase 4.2R）。
+		#
+		# 不加这一条时，未知 Host 的 TLS 请求会被 Caddy 以 **空 200** 应答
+		# （Phase 4.2 实测：`Content-Length: 0`、无 `Via` 头、请求根本没到 Cloud，
+		# Cloud 侧 `host_not_allowed` 计数为 0）。那既不符合「非法 Host 必须被拒绝」
+		# 的验收预期，也让 Host 伪造尝试在应用日志里完全不可见。
+		#
+		# 打开后：ClientHello 的 SNI 与请求的 Host 不一致 → **421 Misdirected Request**，
+		# 在边缘直接拒绝，不转发给 Cloud，也不需要放宽任何白名单。
+		# 注意：421 是边缘拒绝，与 Cloud 的 `host_not_allowed`（403）是两件事，
+		# 排障时不得混为一谈。
+		strict_sni_host on
 	}
 }
 
