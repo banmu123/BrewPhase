@@ -4,6 +4,7 @@
 > 基础提交：`ef0df5dc9d14b9005c3f9bc5c0dd6d62ab943af4`（4.1 R1）
 > 报告日期：2026-12-07｜时区：Asia/Shanghai（GMT+8）
 > 性质：真实环境验收。**核心 9 项未执行 → 结论 BLOCKED**，但完成了目标指纹、边缘安全负例与代码级回归
+> **修订（4.2R）**：N2 原摘要「5/5」与 §7 的六条场景不符，已改为「4/4 恶意拒绝 + 正常允许 + 无 Origin 不绕过」；探针账目（19 次尝试 / 17 次到 Cloud / 2 次 Caddy）复核无误，详见 `REMOTE_MCP_PHASE_4_2R_HOST_HARDENING_AND_DEVICE_PROVISIONING_REPORT.md` §6。
 
 ---
 
@@ -16,7 +17,7 @@
 | Staging 目标指纹 | **PASS**（主机 / DNS / 镜像 / 容器 / DB / health / ready 全部与 4.1 R1 一致） |
 | 真实 Desktop WSS 9 项 | **0/9 按真机标准通过**（本机无已配对测试设备，`mcp_devices=0`；WSS-01/02 仅有边缘探针） |
 | Host 负例（N1） | **FAIL**：伪造 Host 在 Caddy 边缘得到 `200` 空响应，未到达 Cloud（预期 403） |
-| Origin 负例（N2） | **PASS**（5/5，含无 Origin 不绕过认证） |
+| Origin 负例（N2） | **PASS**（4/4 恶意 Origin 拒绝；正常 Origin 允许；无 Origin 不绕过认证） |
 | 其他协议边界 | **PASS**（5/5） |
 | 日志隐私 | **PASS**（抽查窗口内敏感模式 0 命中） |
 | 代码级回归 | Desktop 89/89 PASS；Cloud 本地未运行（环境缺 PG），源码与 CI 已验证提交一致 |
