@@ -8,6 +8,13 @@
 > 性质：**只改文档**。未触碰 `cloud/src/**`、`Desktop/src/**`、测试、协议帧/版本、
 > Scope、八个只读工具、错误码、OAuth、WSS、Kill Switch、Local MCP、Migration
 
+> **修订（Phase 3.4.5，2026-12-07）**：本报告有三处边界需收紧，逐条见 §10——
+> (1) `cloud/src/mcp-grants/routes.ts` 的路由注释当时仍在宣称「重发通知」，已在 3.4.5
+> 同步纠正；(2) §3.1 新文里「无 link / 设备离线也会补发帧」的枚举不成立，设备离线
+> 是 `skipped_offline`、重连按数据库重建快照，不是可重放的通知队列；(3) 缓存回放的
+> 审计判据是 `cached.ok`（失败继承 `cached.error.code`），**不是**恒为成功。
+> 运行时行为一字未改。
+
 ---
 
 ## 1. 修正原因
@@ -47,7 +54,7 @@
 
 | | 原文（3.4.3） | 新文（3.4.4） |
 | --- | --- | --- |
-| 句子 | 「已撤销再撤返回 `already_revoked`（200），不重复递增 epoch、不重复审计；但仍**重发**一次通知——客户端重试往往正是上一次『数据库已撤、通知失败』的重放。」 | 「不重复递增 `epoch`、不撤销 Session、不写 `mcp_grant_revoked` 审计（事务内提前返回）。路由**仍会执行一次**尽力而为的在线同步尝试，但这不等于『重发一帧』：`forwarder.revokeGrant` 先按 `grant_id` 查当前连接是否仍持有该 ctx，查不到即返回 `not_installed`；`revokeInstalled` 在**发帧之前**就删掉了 `byGrantId` / `byCtx`……只有当上一次同步根本没走到『删 ctx』这一步（无 link、取连接失败、设备离线）时，后续重试才可能真正发出帧。`not_installed` **不是撤销失败**。」 |
+| 句子 | 「已撤销再撤返回 `already_revoked`（200），不重复递增 epoch、不重复审计；但仍**重发**一次通知——客户端重试往往正是上一次『数据库已撤、通知失败』的重放。」 | 「不重复递增 `epoch`、不撤销 Session、不写 `mcp_grant_revoked` 审计（事务内提前返回）。路由**仍会执行一次**尽力而为的在线同步尝试，但这不等于『重发一帧』：`forwarder.revokeGrant` 先按 `grant_id` 查当前连接是否仍持有该 ctx，查不到即返回 `not_installed`；`revokeInstalled` 在**发帧之前**就删掉了 `byGrantId` / `byCtx`……只有当上一次同步根本没走到『删 ctx』这一步、且重试时原在线连接仍保留该 ctx（典型是 `inspectForwarder()` 临时失败）时，后续重试才可能真正发出帧（**3.4.5 修正**：原写的「无 link / 设备离线」不成立，离线不是可重放队列）。`not_installed` **不是撤销失败**。」 |
 | 差异 | 承诺「重发通知」 | 只承诺「重试一次同步」；发不发帧由 Forwarder 是否仍持有 ctx 决定 |
 | 风险消除 | 会被读成「必然补帧」 | `not_installed` 是正常结果，且数据库撤销独立于通知 |
 
@@ -154,3 +161,16 @@ Desktop/docs/REMOTE_MCP_SECURITY_OPERATIONS.md
 结算结果解耦。P2-3 / P2-4 保持已完成，文档与实现一致，范围仅限 `Desktop/docs/`。
 
 *Phase 3.4.4 完成。按任务书要求停止，不开始 Phase 4。*
+
+---
+
+## 10. 修订说明（Phase 3.4.5 审核发现的三处边界）
+
+| # | 问题 | 原文（3.4.4 当时） | 修正后语义 | 落点 |
+| --- | --- | --- | --- | --- |
+| 1 | 路由注释与 Forwarder 实现不一致 | `cloud/src/mcp-grants/routes.ts` 注释：「不重复递增 epoch、不重复写审计；但**仍会**重发一次在线通知……重发一次 `grant_update op:"revoke"` 能把丢掉的通知补上」 | 已撤销再撤仍返回 `already_revoked`；不重复更新 Grant 行、不撤 Session、不写撤销审计；路由**仍执行一次尽力而为的在线同步尝试**，是否真正发帧取决于 Forwarder 是否仍持有该 ctx；ctx 已移除时返回 `not_installed`，不代表数据库撤销失败；**不承诺**重复请求必然补发通知帧 | 源码注释（仅注释，无逻辑改动） |
+| 2 | 离线重连被写成「补发通知」的机制 | §3.1 表格新文：「（无 link、取连接失败、设备离线）……后续重试才可能真正发出帧」 | 只有先前同步**未执行到 `revokeInstalled()` 删除 ctx**、**且**重试时原在线连接仍保留该 ctx（典型是 `inspectForwarder()` 临时失败），才可能真正发帧。`skipped_offline` **不是可重放的通知队列**：设备重连时 `hello_ok.grants` 按数据库重建，已撤销 Grant 不在快照中 | `REMOTE_MCP_SECURITY_OPERATIONS.md` §4.1.8.2 ③（§4.1.8.1 ③ 行同步核对） |
+| 3 | 缓存回放被写成「恒为成功」 | §6.5.4.1 表格：「缓存命中（回放）→ `success=true`、`error_code` 为空」 | 实现是 `success: cached.ok`、`errorCode: cached.ok ? null : cached.error.code`：成功回放记成功；**失败回放记失败**并保留原 Remote 错误码；回放不重新执行业务工具；不得一概记为成功 | `REMOTE_MCP_SECURITY_OPERATIONS.md` §6.5.4.1（§6.5.11 加交叉引用） |
+
+三项均为**表述收紧**：不改任何条件、返回值、缓存行为、审计写入或通知路径。
+P2-3 / P2-4 的完成状态不变。

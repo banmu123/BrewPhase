@@ -392,12 +392,16 @@ Scope 收窄（`cloud/src/mcp-oauth/consent-flow.ts` + `grant-sync.ts`）、
   但这不等于「重发一帧」：`forwarder.revokeGrant` 先按 `grant_id` 查当前连接是否
   仍持有该 ctx，查不到即返回 `not_installed`；而 `revokeInstalled` 在**发帧之前**
   就已删掉 `byGrantId` / `byCtx`，所以首次撤销成功后 ctx 已不存在，重试不会再产生
-  一条 `grant_update`。只有当上一次同步根本没走到「删 ctx」这一步（无 link、
-  取连接失败、设备离线）时，后续重试才可能真正发出帧。
+  一条 `grant_update`。只有先前那次同步**未执行到 `revokeInstalled()` 删除 ctx 的
+  步骤**、**且**重试时原在线连接仍保留该 ctx（典型是 `inspectForwarder()` 的临时
+  失败），后续重试才可能真正发出帧。
+  `skipped_offline` **不是可重放的通知队列**：设备重连时 `hello_ok.grants` 按数据库
+  重建，已撤销的 Grant 不会出现在快照里——普通离线重连不会恢复旧 ctx，也不会补发
+  撤销帧。
   `not_installed` **不是撤销失败**：数据库撤销已生效，安全边界是 `admitDispatch`
   每次派发重读 `mcp_grants`。
 - **离线时以数据库为准**：真正的安全边界是 `admitDispatch` 每次派发重读
-  `mcp_grants` / `mcp_devices`；设备重连时以 `hello_ok.grants` 快照重建上下文。
+  `mcp_grants` / `mcp_devices`；通知只负责「尽快让在线设备知道」，不承担补发职责。
 
 **④ CIMD `client_id_mismatch`**（`cimd-registry.ts` → `revokeMcpGrantsAndSessionsByClient`）
 
@@ -740,10 +744,16 @@ client_id := "remote:" + mcp_devices.id      // 例：remote:0b7c9e2a-…
 | 准入失败：工具不在 `effectiveTools` | **记** | `false` | `TOOL_NOT_ALLOWED` | 越权尝试 |
 | 准入失败：scope 不足 | **记** | `false` | `SCOPE_DENIED` | 越权尝试 |
 | 准入失败：`request_hash` 不一致 | **记** | `false` | `PROTOCOL_VIOLATION` | 内容被替换 |
-| 缓存命中（回放） | **记** | `true` | — | 也是一次真实读取，`meta.cached=true` 不进审计列 |
+| 缓存命中（回放） | **记** | `cached.ok` | 成功为空；失败继承 `cached.error.code` | 按缓存结果记录，不重新执行工具（`meta.cached=true` 不进审计列） |
 | `executeTool` 成功 | **记** | `true` | — | **只读也记** |
 | `executeTool` 业务失败 | **记** | `false` | 映射后的 Remote 码 | 见 §6.5.4.2 |
 | 取消（`cancel`） | **不新增审计** | — | — | V1 同步 handler 在执行期间**无法处理** cancel（`beginInflight → put/drop` 在同一同步块，见 §6.5.11）；执行完成后收到 cancel 一律忽略：保留已有结果与已有审计，不额外生成取消审计 |
+
+> **缓存回放的审计判据（Phase 3.4.5 修正）**：`request-handler.ts` 的实现是
+> `success: cached.ok`、`errorCode: cached.ok ? null : cached.error.code`。
+> 因此：成功缓存回放记成功；**失败缓存回放记失败**并保留原 Remote 错误码；
+> 回放**不重新执行**业务工具（同一 `delivery_id` 不产生第二次读取）。
+> **不得**把「缓存命中」一概记为成功。
 
 > **V1 可达性（Phase 3.4.4 修正）**：上表「取消」**不是**「业务已开始、因取消而
 > 丢弃结果」——那条路径在当前 V1 结构上不可达：`handleRequest()` 的执行链没有
@@ -946,6 +956,10 @@ Desktop 写审计与 Cloud 结算请求是两个独立事实：Cloud 可能因�
 | 本地执行发生业务错误，且未超过 deadline | `success=false`，写映射后的 Remote 错误码 | 缓存这条已发送的错误结果（同 `delivery_id` 重投走回放） |
 | 已完成后收到 `cancel` | **不改写**已有审计 | **不删除**已完成缓存（协议运行时 §8.7） |
 | 执行开始前被拒绝（开关关闭 / 帧超限 / deadline 已过 / 未进入 `executeTool`） | 不写成功读取审计（越权 / 授权异常仍记 `success=false`） | 无结果可缓存；口径见 §6.5.4.1 |
+
+**缓存回放不在本表内**：它没有发生新的本地执行，审计按缓存结果写
+（`success=cached.ok`，失败保留原 Remote 错误码），逐行口径见 §6.5.4.1；
+本节不重复定义，避免两处口径分叉。
 
 **明确禁止**（五条都是「为了让两边的结果看起来一致」而破坏事实）：
 

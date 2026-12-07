@@ -50,11 +50,20 @@ export function routeMcpGrants(app: AppHono, ctx: AppContext): void {
   /**
    * 撤销当前用户名下的一条 Grant：`POST /mcp/grants/:grantId/revoke`。
    *
-   * 幂等：已撤销的 Grant 再次撤销返回 `already_revoked`（200）——不重复
-   * 递增 epoch、不重复写审计；但**仍会**重发一次在线通知。这不是多余：
-   * 客户端重试常常正是上一次「DB 已撤、通知失败」的重放，重发一次
-   * `grant_update op:"revoke"` 能把丢掉的通知补上（设备没装这条 grant 时
-   * 转发层返回 `not_installed`，零成本）。
+   * 幂等：已撤销的 Grant 再次撤销仍返回 `already_revoked`（200）——**不重复**
+   * 更新 Grant 行（不递增 `epoch`）、不重复撤销 Session、不重复写
+   * `mcp_grant_revoked` 审计（`revokeMcpGrantAndSessions()` 在事务内提前返回）。
+   *
+   * 路由**仍会**执行一次尽力而为的在线同步尝试（`revokeGrantFromOnlineDevice()`），
+   * 但这不等于「重发一帧」：`forwarder.revokeGrant()` 先按 `grant_id` 查当前连接
+   * 是否仍持有该 ctx，查不到即返回 `not_installed`；而 `revokeInstalled()` 在发帧
+   * **之前**就已删除 `byGrantId` / `byCtx`，所以首次撤销成功之后，重复请求不会再
+   * 产生一条 `grant_update op:"revoke"`。
+   *
+   * `not_installed` **不代表数据库撤销失败**：撤销已提交且始终有效，安全边界是
+   * Cloud 每次派发时对 `mcp_grants` 的重读。因此这里**不承诺**重复请求必然补发
+   * 通知帧——只有先前那次同步根本没走到「删 ctx」这一步、且重试时原在线连接仍
+   * 保留该 ctx（典型是 `inspectForwarder()` 的临时失败），才可能真正发出帧。
    */
   app.post("/mcp/grants/:grantId/revoke", grantLimiter, requireAuth, async (c) => {
     const userId = c.get("authClaims").userId;
