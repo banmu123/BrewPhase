@@ -5,6 +5,8 @@
 > 全系列索引见 `REMOTE_MCP_INDEX.md`。基线 `feature/remote-mcp` @ `fc96654`。
 > 本册由原文档整章拆出（仅搬移 + 补导航，无内容变更）；**其后叠加 Phase 0 的
 > P0-1 / P0-2 修订**，逐条见 `REMOTE_MCP_INDEX.md` §7。
+> **Phase 3.4.3 追加**（文档级，不改协议与实现）：§4.1.8 撤销语义与影响范围对照表
+> （P2-4）、§6.5.11 审计与投递结果的关系（P2-3）。
 
 ---
 
@@ -66,12 +68,17 @@ revoked   → （终态，不可恢复）
 | 设备轮换 | 覆盖 `public_key` + `token_hash`（一条 UPDATE） | 删连接表项 → `bye(rotated)` → close `4010` | 用新凭证重连 | 旧 token 哈希已被覆盖 |
 | 私钥解密失败 | 删 `remote/device.json` | 无（无法认证，不能通知 Cloud） | `off` + `blocked` + 提示重新授权 | 无连接即不可路由 |
 
+> 上表规定的是**顺序与清理职责**。六种撤销操作**各自动了什么、没动什么**
+> （RFC 7009 / Refresh 重放 / 用户撤销 Grant / CIMD mismatch / Scope 收窄 /
+> 设备撤销）的权威对照见 **§4.1.8**——其中只有一种等于「撤销 Grant」。
+
 **四条硬规则**：
 
 1. **本地关闭先于 Cloud 通知**。`local_state` 写入是同步的、必然成功的；
    `POST suspend` 可能超时。若反过来，断网时用户点「关闭」会关不掉。
 2. **撤销设备 ≠ 撤销 grant**。grant 属于 user，设备只是「一台能执行它的机器」。
-   撤销设备后 grant 仍 `active`，只是没有在线设备可路由 ⇒ 全部 `DEVICE_OFFLINE`。
+   撤销设备后 grant 仍 `active`，只是没有在线设备可路由 ⇒ 派发得到 `DEVICE_OFFLINE`
+   （路由清理尚未生效的窗口内由逐请求查库判成 `DEVICE_REVOKED`，见 §4.1.8）。
    这避免「换电脑后所有 AI 客户端都要重新授权」。
 3. **撤销 grant ≠ 断连接，但必须清该 grant 的上下文与缓存**。设备可能还有别的
    grant 在用，所以不能断 WSS；但撤销的那一刻必须让该 grant 立即失效——
@@ -314,6 +321,147 @@ TOFU 的代价是「同一 `rid` 第一次被谁打开就归谁」——而 `rid
 | L3 | `rid` 必须是存在的、未消费的行，且 `user_id` 非空 |
 
 三者任一不过：400 + 删行 + `auth_events`（`mcp_consent_csrf_mismatch`）。
+
+### 4.1.8 撤销语义与影响范围对照表（Phase 3.4.3 定稿）
+
+**问题（Phase 3.0 审计 P2-4）**：撤销语义分散在五处实现里——RFC 7009 端点
+（`cloud/src/mcp-oauth/revoke-flow.ts`）、Refresh 重放处置与用户撤 Grant
+（`cloud/src/mcp-oauth/sessions.ts` + `cloud/src/mcp-grants/routes.ts`）、
+CIMD `client_id_mismatch`（`cloud/src/mcp-oauth/cimd-registry.ts`）、
+Scope 收窄（`cloud/src/mcp-oauth/consent-flow.ts` + `grant-sync.ts`）、
+设备撤销（`cloud/src/mcp-devices/`）。它们都叫「撤销」，但**撤销的对象、
+范围、通知方式互不相同**。缺这张表时最典型的错误是「顺手」把 RFC 7009
+端点改成 Grant 撤销——客户端登出一次，用户在别处的授权被一起清掉。
+
+本节是这六种操作的**唯一权威对照**，逐条对照源码核实（不是从旧设计文档推断）。
+与 §4.1 的分工：**§4.1 管顺序**（先持久化、再清理），**本节管影响面**
+（动了什么、没动什么）。两者不重复，也不得互相替代。
+
+#### 4.1.8.1 统一对照表
+
+| 操作 | 入口 | 数据库影响 | Session 影响 | Desktop 通知 | 离线行为 | 是否等于 Grant 撤销 |
+|---|---|---|---|---|---|---|
+| **① RFC 7009 Token Revoke** | `POST /mcp/oauth/revoke` | 仅该 Session：`revoked_at` / `revoked_reason='client_revoke'`；`mcp_grants` **一行不动**；refresh 行不删 | 撤销**这一条**；同一 Grant 下其它 Session 不受影响 | **不发**：无 `grant_update`，`revoke-flow.ts` 不调用 link 层 | 与在线无关（不依赖设备）；该 Session 签出的 access JWT 在下一次 `/mcp` 即 401 | **否** |
+| **② Refresh Token 重放**（宽限期外） | `POST /mcp/oauth/token`（`grant_type=refresh_token`）→ `rotateMcpRefreshToken` | 仅**该** Session：`revoked_reason='refresh_reuse'`（已撤销则零写入）；Grant 不动 | 撤销对应的一条 Session；30 秒宽限内的重放只拒绝 + 审计，不撤销 | **不发**（同上） | 与在线无关 | **否** |
+| **③ 用户主动撤销 Grant** | `POST /mcp/grants/:grantId/revoke`（用户 JWT） | 同一 PostgreSQL 事务：`mcp_grants.revoked_at` + `epoch+1`；该 Grant 全部未撤销 Session → `grant_revoked`；`mcp_grant_revoked` 审计同事务 | 该 Grant 下**全部** Session；其它 Grant 的 Session 不动 | **事务提交后**发 `grant_update{op:"revoke"}` 并等 ack（3s）；失败置连接级 `syncLag`，**不回滚**数据库 | `skipped_offline`：不发帧；设备重连时 `hello_ok.grants` 按数据库重建，该 Grant 不在快照内 | **是**（唯一以撤销 Grant 为目的的用户入口） |
+| **④ CIMD `client_id_mismatch`** | 授权前的 CIMD 解析（`resolveClientForAuthorize` → `applyTerminalOnExistingRow`） | 先对 `mcp_oauth_clients` 做 `client_id + metadata_version` 的 CAS；命中 1 行后**同一事务**：该 `client_id` 下全部未撤销 Grant（`revoked_at` + `epoch+1`）与 Session（`client_id_mismatch`）+ 一条聚合审计 | 该 `client_id` 下**全部** Session，**可能跨多个用户** | 提交后**逐 Grant** 通知；清单来自撤销 UPDATE 的 `RETURNING`；同设备串行、设备间 ≤8 并发；单条失败不阻断其它设备 | 离线设备逐条 `skipped_offline`；数据库已撤，重连快照即失效 | **是撤销 Grant，但触发方不是用户**：系统动作、跨用户，不得写成「用户撤销」 |
+| **⑤ Scope 收窄 / 再授权** | `POST /mcp/oauth/consent` → `syncGrantToOnlineDevice` → `replaceGrant` | **同一行** Grant：`scopes=finalScopes`、`revoked_at=NULL`；`epoch` 仅在 scope 变化或从撤销态恢复时 +1；**不撤 Session** | **不撤销**。`issued_scope` 不变，但 `/mcp` 每请求按 `claims ∩ issued_scope ∩ grant.scopes` 计有效 scope | 先 `op:"revoke"`（旧 ctx，`reason="scope_changed"`）**等 ack**，确认后才 `op:"install"` 新 ctx；旧 ctx 未确认则不安装并置 `syncLag` | `skipped_offline`：不安装。新 ctx 在 ack 前 `installed=false`，不可路由 | **否**（Grant 仍 `active`，只是范围变小） |
+| **⑥ 设备撤销** | `DELETE /mcp-devices/:id`（用户 JWT） | `mcp_devices.status='revoked'`（终态、不删行）；**不动** `mcp_grants` / `mcp_sessions` | **不动** | `bye{reason:"revoked"}` + close `4003`；**不发** `grant_update` | 无连接可清时只改数据库；此后派发为 `DEVICE_OFFLINE`（路由已清），清理失败/握手竞态窗口内由逐请求查库判成 `DEVICE_REVOKED` | **否**（Grant 仍 `active`；重新配对设备后授权继续可用） |
+
+#### 4.1.8.2 逐项准确语义
+
+**① RFC 7009 Token Revoke**（`revoke-flow.ts` → `revokeMcpSession`）
+
+- **做**：按 Refresh Token 哈希一次定位 `session_id`，直接撤销这一条 Session；
+  撤销成功后其签出的全部 access JWT 在下一次 `/mcp` 因 `sid` 回查失败而 401
+  （`authorizeMcpRequest` 第 5 步），所以 RFC 7009 §2.1 的 SHOULD **效果**成立。
+- **不做**：不碰 `mcp_grants`；不撤同 Grant 下其它 Session；不发 `grant_update`；
+  不发 `bye`、不断 WSS。
+- **幂等与探测防护**：无效 / 已消费 / 已过期 / Session 已撤销一律 200 空响应；
+  已撤销的 Session 不重复写库、不重复审计。仅「有效的 MCP Access JWT」返回
+  400 `unsupported_token_type`，`client_id` 不符返回 401。
+
+**② Refresh Token 重放**（`sessions.ts` → `rotateMcpRefreshToken`）
+
+- **做**：`consumed_at` 非空且距消费超过 `MCP_REFRESH_REUSE_GRACE_MS`（30 秒）时，
+  在**同一个事务**里把该 Session 置 `revoked_at` / `revoked_reason='refresh_reuse'`，
+  提交后写 `mcp_refresh_reuse_detected`（若确实撤销成功再加一条 `mcp_session_revoked`）。
+- **不做**：不撤 Grant、不撤同 Grant 下其它 Session、不发任何帧。
+- **宽限期内**：只写 `mcp_refresh_grace_reuse` 并拒绝，不改任何状态——并发刷新
+  （同一客户端两次几乎同时的请求）不该被当成盗用。
+- **顺序约束**：客户端绑定校验（`client_id` / `resource`）必须早于重放处置，
+  否则「拿着别人的 token 写错 `client_id`」就能触发撤销，错误客户端反而拿到
+  破坏性原语。
+
+**③ 用户主动撤销 Grant**（`mcp-grants/routes.ts` → `revokeMcpGrantAndSessions`）
+
+- **做**：`SELECT … WHERE id = ? AND user_id = ? FOR UPDATE`（归属 + 行锁）→
+  同事务内 `revoked_at` + `epoch = epoch + 1`（单条 UPDATE，不先读后写）→
+  该 Grant 全部未撤销 Session 置 `grant_revoked` → 写 `mcp_grant_revoked` 聚合审计。
+  审计与业务同事务，失败即整体回滚。
+- **不做**：不撤其它 Grant、不删行、不动 `mcp_devices`、不断 WSS。
+- **提交之后**才通知：`revokeGrantFromOnlineDevice` 取该用户的在线连接发
+  `grant_update{op:"revoke"}`，`applied=false` / 帧未写出 / ack 超时都会置
+  `syncLag`（§4.1.6），但**不回滚已提交的撤销、不把 200 变成 5xx**。
+- **幂等**：已撤销再撤返回 `already_revoked`（200），不重复递增 epoch、不重复审计；
+  但仍**重发**一次通知——客户端重试往往正是上一次「数据库已撤、通知失败」的重放。
+- **离线时以数据库为准**：真正的安全边界是 `admitDispatch` 每次派发重读
+  `mcp_grants` / `mcp_devices`；设备重连时以 `hello_ok.grants` 快照重建上下文。
+
+**④ CIMD `client_id_mismatch`**（`cimd-registry.ts` → `revokeMcpGrantsAndSessionsByClient`）
+
+- **做**：CIMD 抓取判定 `client_id` 与文档身份不符且**已有注册行**时，先做
+  `WHERE client_id = ? AND metadata_version = ?` 的版本 CAS（`metadata_version + 1`、
+  `metadata_cache_expires_at` 置 INVALID 哨兵）；**CAS 命中 1 行**后，在同一事务里
+  撤销该 `client_id` 下全部未撤销 Grant（`revoked_at` + `epoch+1`）与全部未撤销
+  Session，并写一条 `user_id = NULL` 的聚合审计。
+- **不做**：CAS 0 行时**一个字节都不写**（不标 INVALID、不撤销、不通知）；
+  不影响其它 `client_id`；不删历史行。
+- **通知范围**：只有撤销 UPDATE 的 `RETURNING` 里真实被撤的 Grant 才进入通知清单
+  （不在事务外重新查询去「猜」）；这些 Grant **可能属于不同用户**，所以
+  **不能只通知触发本次请求的那个用户**——那会让别的用户的设备一直持有旧 ctx
+  直到下次握手（P1-2 的形状）。
+- **失败隔离**：按 `deviceId` 分组、组内串行（一条连接只有一个 `pendingAck` 槽）、
+  组间 ≤8 并发；单条失败只记账，不阻断其它设备；任何通知失败都不改变已提交的
+  撤销状态。
+- **ABSENT 变体**：没有注册行时无可 CAS 的对象，只写 `absent:true` /
+  `casApplied:false` / 两个计数为 0 的审计，**不得**声称撤销了任何 Grant 或 Session。
+
+**⑤ Scope 收窄 / 再授权**（`consent-flow.ts` → `grant-sync.ts` → `replaceGrant`）
+
+- **做**：这是对**既有 Grant 的授权范围变更**：`ON CONFLICT` upsert 同一行
+  （唯一键 `user_id + client_id + resource`），写入 `finalScopes`。撤旧装新的顺序是
+  **旧上下文先 revoke 并等 ack，确认后才 install 新上下文**；新 ctx 在 ack 前
+  `installed=false`，`dispatch` 一律拒绝（未确认即不可路由）。
+- **不做**：不撤 Grant（`revoked_at` 保持 NULL）、不撤任何 Session、不重新走
+  authorize/token 全流程。
+- **epoch 的两个不同概念**：`mcp_grants.epoch` 是**单条 Grant 的版本**——scope 变化
+  或从撤销态恢复才 +1，scope 未变则**不变**（无意义地涨版本会让设备重装上下文）；
+  `mcp_devices.grant_epoch` 是**设备级帧序号**，每次 `grant_update` 单调 +1、
+  持久在数据库里，Desktop 丢弃 `<= 当前` 的帧。两者不可混写。
+- **有效 scope 的双重收敛**：`/mcp` 每请求算 `intersect(claims.scope,
+  session.issued_scope, grant.scopes)`，收窄对**存量 Session 立即生效**；
+  refresh 时按 `issued_scope ∩ grant.scopes` 签发。因此「收窄」不需要撤销 Session
+  也能立刻收口。
+- **失败面**：旧 ctx 的 revoke 返回 `rejected` / `ack_timeout` / `offline` 时
+  **不继续 install**（继续会新建 slot，其 ack 把 `installed` 置回 true，等于让
+  一次明确的同步失败自行失效），返回 `failed` 并置 `syncLag`。
+
+**⑥ 设备撤销**（`mcp-devices/routes.ts` → `revokeDevice` + `cleanupConnection`）
+
+- **做**：`mcp_devices.status='revoked'`（任意状态 → 终态，不删行）→ 提交后
+  `disconnectDevice`：先 `unbind` 路由，再 `bye{reason:"revoked"}` + close `4003`。
+- **不做**：不撤 Grant、不撤 Session、不发 `grant_update`。设备只是「一台能执行
+  授权的机器」，grant 属于用户。
+- **撤销后**：路由表已清时派发得到 `DEVICE_OFFLINE`；清理失败或握手竞态窗口内由
+  逐请求查库判成 `DEVICE_REVOKED`——两者都是「设备不可用」，**不是**「授权失效」。
+- **重新配对**：新建一行（新 `device_id`），用户级 Grant 不受影响 ⇒ **不应要求用户
+  因此重新授权所有 MCP Client**。
+
+#### 4.1.8.3 五组不得混淆（写错的形状与后果）
+
+| 混淆 | 写错的形状 | 直接后果 |
+|---|---|---|
+| ① 当成 ③ | 在 `revoke-flow.ts` 里撤 Grant 或发 `grant_update` | 客户端登出一次即清掉用户在别处的授权 |
+| ② 当成批量撤销 | 按 user / client 批量撤 Session 或 Grant | 一次盗用检测误伤同用户其它设备与授权 |
+| ④ 写成「用户撤销」 | 用请求上下文里的 `userId` 过滤通知清单 | 其它用户的设备保留旧 ctx 直到重新握手 |
+| ⑤ 写成「撤销后重新授权」 | 收窄时撤 Session / 不清旧 ctx、不等 ack 就装新的 | 旧 scope 的 ctx 继续路由，收窄形同虚设；或会话被迫全部重登 |
+| ⑥ 当成 ③ | 设备撤销时顺手清 Grant | 换电脑后所有 AI 客户端都要重新授权 |
+
+#### 4.1.8.4 与 §4.1 的关系及验证落点
+
+- §4.1 回答「先做什么、后做什么、清理失败怎么办」；本节回答「这次撤销影响了谁」。
+  两处冲突时以本节为准判断**语义**，以 §4.1 为准判断**顺序**。
+- 验证落点（均为既有测试，编号与文件名为准）：
+
+| 操作 | 测试 |
+|---|---|
+| ① RFC 7009 | `cloud/tests/mcp-oauth/revoke-route.test.ts`、`session-lifecycle.test.ts` |
+| ② Refresh 重放 | `cloud/tests/mcp-oauth/refresh-token-service.test.ts` |
+| ③ 用户撤 Grant | `cloud/tests/mcp-oauth/grant-revoke-service.test.ts`、`grant-revoke-route.test.ts`、`grant-revoke-sync.test.ts` |
+| ④ CIMD mismatch | `cloud/tests/mcp-oauth/cimd-mismatch-notify.test.ts`、`grant-revoke-batch.test.ts`、`cimd-registry.test.ts` |
+| ⑤ Scope 收窄 | `cloud/tests/mcp-oauth/grant-sync-consent.test.ts` |
+| ⑥ 设备撤销 | `cloud/tests/mcp-devices/manage.test.ts` |
 
 ### 4.2 与 Phase 1.0 的差异（修正点）
 
@@ -761,6 +909,37 @@ mcp_operation_log`），让 SQLite 报错，再断言业务仍成功、计数真
 防篡改日志。任何对外表述（README、App 描述、隐私政策）都不得暗示后者。
 若未来需要「可对外举证」的审计，那是另一个功能（需要签名链 + 外部锚定），
 不在 Remote MCP 第一版范围内。
+
+#### 6.5.11 审计与投递结果的关系（Phase 3.4.3，P2-3 收口）
+
+**规则（一句话）**：**审计记录证明本地业务执行或读取发生过，不代表调用方
+一定收到了执行结果。**
+
+这不是实现瑕疵，而是「本地同步执行 + 远程异步投递」的必然形状：Desktop 写审计
+与 Cloud 结算请求是两个独立的事实，任何一方都不能反推另一方。四条边界：
+
+| 情形 | 审计 | 依据 |
+|---|---|---|
+| 执行开始前被拒绝（开关关闭 / 帧超限 / deadline 已过 / 未进入 `executeTool`） | **不写成功读取审计**（越权 / 授权异常仍记 `success=false` 的行） | §6.5.4.1「受理前拒绝不记账」 |
+| 业务已执行，Cloud 因超时 / 取消 / Grant 撤销先结算并忽略迟到的 `res` | **保留**这条成功审计（如实记「读过」） | 本规则；协议运行时 §7.5 |
+| 业务已执行完成，Desktop 随后收到迟到的 `cancel` | **不删除**审计，**不删除**已完成结果缓存 | 协议运行时 §8.7 |
+| 调用方看到 `GRANT_REVOKED` / `REQUEST_CANCELLED` / `REQUEST_TIMEOUT` | 不得据此推断「没读过」，也不得为对齐这个结果删除或改写审计行 | 本规则 |
+
+**明确禁止**（这四条都是「为了让两边的结果看起来一致」而破坏事实）：
+
+1. ❌ 为匹配调用方看到的错误码，删除、改写或补写审计行。
+2. ❌ 把「取消」实现成「清缓存 + 删审计」——`cancel` 只影响投递，不回溯本地事实。
+   协议运行时 §8.7 已定稿：**已完成后又收到 `cancel` 一律忽略，不修改缓存、不改审计**。
+3. ❌ 用审计行数反推投递成功率，或用 `res` 的结果反推「有没有读过」。
+4. ❌ 反向推断同样禁止：审计里有成功行，**不等于**调用方收到了数据（迟到 `res`
+   会被 Cloud 按已结算忽略）。
+
+**与协议的分工**：`cancel` 的四种接收态（排队中 / 执行中 / 已完成 / 未知 `id`）见
+协议运行时 §7.5；「Cloud 只在 `req` 真的写出之后才发 `cancel`」也在那一节。
+本节只声明审计侧的判据，不新增任何协议语义。
+
+**落地**：`Desktop/src/main/remote/request-handler.ts` 头注释「Remote Audit 记录的
+是本地事实（P2-3 口径固化）」；本节是该注释在安全文档侧的权威表述。
 
 ---
 

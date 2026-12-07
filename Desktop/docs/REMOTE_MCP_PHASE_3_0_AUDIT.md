@@ -136,8 +136,13 @@
 |---|---|---|---|
 | P2-1 | `handleReq` 无顶层 try/catch：`executeTool` 内部已全捕获（`tool-executor.ts:149,177-189`），残余风险低，但若未来 handler 引入未捕获同步异常 → 占位滞留 + 无 res + 异常冒泡到 WS onmessage（`link-client.ts:192` 无 catch） | `remote-service.ts:1181` | 3.2 |
 | P2-2 | `settledIds` 512 环形窗口：超窗重复 res 会被归为「未知 id」（warn 噪音），行为仍正确（均忽略） | `request-registry.ts:277-282` | 3.4（断言即可，不改实现） |
-| P2-3 | 撤销后 Desktop 已执行的请求仍会写「成功」审计（调用方已看到 `GRANT_REVOKED`/`REQUEST_CANCELLED`）——审计如实记录「读发生过」，但口径需在文档写明，避免误读 | `request-handler.ts:284,380` | 3.2（文档） |
-| P2-4 | 合并撤销语义分散在三处（RFC7009 / cimd / scope replace），缺少一张权威的「撤销语义 × 影响面」对照表，后续实现者容易把 RFC 7009 端点改成 Grant 撤销（任务书明确禁止） | `revoke-flow.ts` vs `sessions.ts:967` vs `grant-sync.ts` | 3.1（文档/结构） |
+| P2-3 | 撤销后 Desktop 已执行的请求仍会写「成功」审计（调用方已看到 `GRANT_REVOKED`/`REQUEST_CANCELLED`）——审计如实记录「读发生过」，但口径需在文档写明，避免误读 | `request-handler.ts:284,380` | 3.2（文档）→ ✅ **3.4.3 关闭**：安全运维 §6.5.11 |
+| P2-4 | 合并撤销语义分散在三处（RFC7009 / cimd / scope replace），缺少一张权威的「撤销语义 × 影响面」对照表，后续实现者容易把 RFC 7009 端点改成 Grant 撤销（任务书明确禁止） | `revoke-flow.ts` vs `sessions.ts:967` vs `grant-sync.ts` | 3.1（文档/结构）→ ✅ **3.4.3 关闭**：安全运维 §4.1.8 |
+
+> **P2 收口状态（Phase 3.4.3，文档级）**：P2-3 → `REMOTE_MCP_SECURITY_OPERATIONS.md`
+> §6.5.11 明确「审计证明本地执行发生过，不代表调用方收到结果」；P2-4 → 同文档
+> §4.1.8 的六种撤销语义对照表（逐条对照源码核实）。两条均**未改生产逻辑**，
+> 编号不重编。
 
 ---
 

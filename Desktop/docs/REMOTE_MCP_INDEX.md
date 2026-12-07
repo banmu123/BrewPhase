@@ -64,6 +64,8 @@
 | **Grant 授权上下文（P0-1）** | `REMOTE_MCP_SECURITY.md` §2.7（模型）/ `REMOTE_MCP_PROTOCOL_RUNTIME.md` §6.5（线格式） |
 | **`jti` 语义（P0-2）** | `REMOTE_MCP_SECURITY.md` §3.2.1 / `REMOTE_MCP_PROTOCOL_LIFECYCLE.md` §15.2 |
 | 安全测试矩阵 ST-1~ST-26（含阻断级别） | `REMOTE_MCP_SECURITY_OPERATIONS.md` §7.1 |
+| **撤销语义 × 影响面（六种：RFC 7009 / Refresh 重放 / 用户撤 Grant / CIMD mismatch / Scope 收窄 / 设备撤销）** | `REMOTE_MCP_SECURITY_OPERATIONS.md` §4.1.8 |
+| **审计 ≠ 投递结果（P2-3 口径）** | `REMOTE_MCP_SECURITY_OPERATIONS.md` §6.5.11 |
 | 契约常量（4 scope / 8 工具 / **19 错误码** / 14 close code） | 唯一权威表：`REMOTE_MCP_PROTOCOL_RUNTIME.md` §9.1；交叉校验：架构设计 §6.8 / 安全 §2.4 / 阶段 §1B.3 |
 
 ## 6. 拆分原则
