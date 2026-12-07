@@ -57,7 +57,19 @@ git checkout -b ops/remote-mcp-phase-4-2r-host-hardening \
 | Migration | 7 | ✅ |
 | `/health` / `/ready` | 200 / 200，`instance_id=gw_bc2ccc57`，`connection_count=0` | ✅ |
 
-> 附带关闭了 4.2 的一个 NOT VERIFIED 细项：部署目录的 git HEAD 实测为 `1118f05`，与镜像对应关系成立。
+> **镜像来源源码归属：分层陈述，不得合并**（Phase 4.2-R2A 修正）。
+>
+> | 事实层 | 状态 | 证据 |
+> |---|---|---|
+> | 部署目录 Git HEAD | **已验证** | `git -C /opt/brewphase-repo rev-parse --short HEAD` = `1118f05` |
+> | 运行镜像 SHA256 | **已验证** | `docker inspect` = `sha256:57b8590a…d62f7` |
+> | 镜像由该 commit 构建 | **NOT VERIFIED** | 无构建记录、无 provenance attestation、无镜像内 revision 标签 |
+>
+> 三者是三条独立事实：**目录 HEAD 相等不等于镜像由它构建**。部署目录可能被后续
+> checkout 覆盖而容器仍在跑旧镜像，也可能镜像来自 CI 缓存或另一台机器。
+> 本阶段未找到任何构建凭证（镜像 `Config.Labels` 无 `org.opencontainers.image.revision`
+> 等来源标签），因此**该项保持 NOT VERIFIED，不予关闭**。要关闭它需要：镜像构建时
+> 写入 revision 标签，或保留带 commit SHA 的构建日志 / attestation。
 
 ---
 
@@ -121,7 +133,17 @@ servers {
 - 该 run 的 job 日志需要仓库 admin 权限，API 返回 `403 Must have admin rights`，**未能取得失败测试名**；
 - 本地用同一 commit 跑完整 Cloud 套件：**89 文件 / 1805 用例全部通过**（`pnpm test`，exit 0，130s），
   且该 commit 对 `cloud/src`、`cloud/tests` **零改动**（只改 Caddyfile 与 workflow）；
-- 因此判定为 **CI 环境侧偶发**，但**不能**据此断言第一次失败的具体原因——这一点如实保留。
+- **`FIRST CI FAILURE ROOT CAUSE: UNKNOWN`**（Phase 4.2-R2A 定稿口径）。
+
+  不得把它称为「已确认的 CI 环境故障」，也不得称为「偶发测试失败」。理由：失败用例名
+  未取得，失败断言与堆栈未取得，runner 侧资源状态未取得。本地同 commit 全绿只能说明
+  「该 commit 的代码在本地环境可通过」，**不能反推** CI 失败的原因归属（可能是环境、
+  可能是未覆盖的时序、也可能是本地无法复现的并发缺陷）。三项均为空白，结论只能是
+  `UNKNOWN`。
+
+  另需分清：**「后续 run 成功」不构成对前一次失败的解释**。`47757204344` 只增加了一处
+  README 文档改动，若失败属真实缺陷，它本应复现；它没有复现，只能说明该失败不具备
+  确定性复现条件，不能说明原因已知。
 
 部署依据的是 run `47757204344` 的 success：其树包含同一份 Caddyfile 修复，仅额外多一处 README 文档改动。
 
@@ -255,7 +277,7 @@ BrewPhase 自身启动后的实际路径**尚未**在 UI 中确认 → 记 **NOT
 
 ### 12.4 需要人工完成的最小步骤
 
-1. 用**独立的 Google/GitHub 测试身份**登录 Staging（首次登录即创建 `users=3`）。
+1. 用**独立的 Google/GitHub 测试身份**登录 Staging。预期独立 Staging 测试用户会使用户数增加；**最终用户数量以真实 OAuth 登录后的数据库只读查询为准**，本报告不预设具体数值。
 2. 确认 Provider 控制台四条回调均指向 `https://api.phase.commitbrew.com`（Desktop 两条 + MCP 两条）。
 3. 用上面的 `--user-data-dir` 启动 0.2.5，设置 → 远程访问 → 开启 → 发起设备注册。
 4. 在浏览器完成确认码；等待 Desktop 领取 `device_token` 并建立 WSS。
