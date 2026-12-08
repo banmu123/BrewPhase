@@ -3,7 +3,7 @@
 > 性质：**代码修复 + 回归测试 + 重建验收**。未登录、未创建用户/设备、未改服务器、未碰正式数据。
 >
 > 三句话结论：
-> 1. **EmbedHost 的启动错误路径确有缺陷并已修复**（原实现在 listen 之前发生 error 时 Promise 永久 pending），10 条新回归用例覆盖，且对原实现 10/10 失败、对修复版 10/10 通过。
+> 1. **EmbedHost 的启动错误路径确有缺陷并已修复**（原实现在 listen 之前发生 error 时 Promise 永久 pending），10 条新回归用例覆盖，对修复版 10/10 通过。**缺陷的差分证据由 R2C1 的 legacy control 提供**（同一台 FakeServer：旧逻辑仍 pending、新逻辑 reject）；R2C 原文所称「对原实现 10/10 失败」已撤回，那组结果只反映测试接口不兼容。
 > 2. **但它不是 R2B「窗口未创建」的成因**——R2C 实测 `listen` 3 ms 成功，真实阻塞点是 `safeStorage.isEncryptionAvailable()` 触发的 **Keychain 授权弹窗**（同步调用，位于 `createMainWindow()` 之前）。R2B 报告已按此修订。
 > 3. **测试 App 已用可信 TLS 通道重建**（未关闭证书校验），产物与 flag=true 构建逐字节一致；但 UI 与 safeStorage 仍因需人工点击系统授权弹窗而 `NOT VERIFIED`。
 
@@ -44,6 +44,8 @@ server.on('error', (error) => {
 
 同时另有两个同源问题：`start()` 并发调用会各自 `createServer`（前一台泄漏）；`stop()` 期间挂起的 Promise 无人落定。
 
+> **R2C1 补完**：`stop()` 在「listen 已发出、listening 回调未到」时无法关闭那台尚未登记的 Server、也无法落定 Promise——这一点 R2C 只指出未修复。R2C1 已加取消入口（`abortPending`），`stop()` 会关闭该 Server 并以 `code = EMBED_HOST_CANCELLED` reject，同时同步清空 `starting` 以允许立即重启。详见 `REMOTE_MCP_PHASE_4_2R2C1_EMBED_HOST_LIFECYCLE_AUDIT_REPORT.md`。
+
 ### 2.2 确定性复现方式
 
 真实内核上「listen 之前就 error」的时序无法稳定制造，因此按任务书要求引入**测试缝隙**（生产路径不变）：
@@ -53,7 +55,9 @@ export type EmbedHostDeps = { createServer?: typeof createServer }
 constructor(private readonly deps: EmbedHostDeps = {}) {}
 ```
 
-测试注入一台 `EventEmitter` 风格的 fake server，用 `autoListen: false` 让 listen 回调挂起，再手动 `emit('error')`。对**原实现**跑这组测试：**10/10 失败**（它忽略注入，退回真实 server，行为与断言完全不同）；对**修复版**：**10/10 通过**。行为差异即复现证据。
+测试注入一台 `EventEmitter` 风格的 fake server，用 `autoListen: false` 让 listen 回调挂起，再手动 `emit('error')`。对**修复版**：**10/10 通过**。
+
+> **R2C1 撤回**：同一组测试对旧实现跑出的「10/10 失败」**不能**作为缺陷复现证据——旧实现没有 `EmbedHostDeps`，注入被忽略、退回真实 `node:http`，失败只说明**接口不兼容**。真正的差分由 R2C1 的 legacy control harness 提供：在同一台 FakeServer 上，旧逻辑「listen 前 error → 有界等待后仍 pending」、新逻辑「立即 reject」；旧逻辑「pending 期间 stop → 仍 pending 且 Server 从未 close」、新逻辑「取消并 close」。见 `REMOTE_MCP_PHASE_4_2R2C1_EMBED_HOST_LIFECYCLE_AUDIT_REPORT.md` §4。
 
 补充事实（用于澄清 R2B 的误判）：在同一台机器、同一受限 shell 里实测 `EmbedHost.start()` → `RESULT=resolved origin=http://127.0.0.1:60393 elapsed=3ms`。**`listen` 并未被禁止**，R2B 的「环境禁止本地监听」推断不成立。
 
@@ -253,9 +257,50 @@ index.ts:817  const mainWindow = createMainWindow({ devServerUrl, embedHostOrigi
 在弹窗上二选一，任选其一后窗口即会出现：
 
 - 点 **「拒绝」**：`isEncryptionAvailable()` 返回 false → App 继续启动 → 可完成 §7.3 前五项 UI 检查（代价：safeStorage 不可用，登录态不落盘）；
-- 点 **「始终允许」**（需输入登录钥匙串密码）：ACL 记入测试 App → 可同时完成 §8 的持久化验证。
+- 点 **「始终允许」**（需输入登录钥匙串密码）：**R2C1 起明确不建议**。该操作会把测试构建的 designated requirement 写入**与正式版同一个** Keychain 条目（见 §8.1），等于让一个未公证、放在仓库外、可被替换的调试构建长期持有该密钥的访问权。若确需验证 safeStorage 持久化，应先在**独立 macOS 用户**或**独立 app name** 的构建下进行，而不是在正式版共用的条目上授权。
 
 本阶段不得代替用户输入密码、不得修改 Keychain 条目或 ACL，故未执行其中任何一种。
+
+### 7.6 Keychain 隔离判定（R2C1 补充）
+
+| 项 | 实测值 | 方法 |
+|---|---|---|
+| 源码 `Desktop/package.json` 的 `name` | `brewphase-desktop` | 读文件 |
+| 正式版 App 内 `package.json` 的 `name` | `brewphase-desktop` | `asar extract-file … package.json` |
+| R2C 测试 App 内 `package.json` 的 `name` | `brewphase-desktop` | 同上 |
+| 两者 `productName` 字段 | 均缺失（`null`） | 同上 |
+| 系统弹窗请求的 Service | **`brewphase-desktop Safe Storage`** | 截图原文 |
+
+**判定：测试 App 与正式版共用同一个 Keychain 条目名。**
+
+- Electron 的 `app.getName()` 取 `package.json` 的 `name`（无 `productName` 时），与 `Info.plist` 的 `CFBundleName`／`CFBundleIdentifier` 无关；
+- macOS 侧 safeStorage 的条目名由这个 app name 派生（`<name> Safe Storage`），**不是**由 Bundle ID 派生；
+- 因此 `com.brewphase.desktop` 与 `com.brewphase.desktop.staging-test` 这两个**不同的 Bundle ID，指向的是同一条 Keychain 条目**；
+- 二者之所以没有直接共享访问权，只因为 Keychain 的 ACL 按**代码签名 designated requirement**（含 Bundle ID + Team ID）逐条授权——R2C 首次启动时的弹窗正是这条 ACL 不认识新构建。
+
+**「始终允许」的实际后果**：把测试构建的 DR 追加进该条目 ACL。之后这个调试构建（未公证、产物在 `~/brewphase-staging-test-build-r2c`、可被任何本地进程替换）就能解密**用同一把 key 加密的任何密文**。它读不到正式版的 `credentials.json`（userData 不同），所以不是"立刻可读正式凭据"，但 ACL 授权是**持久且按构建身份**的，把一个临时验收构建留在正式密钥的信任集合里，属于不应保留的权限扩张。
+
+**结论**：`Bundle ID 不同 ≠ Keychain 隔离`；`独立 userData ≠ Keychain 隔离`。要给测试构建做 safeStorage 持久化验证，必须先满足其一：独立 macOS 用户、独立 app name（改 `package.json.name`，属产品身份变更需评审）、或等 Electron 提供自定义 service 名的能力。
+
+### 7.5 进程退出方式与执行环境限制（补充取证）
+
+收尾时捕获的完整 stderr（启动 `10:31:07`，崩溃 `10:31:25`）显示：
+
+```
+sandbox initialization failed: Operation not permitted
+Failed to initialize sandbox.
+(electron) 'safeStorage.isEncryptionAvailable' is deprecated …
+…（约 18 秒静默：与屏幕上 Keychain 授权弹窗的等待期吻合）…
+ERROR: Network service crashed or was terminated, restarting service.
+ERROR: GPU process exited unexpectedly: exit_code=6
+…（成对重复 6 轮）…
+FATAL:content/browser/gpu/gpu_data_manager_impl_private.cc:389] GPU process isn't usable. Goodbye.
+```
+
+两点必须分开说清：
+
+1. **退出是被外部信号触发的，不是 App 自行崩溃**。`10:31:25` 正是本次会话对该进程执行 `pkill` 的时刻（截图 → 读日志 → pkill），Chromium 在收到 SIGTERM 后子服务连锁退出，最终以 SIGTRAP/abort 结束（shell 报告 `exit 133`）。同样地，R2B 记录的 `exit 143` 也是主动 `pkill` 的结果。**不得把这两个退出码当作产品缺陷**。
+2. **但同一份输出也证明本执行环境不适合做 GUI 验收**：Chromium 的 GPU / network 子进程**无法初始化沙箱**（`Operation not permitted`），反复重启 6 次后放弃。即使没有 Keychain 弹窗，这类环境也会让渲染进程行为不可信。因此 §7.3 与 §8 的 `NOT VERIFIED` 不是"没去试"，而是**本环境不具备判定条件**——需在正常桌面会话（LaunchServices / 双击启动）中复核。
 
 ---
 
@@ -298,7 +343,7 @@ index.ts:817  const mainWindow = createMainWindow({ devServerUrl, embedHostOrigi
 | P1-2 | **未关闭** | 真实 ChatGPT/MCP 客户端 OAuth 未验收 |
 | P1-3 | **未关闭** | 备份/恢复未演练 |
 | P1-4 | **未关闭（部分推进）** | 三个层面必须分开表述：① 测试构建的两个 flag **已开启并确认进入产物**（bundle SHA256 一致）；② **实际 UI 是否可见 = NOT VERIFIED**（被 Keychain 授权弹窗阻塞）；③ **正式版源码的两个 flag 仍为 `false`**——本阶段任何改动都**没有**开放正式版功能 |
-| — | **已修复（R2C 新增）** | EmbedHost「listen 前 error → Promise 永久 pending」：真实的启动健壮性缺陷，已修 + 10 条回归（对原实现 10/10 失败）。它不是窗口未创建的成因，但若在真实环境下发生 listen 失败，会让 bootstrap 永久挂起 |
+| — | **已修复（R2C + R2C1 补完）** | EmbedHost 两处启动健壮性缺陷：①「listen 前 error → Promise 永久 pending」（R2C 修）；②「start pending 期间 stop() 无法取消、Promise 不落定、Server 泄漏」（R2C1 修，取消错误码 `EMBED_HOST_CANCELLED`）。回归 24 例；缺陷差分由 R2C1 的 legacy control 证明。它不是窗口未创建的成因，但若真实环境发生 listen 失败，会让 bootstrap 永久挂起 |
 | P2-1 … P2-7 | 不变 | — |
 | P3 | 4 项 | P3-4：`credentials.ts` 依赖 Electron 45 已弃用、46 将移除的同步 safeStorage API |
 
