@@ -18,7 +18,7 @@
 | 发生 Keychain 授权 | **无**（未点、未输密码、未改 ACL） |
 | 正常桌面会话可用性 | **BLOCKED**：本环境 GPU 进程无法初始化 |
 | UI 可见性 | **NOT VERIFIED** |
-| safeStorage 可用性 / 往返 / 重启持久化 | **NOT VERIFIED**（三项均未执行） |
+| safeStorage 可用性 / 往返 / 重启持久化 | **NOT VERIFIED**（三项均未执行）→ **R2G 已三项分别验证通过**，见 R2G 报告 §4 |
 | 正式版数据与 Keychain | **未受影响**（目录 mtime 未变；未读写正式凭据） |
 | P1-1 / P1-2 / P1-3 / P1-4 | 全部**未关闭** |
 | WSS | **0/9** |

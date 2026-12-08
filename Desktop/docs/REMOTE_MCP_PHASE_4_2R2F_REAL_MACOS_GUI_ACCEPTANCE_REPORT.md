@@ -171,6 +171,8 @@ class: "genp"
 
 因此：**`SAFE STORAGE PERSISTENCE: NOT VERIFIED`**。可以说的只是：OSCrypt 的 Keychain 条目已存在且被本构建静默复用，说明钥匙串访问通路可用；**这不等于加解密验证通过**。
 
+> **R2G 追加（2026-12-08）**：上述三项已由 R2G 用独立探针（同一 DR、独立 userData）分别验证：`isEncryptionAvailable=true`、同进程往返 PASS、跨进程重启解密 PASS。本节的 `NOT VERIFIED` 是 R2F 当时的状态记录，不代表当前状态。
+
 ## 9. 自动更新：四层分开
 
 | 层 | 事实 |
@@ -212,7 +214,7 @@ UI、Keychain 身份、safeStorage 可用性、加解密、重启持久化——
 
 | 项 | 状态 |
 |---|---|
-| `safeStorage.isEncryptionAvailable()` 实际返回值 | NOT VERIFIED |
+| `safeStorage.isEncryptionAvailable()` 实际返回值 | NOT VERIFIED（R2F 当时）→ R2G 已验证：`true` |
 | 合成 dummy 加密 / 解密往返 | 未执行 |
 | 两次启动间的重启持久化 | 未执行 |
 | 真实 OAuth 登录（Google / GitHub） | 未执行 |
