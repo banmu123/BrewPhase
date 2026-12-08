@@ -731,6 +731,15 @@ async function bootstrap(): Promise<void> {
     currentUserLabel: () => account.snapshot().user?.displayName ?? null,
     clientVersion: app.getVersion(),
     /**
+     * 本进程实际要连的 Cloud origin（来自 `BREWPHASE_CLOUD_BASE_URL`）。
+     *
+     * 必须显式传入：不传时 RemoteService 会回落到共享层默认值
+     * `https://cloud.brewphase.app`，而账户登录走的是 `resolveCloudBaseUrl()`。
+     * 两者不一致时表现为「能登录、配对必失败（`network`）」，且 Cloud 侧
+     * 收不到任何注册请求——因为请求发去了一个不存在的域名。
+     */
+    cloudOrigin: cloudBaseUrl,
+    /**
      * 设备注册客户端。
      *
      * 用**工厂**形式是为了让 origin 只有一个来源：RemoteService 从
