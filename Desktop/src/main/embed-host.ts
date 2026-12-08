@@ -48,11 +48,26 @@ export type EmbedHostDeps = {
   createServer?: typeof createServer
 }
 
+/** `stop()` 取消了尚未落定的启动时，reject 出来的错误码。 */
+export const EMBED_HOST_CANCELLED = 'EMBED_HOST_CANCELLED'
+
+function cancelledError(): Error {
+  return Object.assign(new Error('embed host start cancelled by stop()'), {
+    code: EMBED_HOST_CANCELLED
+  })
+}
+
 export class EmbedHost {
   private server: Server | null = null
   private port: number | null = null
   /** 进行中的启动（并发 start 复用同一个 Promise，避免重复 listen 泄漏 server）。 */
   private starting: Promise<string> | null = null
+  /**
+   * 进行中启动的**取消入口**：`stop()` 在 listening 回调之前被调用时用它
+   * 关掉那台还没进入 `this.server` 的 Server，并让 Promise 以
+   * `EMBED_HOST_CANCELLED` reject（永不 pending、永不泄漏）。
+   */
+  private abortPending: ((reason: Error) => void) | null = null
 
   constructor(private readonly deps: EmbedHostDeps = {}) {}
 
@@ -82,58 +97,93 @@ export class EmbedHost {
        * Promise 永远 pending，`index.ts` 里 await 它的 bootstrap 就卡死。
        */
       let settled = false
+      /** 这台 Server 是否已被关过（close 只做一次，避免重复 close 的回调竞争）。 */
+      let closed = false
       const server = makeServer((request, response) => {
         void this.handle(request, response)
       })
 
+      const closeServer = (): void => {
+        if (closed) return
+        closed = true
+        try {
+          server.close()
+        } catch {
+          /* 关闭失败不影响落定结果 */
+        }
+      }
+
+      /** 落定**且只落定一次**；同时清掉取消入口。 */
+      const settle = (fn: () => void): void => {
+        if (settled) return
+        settled = true
+        this.abortPending = null
+        fn()
+      }
+
       const onError = (error: Error): void => {
         // 只有「当前这台」才清状态：历史 server 的延迟事件不能污染新 server。
-        const isCurrent = this.server === server
-        if (isCurrent) {
+        if (this.server === server) {
           this.server = null
           this.port = null
         }
-        if (settled) {
-          // listen 之后的运行期错误：Promise 已 resolve，只做状态清理，
-          // 让 origin() 立刻回 null（调用方据此走“未运行”回退）。
-          return
+        if (settled) return
+        settle(() => reject(error))
+        closeServer()
+      }
+
+      // 取消入口：listen 之前 stop() 也能关掉这台 Server 并落定 Promise。
+      this.abortPending = (reason: Error): void => {
+        if (settled) return
+        settle(() => reject(reason))
+        closeServer()
+        if (this.server === server) {
+          this.server = null
+          this.port = null
         }
-        settled = true
-        reject(error)
       }
 
       server.on('error', onError)
       server.listen(0, '127.0.0.1', () => {
         if (settled) {
-          // 已经因 error 落定：晚到的 listening 回调不能再把状态写成「已启动」。
-          try {
-            server.close()
-          } catch {
-            /* 关闭失败不影响落定结果 */
-          }
+          // 已经因 error / stop 落定：晚到的 listening 回调不能再把状态写成「已启动」。
+          closeServer()
           return
         }
         const address = server.address()
         const port = typeof address === 'object' && address ? address.port : 0
         if (!port) {
-          settled = true
-          try {
-            server.close()
-          } catch {
-            /* ignore */
-          }
-          reject(new Error('embed host 分配端口失败'))
+          settle(() => reject(new Error('embed host 分配端口失败')))
+          closeServer()
           return
         }
-        settled = true
-        this.server = server
-        this.port = port
-        resolve(`http://127.0.0.1:${port}`)
+        settle(() => {
+          this.server = server
+          this.port = port
+          resolve(`http://127.0.0.1:${port}`)
+        })
       })
     })
   }
 
+  /**
+   * 停止。
+   *
+   * - 启动已成功：关闭当前 Server、清空 origin；
+   * - 启动**尚未落定**：本次启动被取消——关掉那台还没登记的 Server，Promise 以
+   *   `code = EMBED_HOST_CANCELLED` reject（不伪装成网络错误），`starting` 同步清空，
+   *   因此紧接着再 `start()` 会创建**新的** Server 而不是复用已取消的 Promise；
+   * - 幂等：连续调用不产生额外副作用。
+   */
   stop(): void {
+    const abort = this.abortPending
+    if (abort) {
+      this.abortPending = null
+      // 同步清空，允许 stop() 之后立即重新 start()。
+      this.starting = null
+      abort(cancelledError())
+      return
+    }
     this.server?.close()
     this.server = null
     this.port = null
