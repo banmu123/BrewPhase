@@ -121,7 +121,7 @@ async function boot(): Promise<void> {
     registeredAt: Date.now()
   })
   gateway.trustDevicePublicKey(publicKey)
-  writeRemoteState(paths, { version: 2, autoConnect: true, pause: false, cloudOrigin: gatewayUrl })
+  writeRemoteState(paths, { version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: gatewayUrl })
 
   service = createRemoteService({
     db: handle.db,

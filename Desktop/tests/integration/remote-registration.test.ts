@@ -112,7 +112,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 6_000): Promise<voi
 }
 
 function makeService(registrarFactory: Parameters<typeof createRemoteService>[0]['registrar']): RemoteService {
-  writeRemoteState(deviceStorePaths(dir), { version: 2, autoConnect: false, pause: false, cloudOrigin: gatewayUrl })
+  writeRemoteState(deviceStorePaths(dir), { version: 3, autoConnect: false, pauseReasons: [], cloudOrigin: gatewayUrl })
   return createRemoteService({
     db: handle.db,
     services,
@@ -456,7 +456,7 @@ describe('凭证边界', () => {
   it('device.json 里没有明文 device_token（只有密文载荷）', async () => {
     // 用一个直接成功的 registrar，把流程推到落盘之后
     const paths = deviceStorePaths(dir)
-    writeRemoteState(paths, { version: 2, autoConnect: false, pause: false, cloudOrigin: 'http://127.0.0.1:9' })
+    writeRemoteState(paths, { version: 3, autoConnect: false, pauseReasons: [], cloudOrigin: 'http://127.0.0.1:9' })
     const store = createDeviceStore(paths, memoryBox())
     const { generateDeviceKeyPair } = await import('../../src/main/remote/device-identity')
     const { privateKey } = generateDeviceKeyPair()

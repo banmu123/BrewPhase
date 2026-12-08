@@ -39,6 +39,8 @@ import {
   signHello,
   signRotation,
   writeRemoteState,
+  normalizePauseReasons,
+  type RemotePauseReason,
   type DeviceSave,
   type DeviceStore,
   type HelloSigningInput,
@@ -359,7 +361,32 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    * 把它单独抽出来，是因为 `RemoteStatus.enabled`（IPC 公共字段）与
    * `verdict()`（Cloud 上报）都必须看到同一个派生值。
    */
-  const connectIntent = (): boolean => localState.autoConnect && !localState.pause
+  const connectIntent = (): boolean =>
+    localState.autoConnect && localState.pauseReasons.length === 0
+
+  /** 是否带有某个暂停原因。 */
+  const hasPause = (reason: RemotePauseReason): boolean => localState.pauseReasons.includes(reason)
+
+  /** 加一个暂停原因：幂等、顺序固定（user → session → security）。 */
+  const addPause = (reason: RemotePauseReason): void => {
+    localState = {
+      ...localState,
+      pauseReasons: normalizePauseReasons([...localState.pauseReasons, reason])
+    }
+  }
+
+  /**
+   * 移除**指定的那一个**原因。
+   *
+   * 刻意不接受「清空全部」：`security` 只能由重新信任解除，`user` 只能由用户
+   * 点「恢复连接」解除——一个可以清整表的函数迟早会被误用成绕过。
+   */
+  const clearPause = (reason: RemotePauseReason): void => {
+    localState = {
+      ...localState,
+      pauseReasons: normalizePauseReasons(localState.pauseReasons.filter((item) => item !== reason))
+    }
+  }
 
   const accessEnabled = (): boolean => connectIntent() && !shuttingDown
 
@@ -930,8 +957,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     // blocked 是安全终态：这里按成「暂停」，但**保留** autoConnect——
     // 解除需要用户重新授权，任何后台路径（reconcile / scheduleReconnect /
     // resume / rotationDue）都不得自行把它翻回来。
-    localState = { ...localState, pause: true }
-    // 落盘失败不阻止本地收紧：内存里的 pause 已经是 true。
+    addPause('security')
+    // 落盘失败不阻止本地收紧：内存里的 security 原因已经在。
     persistStop()
     cache.clear()
     resetGrantContext(grants)
@@ -1995,10 +2022,16 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     // 「开启远程访问」——那是 Account-first 之前的旧模型。
     //
     // 只在这一处写意图：不在这里设置就等于让用户点两次同一个决定。
-    localState = { ...localState, autoConnect: true, pause: false }
+    // 信任成功 = 设备身份被重新确立：只解除「会话中断」与「安全阻断」，
+    // **绝不动 `user`**——用户主动暂停必须由他自己恢复。
+    const previousIntentBeforeTrust = localState
+    localState = { ...localState, autoConnect: true }
+    clearPause('session')
+    clearPause('security')
     if (!persistAccessSwitch('enable')) {
       // 落盘失败 ⇒ 不得在没有可靠持久化的前提下开始出站（fail-closed）。
-      localState = { ...localState, autoConnect: false, pause: true }
+      localState = previousIntentBeforeTrust
+      localState = { ...localState, autoConnect: false }
       link.lastError = 'device trusted, but the connect preference could not be saved'
     }
     setPairingPhase('idle')
@@ -2450,7 +2483,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 显式开启：推进切换代际（在途 disable 的收尾据此让路）。
       accessEpoch += 1
       const previousState = localState
-      localState = { ...localState, autoConnect: true, pause: false }
+      // 「恢复连接」= 撤回用户主动暂停 + 恢复自动连接意愿。
+      // **不清 security**：那需要重新信任，不是点一下按钮。
+      localState = { ...localState, autoConnect: true }
+      clearPause('user')
       if (!persistAccessSwitch('enable')) {
         // 落盘失败 ⇒ 这次「开启」在重启后不成立。fail-closed：把内存**整体**
         // 回滚到落盘前的状态。不能只写回 `pause=true`——那会把用户原本的
@@ -2476,9 +2512,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     async disable() {
       // 先推进代际：从这一刻起，任何在途的旧收尾都不再能改动状态。
       const epoch = ++accessEpoch
-      // 「关闭」在 v2 里映射成暂停：保留 autoConnect（用户意愿未撤回），
-      // 只把当前连接按停。重新开启仍走 enable()。
-      localState = { ...localState, pause: true }
+      // 「关闭」= 用户主动暂停：保留 autoConnect（意愿未撤回），
+      // 只加 `user` 原因，不碰 session / security。恢复仍走 enable()。
+      addPause('user')
       // 顺序：先落盘（本机立即拒绝新请求），再清缓存（关闭前的数据不能回放），
       // 然后**告诉 Cloud 原因**，最后断连。
       //
@@ -2637,7 +2673,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       accessEpoch += 1
       // 忘记设备必须**清掉连接意愿**：否则下一次配对的另一台设备会直接继承
       // 「上一台设备被允许自动连接」的状态。
-      localState = { ...localState, autoConnect: false, pause: true }
+      localState = { ...localState, autoConnect: false, pauseReasons: [] }
       persistStop()
       cache.clear()
       resetGrantContext(grants)
@@ -2679,8 +2715,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       }
       // **必须在账户凭据清除之前调用**：那时 device_token 仍然有效。
       accessEpoch += 1
-      // 登出前先暂停：设备身份保留策略不变，但**不得**因为登出完成后又自动连上。
-      localState = { ...localState, pause: true }
+      // 登出前先加 `session`：这是**会话中断**，不是安全事件，也不是用户选择。
+      // 同账号重新登录后由 reconcile() 自动移除；user / security 原样保留。
+      addPause('session')
       persistStop()
       // 1. 本地立即拒绝新请求（connectIntent() 已为 false）
       // 2. 停止重连与在途尝试
@@ -2707,10 +2744,39 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     async reconcile() {
       if (shuttingDown) return
 
-      // 已登录用户变了（或登出）：这是安全事件，必须断开并置 blocked。
-      if (boundUserId !== null && deps.currentUserId() !== boundUserId) {
+      const currentUserId = deps.currentUserId()
+
+      // 1) 未登录 = **会话中断**，不是安全事件。
+      //
+      //    旧实现把 `null` 和「另一个用户 ID」混成同一条 user_mismatch，于是每次
+      //    正常登出都会进 blocked + needsReauth，同账号再登录也回不来。这里必须
+      //    分开：登出只加 `session`，不设 needsReauth，也不动 user / security。
+      if (currentUserId === null) {
+        addPause('session')
+        persistStop()
+        if (link.state !== 'idle' && link.state !== 'blocked') {
+          abortAttempt()
+          clearTimers()
+          transport?.close(1000, 'signed out')
+          transition(link, 'idle')
+        }
+        publish()
+        return
+      }
+
+      // 2) 换账号：这才是安全事件。
+      if (boundUserId !== null && currentUserId !== boundUserId) {
         enterBlocked('signed-in user differs from the bound user')
         return
+      }
+
+      // 3) 同账号回到登录态：只解除 `session`，user / security 原样保留。
+      if (boundUserId !== null && currentUserId === boundUserId && hasPause('session')) {
+        clearPause('session')
+        if (!persistAccessSwitch('enable')) {
+          link.lastError = 'session resumed, but the connect state could not be saved'
+        }
+        publish()
       }
 
       // 能力变化（例如开关刚被别处关掉）：上报即可，不必断。

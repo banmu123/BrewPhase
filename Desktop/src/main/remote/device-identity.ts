@@ -629,10 +629,50 @@ const stateSchemaV2 = z.object({
   pause: z.boolean(),
   cloudOrigin: z.string().min(1).max(256)
 })
-export type RemoteLocalState = z.infer<typeof stateSchemaV2>
+
+/**
+ * 暂停原因。三者互不覆盖，顺序固定（user → session → security）：
+ *
+ * - `user`：用户在设置里主动暂停。只有用户明确点「恢复连接」才能移除；
+ * - `session`：账户会话中断（登出 / 会话失效）。同账号重新登录后可自动移除；
+ * - `security`：设备安全阻断（用户不匹配、凭据被撤销、Origin 串台等）。
+ *   只有走完重新信任才能移除，普通登录或「恢复连接」都不行。
+ */
+export const REMOTE_PAUSE_REASONS = ['user', 'session', 'security'] as const
+export type RemotePauseReason = (typeof REMOTE_PAUSE_REASONS)[number]
+
+const pauseReasonSchema = z.enum(REMOTE_PAUSE_REASONS)
+
+/**
+ * v3：把单一的 `pause` 拆成原因列表。
+ *
+ * 为什么必须拆：`pause=true` 同时表达过「用户主动暂停」「登出」「安全阻断」三件事，
+ * 于是「同账号重新登录」既可能该恢复，也可能绝不该恢复——旧模型无法区分。
+ */
+const stateSchemaV3 = z.object({
+  version: z.literal(3),
+  autoConnect: z.boolean(),
+  // 不能加 `.max(3)`：重复项是合法输入（由 `normalizePauseReasons` 去重），
+  // 用长度上限会把 `['user','user']` 判成损坏文件 → 误 fail-closed。
+  pauseReasons: z.array(pauseReasonSchema),
+  cloudOrigin: z.string().min(1).max(256)
+})
+export type RemoteLocalState = z.infer<typeof stateSchemaV3>
 
 /** 当前落盘版本：写盘永远写这个版本。 */
-export const REMOTE_STATE_VERSION = 2
+export const REMOTE_STATE_VERSION = 3
+
+/**
+ * 归一化暂停原因：去重 + 按固定顺序排列。
+ *
+ * 顺序固定是为了「同一个语义状态永远序列化成同一个字节串」——否则
+ * `["session","user"]` 与 `["user","session"]` 会被当成两种状态，
+ * 测试与 diff 都会抖。
+ */
+export function normalizePauseReasons(input: readonly RemotePauseReason[]): RemotePauseReason[] {
+  const seen = new Set(input)
+  return REMOTE_PAUSE_REASONS.filter((reason) => seen.has(reason))
+}
 
 /**
  * 读不出来时用的状态：**不连接**。
@@ -644,7 +684,7 @@ export const REMOTE_STATE_VERSION = 2
 const DEFAULT_REMOTE_STATE: RemoteLocalState = {
   version: REMOTE_STATE_VERSION,
   autoConnect: false,
-  pause: false,
+  pauseReasons: [],
   cloudOrigin: DEFAULT_CLOUD_ORIGIN
 }
 
@@ -691,8 +731,32 @@ export function inspectRemoteState(paths: DeviceStorePaths): {
     return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'corrupt', migrated: false }
   }
 
-  const current = stateSchemaV2.safeParse(parsedJson)
-  if (current.success) return { state: current.data, problem: null, migrated: false }
+  const current = stateSchemaV3.safeParse(parsedJson)
+  if (current.success) {
+    return {
+      state: { ...current.data, pauseReasons: normalizePauseReasons(current.data.pauseReasons) },
+      problem: null,
+      migrated: false
+    }
+  }
+
+  const v2 = stateSchemaV2.safeParse(parsedJson)
+  if (v2.success) {
+    // v2 → v3：`pause=true` 无法区分是「用户主动暂停 / 登出 / 安全阻断」，
+    // 升级时**不能**擅自替用户解除暂停，统一映射成 `user`（最保守的一种）。
+    const migratedState: RemoteLocalState = {
+      version: REMOTE_STATE_VERSION,
+      autoConnect: v2.data.autoConnect,
+      pauseReasons: v2.data.pause ? ['user'] : [],
+      cloudOrigin: v2.data.cloudOrigin
+    }
+    try {
+      writeRemoteState(paths, migratedState)
+      return { state: migratedState, problem: null, migrated: true }
+    } catch {
+      return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'corrupt', migrated: false }
+    }
+  }
 
   const legacy = stateSchemaV1.safeParse(parsedJson)
   if (legacy.success) {
@@ -702,7 +766,7 @@ export function inspectRemoteState(paths: DeviceStorePaths): {
     const migratedState: RemoteLocalState = {
       version: REMOTE_STATE_VERSION,
       autoConnect: legacy.data.enabled,
-      pause: false,
+      pauseReasons: [],
       cloudOrigin: legacy.data.cloudOrigin
     }
     try {

@@ -305,7 +305,7 @@ function makeService(
   registrarFactory: Parameters<typeof createRemoteService>[0]['registrar'],
   secretBox: RemoteSecretBox = memoryBox()
 ): RemoteService {
-  writeRemoteState(deviceStorePaths(dir), { version: 2, autoConnect: false, pause: false, cloudOrigin: SCRIPT_ORIGIN })
+  writeRemoteState(deviceStorePaths(dir), { version: 3, autoConnect: false, pauseReasons: [], cloudOrigin: SCRIPT_ORIGIN })
   service = createRemoteService({
     db: handle.db,
     services,
@@ -423,8 +423,8 @@ describe('A. register 单飞与迟到响应', () => {
     await signingOut
     await expect(registering).rejects.toThrow(/interrupted/)
 
-    // S11：登出必须把连接按停，且**落盘**——否则下次启动会自己连回去。
-    expect(readRemoteState(deviceStorePaths(dir)).pause).toBe(true)
+    // S11（R2K3 语义）：登出是**会话中断**，落盘的是 `session`，不是用户主动暂停。
+    expect(readRemoteState(deviceStorePaths(dir)).pauseReasons).toContain('session')
 
     expectNoLocalCredential(svc)
     const device = [...cloud.devices.values()][0]!

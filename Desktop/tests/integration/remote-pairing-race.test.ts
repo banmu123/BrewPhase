@@ -115,7 +115,7 @@ function makeService(
   secretBox: RemoteSecretBox = memoryBox()
 ): RemoteService {
   const origin = gatewayUrl || SCRIPT_ORIGIN
-  writeRemoteState(deviceStorePaths(dir), { version: 2, autoConnect: false, pause: false, cloudOrigin: origin })
+  writeRemoteState(deviceStorePaths(dir), { version: 3, autoConnect: false, pauseReasons: [], cloudOrigin: origin })
   service = createRemoteService({
     db: handle.db,
     services,

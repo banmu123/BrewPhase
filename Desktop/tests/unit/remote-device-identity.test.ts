@@ -263,7 +263,7 @@ describe('开关状态的 fail-closed 与诊断', () => {
   })
 
   it('文件不是合法 JSON → 关闭，problem=corrupt，绝不继承上一次的 enabled', async () => {
-    writeRemoteState(paths, { version: 2, autoConnect: true, pause: false, cloudOrigin: 'https://cloud.example.com' })
+    writeRemoteState(paths, { version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com' })
     writeFileSync(paths.statePath, '{"version":1,"enabled":true', 'utf8')
 
     const inspected = inspectRemoteState(paths)
@@ -290,9 +290,9 @@ describe('开关状态的 fail-closed 与诊断', () => {
   })
 
   it('合法文件 → 原样读回，problem=null', async () => {
-    writeRemoteState(paths, { version: 2, autoConnect: true, pause: false, cloudOrigin: 'https://cloud.example.com' })
+    writeRemoteState(paths, { version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com' })
     const inspected = inspectRemoteState(paths)
-    expect(inspected.state).toEqual({ version: 2, autoConnect: true, pause: false, cloudOrigin: 'https://cloud.example.com' })
+    expect(inspected.state).toEqual({ version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com' })
     expect(inspected.problem).toBe(null)
     expect(readRemoteState(paths)).toEqual(inspected.state)
   })
@@ -304,19 +304,19 @@ describe('v1 → v2 状态迁移（R2K1）', () => {
     writeFileSync(paths.statePath, JSON.stringify(payload), 'utf8')
   }
 
-  it('v1 enabled=true → autoConnect=true、pause=false，且已落盘为 v2', () => {
+  it('v1 enabled=true → autoConnect=true、无暂停原因，且已落盘为 v3', () => {
     writeLegacy({ version: 1, enabled: true, cloudOrigin: 'https://cloud.example.com' })
 
     const inspected = inspectRemoteState(paths)
     expect(inspected.migrated).toBe(true)
     expect(inspected.problem).toBe(null)
     expect(inspected.state.autoConnect).toBe(true)
-    expect(inspected.state.pause).toBe(false)
+    expect(inspected.state.pauseReasons).toEqual([])
 
     // 迁移必须真的落盘：再读一次不能再触发迁移。
     const second = inspectRemoteState(paths)
     expect(second.migrated).toBe(false)
-    expect(second.state).toEqual({ version: 2, autoConnect: true, pause: false, cloudOrigin: 'https://cloud.example.com' })
+    expect(second.state).toEqual({ version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com' })
   })
 
   it('v1 enabled=false → autoConnect=false（不推断用户曾同意自动连接）', () => {
@@ -325,7 +325,7 @@ describe('v1 → v2 状态迁移（R2K1）', () => {
     const inspected = inspectRemoteState(paths)
     expect(inspected.migrated).toBe(true)
     expect(inspected.state.autoConnect).toBe(false)
-    expect(inspected.state.pause).toBe(false)
+    expect(inspected.state.pauseReasons).toEqual([])
   })
 
   it('迁移后 cloudOrigin 原样保留', () => {
@@ -334,11 +334,11 @@ describe('v1 → v2 状态迁移（R2K1）', () => {
   })
 
   it('v2 合法文件 → 原样读回，migrated=false', () => {
-    writeRemoteState(paths, { version: 2, autoConnect: true, pause: true, cloudOrigin: 'https://cloud.example.com' })
+    writeRemoteState(paths, { version: 3, autoConnect: true, pauseReasons: ['user'], cloudOrigin: 'https://cloud.example.com' })
     const inspected = inspectRemoteState(paths)
     expect(inspected.migrated).toBe(false)
     expect(inspected.problem).toBe(null)
-    expect(inspected.state.pause).toBe(true)
+    expect(inspected.state.pauseReasons).toEqual(['user'])
   })
 
   it('未知版本（version=3）→ fail-closed', () => {
@@ -354,11 +354,63 @@ describe('v1 → v2 状态迁移（R2K1）', () => {
     try {
       const inspected = inspectRemoteState(paths)
       expect(inspected.state.autoConnect).toBe(false)
-      expect(inspected.state.pause).toBe(false)
+      expect(inspected.state.pauseReasons).toEqual([])
       expect(inspected.problem).toBe('corrupt')
       expect(inspected.migrated).toBe(false)
     } finally {
       chmodSync(paths.dir, 0o700)
     }
+  })
+})
+
+describe('v2 → v3 迁移（R2K3）', () => {
+  const writeV2 = (payload: unknown): void => {
+    mkdirSync(paths.dir, { recursive: true })
+    writeFileSync(paths.statePath, JSON.stringify(payload), 'utf8')
+  }
+
+  it('v2 pause=false → pauseReasons=[]，autoConnect 与 cloudOrigin 保留', () => {
+    writeV2({ version: 2, autoConnect: true, pause: false, cloudOrigin: 'https://keep.example.com' })
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.migrated).toBe(true)
+    expect(inspected.state).toEqual({
+      version: 3,
+      autoConnect: true,
+      pauseReasons: [],
+      cloudOrigin: 'https://keep.example.com'
+    })
+  })
+
+  it('v2 pause=true → ["user"]（升级不得擅自解除旧暂停）', () => {
+    writeV2({ version: 2, autoConnect: true, pause: true, cloudOrigin: 'https://cloud.example.com' })
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.migrated).toBe(true)
+    expect(inspected.state.pauseReasons).toEqual(['user'])
+    // 再读一次：已经是 v3，不再触发迁移
+    expect(inspectRemoteState(paths).migrated).toBe(false)
+  })
+
+  it('v3 里重复或乱序的原因会被归一化', () => {
+    writeV2({
+      version: 3,
+      autoConnect: true,
+      pauseReasons: ['security', 'user', 'user', 'session'],
+      cloudOrigin: 'https://cloud.example.com'
+    })
+    expect(inspectRemoteState(paths).state.pauseReasons).toEqual(['user', 'session', 'security'])
+  })
+
+  it('v3 含未知原因 → fail-closed', () => {
+    writeV2({ version: 3, autoConnect: true, pauseReasons: ['billing'], cloudOrigin: 'https://cloud.example.com' })
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.state.autoConnect).toBe(false)
+    expect(inspected.problem).toBe('corrupt')
+  })
+
+  it('未知版本（4）→ fail-closed', () => {
+    writeV2({ version: 4, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com' })
+    const inspected = inspectRemoteState(paths)
+    expect(inspected.state.autoConnect).toBe(false)
+    expect(inspected.problem).toBe('corrupt')
   })
 })

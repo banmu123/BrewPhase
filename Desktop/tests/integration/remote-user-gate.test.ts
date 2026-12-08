@@ -115,9 +115,9 @@ async function seedDevice(boundUserId = USER_A): Promise<void> {
 
 function enableSwitch(enabled: boolean, origin = gatewayUrl): void {
   writeRemoteState(deviceStorePaths(dir), {
-    version: 2,
+    version: 3,
     autoConnect: enabled,
-    pause: false,
+    pauseReasons: [],
     cloudOrigin: origin
   })
 }
@@ -251,10 +251,11 @@ describe('其它入口同样不能绕过', () => {
     await service.start()
     await waitFor(() => gateway!.connections === 1)
 
-    // A 登出。
+    // A 登出：R2K3 起这是**会话中断**，不是安全阻断——旧实现会误进 blocked。
     currentUserId = null
     await service.reconcile()
-    expect(service.status().linkState).toBe('blocked')
+    expect(service.status().linkState).toBe('idle')
+    expect(readRemoteState(deviceStorePaths(dir)).pauseReasons).toContain('session')
 
     const callsAfterLogout = factoryCalls
 
@@ -486,5 +487,79 @@ describe('编码：公钥必须是裸 32 字节的 base64url', () => {
     const encoded = encodeRawPublicKey(publicKey)
     expect(encoded).toHaveLength(43)
     expect(encoded).toMatch(/^[A-Za-z0-9_-]{43}$/)
+  })
+})
+
+describe('R2K3：登出是会话中断，不是安全阻断', () => {
+  it('currentUserId 变 null：加 session、不进 blocked、不设 needsReauth', async () => {
+    const gateway = await startMockGateway({})
+    gatewayUrl = gateway.url
+    await seedDevice(USER_A)
+    await enableSwitch(true)
+    currentUserId = USER_A
+    service = makeService()
+    await service.start()
+    await waitFor(() => gateway.connections === 1)
+
+    currentUserId = null
+    await service.reconcile()
+
+    const status = service.status()
+    // 关键回归：旧实现会进 blocked + needsReauth（把 null 当成 user mismatch）
+    expect(status.needsReauth).toBe(false)
+    expect(status.enabled).toBe(false)
+    const persisted = readRemoteState(deviceStorePaths(dir))
+    expect(persisted.pauseReasons).toContain('session')
+    expect(persisted.autoConnect).toBe(true) // 意愿保留，登出不撤销
+  })
+
+  it('同账号重新登录：只清 session，user 暂停仍挡住连接', async () => {
+    const gateway = await startMockGateway({})
+    gatewayUrl = gateway.url
+    await seedDevice(USER_A)
+    await enableSwitch(true)
+    currentUserId = USER_A
+    service = makeService()
+    await service.start()
+    await waitFor(() => gateway.connections === 1)
+
+    // 用户主动暂停（会与 session 并存）
+    await service.disable()
+    currentUserId = null
+    await service.reconcile()
+
+    let persisted = readRemoteState(deviceStorePaths(dir))
+    expect(persisted.pauseReasons).toEqual(['user', 'session'])
+
+    // 同账号回来：只清 session
+    currentUserId = USER_A
+    await service.reconcile()
+    persisted = readRemoteState(deviceStorePaths(dir))
+    expect(persisted.pauseReasons).toEqual(['user'])
+    expect(service.status().enabled).toBe(false)
+    expect(service.status().linkState).not.toBe('online')
+
+    // 用户显式恢复：只清 user
+    await service.enable()
+    expect(readRemoteState(deviceStorePaths(dir)).pauseReasons).toEqual([])
+  })
+
+  it('security 不会被普通 enable() 清除', async () => {
+    const gateway = await startMockGateway({})
+    gatewayUrl = gateway.url
+    await seedDevice(USER_B) // 设备属于 B
+    await enableSwitch(true)
+    currentUserId = USER_A // 当前登录 A
+    service = makeService()
+    await service.start()
+
+    expect(service.status().linkState).toBe('blocked')
+    expect(readRemoteState(deviceStorePaths(dir)).pauseReasons).toContain('security')
+
+    // 普通恢复不能解除安全阻断
+    await service.enable()
+    expect(readRemoteState(deviceStorePaths(dir)).pauseReasons).toContain('security')
+    expect(service.status().linkState).toBe('blocked')
+    expect(service.status().needsReauth).toBe(true)
   })
 })

@@ -198,7 +198,7 @@ async function waitForDiagnosis(
 /** 打开开关（等价于用户已授权范围）。 */
 async function enableSwitch(paths: ReturnType<typeof deviceStorePaths>, origin = gatewayUrl) {
   const { writeRemoteState } = await import('../../src/main/remote/device-identity')
-  writeRemoteState(paths, { version: 2, autoConnect: true, pause: false, cloudOrigin: origin })
+  writeRemoteState(paths, { version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: origin })
 }
 
 function makeService(overrides: {
@@ -652,7 +652,7 @@ describe('退出与清理', () => {
     expect(status.enabled).toBe(false)
     // S10：忘记设备必须清空连接意愿，否则下一台设备会继承旧的自动连接状态。
     expect(readRemoteState(paths).autoConnect).toBe(false)
-    expect(readRemoteState(paths).pause).toBe(true)
+    expect(readRemoteState(paths).pauseReasons).toEqual([])
     expect(store.currentGeneration()).toBe(before + 1)
     expect((await store.load()).status).toBe('empty')
   })
