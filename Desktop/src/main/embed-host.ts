@@ -37,31 +37,95 @@ const NO_STORE_HEADERS = {
 
 const WRAPPER_CSP = "default-src 'none'; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'"
 
+/**
+ * 测试缝隙：允许注入 `createServer`。
+ *
+ * 生产环境永远走 `node:http` 的默认实现；注入只用于**确定性地**制造
+ * 「listen 之前 / 之后发生 error」这类在真实内核上无法稳定复现的时序
+ * （Phase 4.2-R2C：启动期 error 曾让 Promise 永久 pending，进而卡死 bootstrap）。
+ */
+export type EmbedHostDeps = {
+  createServer?: typeof createServer
+}
+
 export class EmbedHost {
   private server: Server | null = null
   private port: number | null = null
+  /** 进行中的启动（并发 start 复用同一个 Promise，避免重复 listen 泄漏 server）。 */
+  private starting: Promise<string> | null = null
+
+  constructor(private readonly deps: EmbedHostDeps = {}) {}
 
   /** 启动（幂等）：绑定 127.0.0.1:0（内核分配端口），返回包装页 origin。 */
   start(): Promise<string> {
     if (this.server && this.port) return Promise.resolve(`http://127.0.0.1:${this.port}`)
+    if (this.starting) return this.starting
+    const starting = this.startOnce()
+    this.starting = starting
+    // 落定后即清掉引用：失败要能重试，成功由 server/port 承接。
+    const clear = (): void => {
+      if (this.starting === starting) this.starting = null
+    }
+    starting.then(clear, clear)
+    return starting
+  }
+
+  private startOnce(): Promise<string> {
+    const makeServer = this.deps.createServer ?? createServer
     return new Promise((resolve, reject) => {
-      const server = createServer((request, response) => {
+      /**
+       * 启动是否已落定（resolve 或 reject 过）。
+       *
+       * 这是本类的**关键状态**：`this.server` 只有 listen 成功后才赋值，
+       * 所以不能再用 `this.server !== server` 判断「这是不是当前这台」——
+       * listen 之前的 error 会被那个判断当成「历史 server 的事件」直接丢掉，
+       * Promise 永远 pending，`index.ts` 里 await 它的 bootstrap 就卡死。
+       */
+      let settled = false
+      const server = makeServer((request, response) => {
         void this.handle(request, response)
       })
-      server.on('error', (error) => {
-        if (this.server !== server) return
-        this.server = null
-        this.port = null
+
+      const onError = (error: Error): void => {
+        // 只有「当前这台」才清状态：历史 server 的延迟事件不能污染新 server。
+        const isCurrent = this.server === server
+        if (isCurrent) {
+          this.server = null
+          this.port = null
+        }
+        if (settled) {
+          // listen 之后的运行期错误：Promise 已 resolve，只做状态清理，
+          // 让 origin() 立刻回 null（调用方据此走“未运行”回退）。
+          return
+        }
+        settled = true
         reject(error)
-      })
+      }
+
+      server.on('error', onError)
       server.listen(0, '127.0.0.1', () => {
+        if (settled) {
+          // 已经因 error 落定：晚到的 listening 回调不能再把状态写成「已启动」。
+          try {
+            server.close()
+          } catch {
+            /* 关闭失败不影响落定结果 */
+          }
+          return
+        }
         const address = server.address()
         const port = typeof address === 'object' && address ? address.port : 0
         if (!port) {
-          server.close()
+          settled = true
+          try {
+            server.close()
+          } catch {
+            /* ignore */
+          }
           reject(new Error('embed host 分配端口失败'))
           return
         }
+        settled = true
         this.server = server
         this.port = port
         resolve(`http://127.0.0.1:${port}`)
