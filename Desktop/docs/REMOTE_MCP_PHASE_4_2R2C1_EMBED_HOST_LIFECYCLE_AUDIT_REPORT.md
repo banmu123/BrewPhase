@@ -113,7 +113,7 @@ export const EMBED_HOST_CANCELLED = 'EMBED_HOST_CANCELLED'
 
 ### 4.2 legacy control harness
 
-在测试文件内**逐字复刻**旧实现（仅测试用，不进生产、不进历史）：
+在测试文件内复刻旧实现中**与本次错误及 stop 生命周期有关的控制流**（`server.on('error')` 的 `this.server !== server` 早退判断、listening 回调里赋值 `this.server`、以及只关 `this.server` 的 `stop()`），其余部分（请求处理、Host 校验、响应头）不复制，仅测试用、不进生产、不进历史：
 
 ```ts
 class LegacyEmbedHost {
@@ -181,7 +181,13 @@ class LegacyEmbedHost {
 | Keychain 条目名 | **否** | 两者都是 `brewphase-desktop Safe Storage` |
 | Keychain 访问权 | **仅按 ACL 区分** | ACL 记录的是代码签名 designated requirement（含 Bundle ID + Team ID）；Bundle ID 不同 ⇒ 首次访问需用户授权 |
 
-**「始终允许」的实际后果**：把测试构建的 DR 追加进该条目 ACL。此后这个调试构建（未公证、产物在 `~/brewphase-staging-test-build-r2c`、可被本地任意进程替换）即可解密**用同一把 key 加密的任何密文**。它读不到正式版 `credentials.json`（userData 不同），所以不是"立刻可读正式凭据"，但 ACL 授权是**持久且按构建身份**的——把临时验收构建留在正式密钥的信任集合里，属于不应保留的权限扩张。
+**「始终允许」的实际后果**：把测试构建的代码签名身份追加进该条目 ACL。macOS 的 ACL 依据 **Designated Requirement（DR）**判定，DR 由代码签名决定（通常是「指定 Bundle ID + 指定 Team ID + 由 Apple 签发的 Developer ID 证书」这一组合）。因此：
+
+- **不是**「任意本地进程替换 App 就能读取」——未签名、ad-hoc 签名、或 Team/Bundle 不匹配的替换程序**不会**自动继承该 ACL，系统会重新询问或直接拒绝；
+- 但**任何满足同一 DR 的构建**（同一个 Bundle ID、同一张 Developer ID 证书签出来的任意产物，包括本地重新签名的新构建）都会被系统认作同一身份而静默放行——这恰好也是「用同一证书重签一个调试构建」的现实路径；
+- 也就是说风险边界是**「证书 + Bundle ID」**，而不是「文件路径」。测试构建放在 `~/brewphase-staging-test-build-r2c`（未公证、可被覆盖）只是让「拿到该路径并替换文件」更容易，真正的门槛仍是那张 Developer ID 私钥。
+
+它读不到正式版 `credentials.json`（userData 不同），所以不是"立刻可读正式凭据"，但 ACL 授权是**持久且按签名身份**的——把临时验收构建留在正式密钥的信任集合里，属于不应保留的权限扩张。
 
 **因此本阶段明确：**
 
@@ -255,6 +261,18 @@ class LegacyEmbedHost {
 | **Keychain 隔离** | **新增 P2-8（已记录，未修复）** | 测试 App 与正式版共用 `brewphase-desktop Safe Storage`；`Bundle ID 不同 ≠ 隔离`；在共用条目上做授权会把调试构建留在正式密钥的信任集合里 |
 | P2-1 … P2-7 | 不变 | — |
 | P3-4 | 不变 | `credentials.ts` 依赖 Electron 45 已弃用、46 将移除的**同步** safeStorage API（官方文档亦确认该 API 会阻塞主线程等待用户输入）。本阶段不做异步迁移 |
+
+### 10.1 Electron 版本事实（R2D 同步）
+
+| 项 | 值 | 依据 |
+|---|---|---|
+| 项目锁定版本 | `^45.2.3`，实际安装 **45.2.3** | `Desktop/package.json` + App 内 `Electron Framework` |
+| 45 主版本最新稳定 | **45.6.1** | `registry.npmjs.org/electron/latest` → `45.6.1` |
+| 46 状态 | **Beta**（`46.0.0-beta.1` 已发布） | npm registry 版本序列 |
+| 同步 safeStorage API | 官方文档明确「deprecated … will be removed in Electron 46」 | `electronjs.org/docs/latest/api/safe-storage` |
+| 本阶段动作 | **不升级、不迁移**——R2D 继续用 45.2.3 | 任务书约束 |
+
+异步 API 迁移（`isAsyncEncryptionAvailable` / `encryptStringAsync` / `decryptStringAsync`，含旧密文兼容解密与凭据迁移测试）保留为**独立后续工程**，不与验收阶段混做。
 
 ---
 
