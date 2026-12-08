@@ -45,7 +45,7 @@ test('安全面板：入口隐藏时，已开启的远程访问仍能从 UI 找�
   mkdirSync(remoteDir, { recursive: true })
   writeFileSync(
     join(remoteDir, 'state.json'),
-    JSON.stringify({ version: 1, enabled: true, cloudOrigin: 'https://cloud.example.com' }),
+    JSON.stringify({ version: 2, autoConnect: true, pause: false, cloudOrigin: 'https://cloud.example.com' }),
     'utf8'
   )
 

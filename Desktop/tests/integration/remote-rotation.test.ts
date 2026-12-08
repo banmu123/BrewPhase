@@ -178,7 +178,7 @@ async function seedDevice(
 }
 
 function enableSwitch(paths: ReturnType<typeof deviceStorePaths>, origin = gatewayUrl): void {
-  writeRemoteState(paths, { version: 1, enabled: true, cloudOrigin: origin })
+  writeRemoteState(paths, { version: 2, autoConnect: true, pause: false, cloudOrigin: origin })
 }
 
 function makeService(overrides: {

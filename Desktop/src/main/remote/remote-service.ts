@@ -309,6 +309,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   if (inspectedState.problem === 'corrupt' || inspectedState.problem === 'unreadable') {
     log(`[remote] state.json is ${inspectedState.problem}; remote access defaults to off`)
   }
+  if (inspectedState.migrated) {
+    log('[remote] state.json migrated v1 → v2 (enabled → autoConnect, pause=false)')
+  }
   /** 当前**配置**的 Cloud 源（进程启动时确定，不随载荷变化）。 */
   const configuredOrigin = deps.cloudOrigin ?? localState.cloudOrigin
 
@@ -348,7 +351,16 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    * 不读 Renderer 的任何状态，也不看 `REMOTE_ACCESS_VISIBLE`——后者只是
    * 界面可见性配置，永远不构成授权。
    */
-  const accessEnabled = (): boolean => localState.enabled && !shuttingDown
+  /**
+   * 连接意愿：`autoConnect && !pause`。
+   *
+   * 这两个字段都**不是**身份或信任凭证：真正的准入还要过 `identityGate()`。
+   * 把它单独抽出来，是因为 `RemoteStatus.enabled`（IPC 公共字段）与
+   * `verdict()`（Cloud 上报）都必须看到同一个派生值。
+   */
+  const connectIntent = (): boolean => localState.autoConnect && !localState.pause
+
+  const accessEnabled = (): boolean => connectIntent() && !shuttingDown
 
   /**
    * 开关切换的代际号。
@@ -367,7 +379,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    * 再把真实结果告诉界面。返回 false 即表示「重启后这个选择不成立」。
    *
    * `kind` 只影响失败时的诊断标记（`enable_failed` / `disable_failed`），
-   * 不影响 fail-closed 行为——那由调用方翻转 `localState.enabled` 决定。
+   * 不影响 fail-closed 行为——那由调用方翻转 `localState.pause` / `autoConnect` 决定。
    */
   const persistAccessSwitch = (kind: 'enable' | 'disable'): boolean => {
     try {
@@ -728,7 +740,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
 
   const verdict = (): { serviceable: boolean; reason: RemoteUnserviceableReason | null } =>
     judgeServiceable({
-      enabled: localState.enabled,
+      enabled: connectIntent(),
       boundUserId,
       currentUserId: deps.currentUserId(),
       dbReady,
@@ -753,7 +765,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   const service = (): RemoteStatus =>
     buildStatus({
       link,
-      enabled: localState.enabled,
+      // `RemoteStatus.enabled` 是公共 IPC 契约：保持与旧版一致的语义
+      // （「用户是否允许连接」），由新字段派生，渲染端无需改动。
+      enabled: connectIntent(),
       deviceId,
       boundUserId,
       needsReauth,
@@ -885,8 +899,11 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     // 而 `claimOnce` 是异步的——不在这里断掉，它会在 await 之后继续用
     // 旧用户身份轮询（并把结果落盘到新用户的设备目录）。
     cancelRegistration('blocked')
-    localState = { ...localState, enabled: false }
-    // 落盘失败不阻止本地收紧：内存里的 enabled 已经是 false。
+    // blocked 是安全终态：这里按成「暂停」，但**保留** autoConnect——
+    // 解除需要用户重新授权，任何后台路径（reconcile / scheduleReconnect /
+    // resume / rotationDue）都不得自行把它翻回来。
+    localState = { ...localState, pause: true }
+    // 落盘失败不阻止本地收紧：内存里的 pause 已经是 true。
     persistAccessSwitch('disable')
     cache.clear()
     resetGrantContext(grants)
@@ -2391,11 +2408,14 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       }
       // 显式开启：推进切换代际（在途 disable 的收尾据此让路）。
       accessEpoch += 1
-      localState = { ...localState, enabled: true }
+      const previousState = localState
+      localState = { ...localState, autoConnect: true, pause: false }
       if (!persistAccessSwitch('enable')) {
-        // 落盘失败 ⇒ 这次「开启」在重启后不成立。fail-closed：内存也回滚成关闭，
-        // 否则会出现「主进程认为开着（下一次连）/ 界面以为关着」的分裂状态。
-        localState = { ...localState, enabled: false }
+        // 落盘失败 ⇒ 这次「开启」在重启后不成立。fail-closed：把内存**整体**
+        // 回滚到落盘前的状态。不能只写回 `pause=true`——那会把用户原本的
+        // autoConnect 一起抹掉，出现「主进程认为开着（下一次连）/ 界面以为关着」
+        // 的分裂状态。
+        localState = previousState
         link.lastError = 'could not save the remote access switch; remote access stays off'
         publish()
         return service()
@@ -2415,7 +2435,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     async disable() {
       // 先推进代际：从这一刻起，任何在途的旧收尾都不再能改动状态。
       const epoch = ++accessEpoch
-      localState = { ...localState, enabled: false }
+      // 「关闭」在 v2 里映射成暂停：保留 autoConnect（用户意愿未撤回），
+      // 只把当前连接按停。重新开启仍走 enable()。
+      localState = { ...localState, pause: true }
       // 顺序：先落盘（本机立即拒绝新请求），再清缓存（关闭前的数据不能回放），
       // 然后**告诉 Cloud 原因**，最后断连。
       //
@@ -2572,7 +2594,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 顺序：先停路由（关开关）→ 清缓存/上下文 → **等在途配对收敛** →
       // 代际号 +1 并删凭据。
       accessEpoch += 1
-      localState = { ...localState, enabled: false }
+      // 忘记设备必须**清掉连接意愿**：否则下一次配对的另一台设备会直接继承
+      // 「上一台设备被允许自动连接」的状态。
+      localState = { ...localState, autoConnect: false, pause: true }
       persistAccessSwitch('disable')
       cache.clear()
       resetGrantContext(grants)
@@ -2614,9 +2638,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       }
       // **必须在账户凭据清除之前调用**：那时 device_token 仍然有效。
       accessEpoch += 1
-      localState = { ...localState, enabled: false }
+      // 登出前先暂停：设备身份保留策略不变，但**不得**因为登出完成后又自动连上。
+      localState = { ...localState, pause: true }
       persistAccessSwitch('disable')
-      // 1. 本地立即拒绝新请求（isEnabled 已为 false）
+      // 1. 本地立即拒绝新请求（connectIntent() 已为 false）
       // 2. 停止重连与在途尝试
       abortAttempt()
       cancelRegistration('sign out')

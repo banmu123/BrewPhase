@@ -219,7 +219,7 @@ async function seedDevice(): Promise<void> {
 /** 打开开关（等价于用户上次已经在设置页里启用过）。 */
 async function writeEnabledState(enabled: boolean): Promise<void> {
   const { writeRemoteState } = await import('../../src/main/remote/device-identity')
-  writeRemoteState(deviceStorePaths(dir), { version: 1, enabled, cloudOrigin: 'https://cloud.test' })
+  writeRemoteState(deviceStorePaths(dir), { version: 2, autoConnect: enabled, pause: false, cloudOrigin: 'https://cloud.test' })
 }
 
 function helloOkFrame(): string {

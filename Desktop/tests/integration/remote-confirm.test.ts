@@ -107,7 +107,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function makeService(registrar: DeviceRegistrarFactory): RemoteService {
-  writeRemoteState(deviceStorePaths(dir), { version: 1, enabled: false, cloudOrigin: gatewayUrl })
+  writeRemoteState(deviceStorePaths(dir), { version: 2, autoConnect: false, pause: false, cloudOrigin: gatewayUrl })
   return createRemoteService({
     db: handle.db,
     services,

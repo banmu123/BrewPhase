@@ -115,8 +115,9 @@ async function seedDevice(boundUserId = USER_A): Promise<void> {
 
 function enableSwitch(enabled: boolean, origin = gatewayUrl): void {
   writeRemoteState(deviceStorePaths(dir), {
-    version: 1,
-    enabled,
+    version: 2,
+    autoConnect: enabled,
+    pause: false,
     cloudOrigin: origin
   })
 }
@@ -171,7 +172,7 @@ describe('主场景：A 绑定、开关关闭退出，B 登录后启动并 enabl
     expect(factoryCalls).toBe(0)
     expect(gateway.connections).toBe(0)
     // 落盘也必须是关着的：进程重启后不会「又开着」。
-    expect(readRemoteState(deviceStorePaths(dir)).enabled).toBe(false)
+    expect(readRemoteState(deviceStorePaths(dir)).autoConnect).toBe(false)
   })
 })
 

@@ -601,23 +601,50 @@ export function createDeviceStore(paths: DeviceStorePaths, box: RemoteSecretBox)
 
 // MARK: - 非敏感状态（开关 + cloudOrigin）
 
-const stateSchema = z.object({
+/**
+ * v1（R2K1 之前）：单一 `enabled` 布尔。
+ *
+ * 只用于**迁移读取**。不要拿 v2 schema 去解析旧格式，也不要让 v2 走这条分支——
+ * 两种格式的语义不同（`enabled=true` 到底代表「愿意自动连」还是「上次是开的」，
+ * 旧文件回答不了），必须显式归一化。
+ */
+const stateSchemaV1 = z.object({
   version: z.literal(1),
   enabled: z.boolean(),
   cloudOrigin: z.string().min(1).max(256)
 })
-export type RemoteLocalState = z.infer<typeof stateSchema>
 
 /**
- * 读不出来时用的状态：**关闭**。
+ * v2：把「用户意愿」与「当前是否暂停」拆成两个字段。
  *
- * 这是 Remote Access 总开关的 fail-closed 基线——配置不存在、损坏、无权读取，
- * 一律按「用户没有开启远程访问」处理，绝不以「设备凭据还在」或「上次连成功过」
- * 推断开关是开的。
+ * - `autoConnect`：用户**明确允许**这台设备在安全条件满足时自动建立连接。
+ *   它不是设备信任凭证，也不是登录凭证；
+ * - `pause`：临时暂停。即使 `autoConnect=true`，也不得建连、重连或处理请求。
+ *
+ * 唯一派生规则：`autoConnect && !pause`。两者都不能绕过 `identityGate()`。
+ */
+const stateSchemaV2 = z.object({
+  version: z.literal(2),
+  autoConnect: z.boolean(),
+  pause: z.boolean(),
+  cloudOrigin: z.string().min(1).max(256)
+})
+export type RemoteLocalState = z.infer<typeof stateSchemaV2>
+
+/** 当前落盘版本：写盘永远写这个版本。 */
+export const REMOTE_STATE_VERSION = 2
+
+/**
+ * 读不出来时用的状态：**不连接**。
+ *
+ * 这是 Remote Access 的 fail-closed 基线——配置不存在、损坏、无权读取、
+ * 迁移落盘失败，一律按「没有连接意愿」处理，绝不以「设备凭据还在」或
+ * 「上次连成功过」推断应该自动连接。
  */
 const DEFAULT_REMOTE_STATE: RemoteLocalState = {
-  version: 1,
-  enabled: false,
+  version: REMOTE_STATE_VERSION,
+  autoConnect: false,
+  pause: false,
   cloudOrigin: DEFAULT_CLOUD_ORIGIN
 }
 
@@ -638,6 +665,8 @@ export type RemoteStateProblem = 'missing' | 'unreadable' | 'corrupt'
 export function inspectRemoteState(paths: DeviceStorePaths): {
   state: RemoteLocalState
   problem: RemoteStateProblem | null
+  /** true = 本次从 v1 迁移成 v2，且已成功落盘。 */
+  migrated: boolean
 } {
   let raw: string
   try {
@@ -648,19 +677,46 @@ export function inspectRemoteState(paths: DeviceStorePaths): {
     // 后者读起来也是 ENOENT（Windows 尤其如此），但它是异常，要能被看见。
     if (code === 'ENOENT') {
       if (existsSync(paths.dir) && !directoryExists(paths.dir)) {
-        return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'unreadable' }
+        return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'unreadable', migrated: false }
       }
-      return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'missing' }
+      return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'missing', migrated: false }
     }
-    return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'unreadable' }
+    return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'unreadable', migrated: false }
   }
+
+  let parsedJson: unknown
   try {
-    const parsed = stateSchema.safeParse(JSON.parse(raw))
-    if (parsed.success) return { state: parsed.data, problem: null }
+    parsedJson = JSON.parse(raw)
   } catch {
-    /* 非 JSON */
+    return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'corrupt', migrated: false }
   }
-  return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'corrupt' }
+
+  const current = stateSchemaV2.safeParse(parsedJson)
+  if (current.success) return { state: current.data, problem: null, migrated: false }
+
+  const legacy = stateSchemaV1.safeParse(parsedJson)
+  if (legacy.success) {
+    // 迁移语义：**只有** `enabled=true` 能推出「用户曾明确允许连接」。
+    // `enabled=false` 既可能是从未开启，也可能是主动关闭——旧文件无法区分，
+    // 因此统一迁移成 autoConnect=false，绝不因为升级而擅自建立连接意愿。
+    const migratedState: RemoteLocalState = {
+      version: REMOTE_STATE_VERSION,
+      autoConnect: legacy.data.enabled,
+      pause: false,
+      cloudOrigin: legacy.data.cloudOrigin
+    }
+    try {
+      writeRemoteState(paths, migratedState)
+      return { state: migratedState, problem: null, migrated: true }
+    } catch {
+      // 迁移落盘失败 ⇒ 不得继续使用一个没能可靠持久化的连接意愿。
+      // 内存也按「不连接」处理（fail-closed），并交给上层记诊断。
+      return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'corrupt', migrated: false }
+    }
+  }
+
+  // 未知 version / 字段不匹配：fail-closed。
+  return { state: { ...DEFAULT_REMOTE_STATE }, problem: 'corrupt', migrated: false }
 }
 
 export function readRemoteState(paths: DeviceStorePaths): RemoteLocalState {
