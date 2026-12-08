@@ -2,7 +2,15 @@
 
 > 性质：**诊断 + 只读审查**。未登录、未建用户/设备、未执行任何 Keychain 授权、未改正式版身份。
 >
-> 一句话结论：**最小 Electron 对照复现了与 BrewPhase 完全相同的 GPU FATAL**（同文件同行），因此 R2D 的启动失败属于 **Agent / 宿主运行环境阻断**，与 BrewPhase 业务代码无关；但本环境仍**不具备** GUI 验收能力，故 UI 与 safeStorage 保持 `NOT VERIFIED`，本阶段判定 **`BLOCKED: GUI SESSION UNAVAILABLE`**。
+> 一句话结论：**最小 Electron 对照复现了与 BrewPhase 完全相同的 GPU FATAL**（同文件同行），因此 R2D 的启动失败属于 **Agent 运行环境（具体是 agent shell 子进程的启动上下文）阻断**，与 BrewPhase 业务代码无关；但**本 Agent 运行时**仍不具备 GUI 验收能力，故 UI 与 safeStorage 保持 `NOT VERIFIED`，本阶段判定 **`BLOCKED: GUI SESSION UNAVAILABLE`**。
+>
+> **⚠ R2F 对本阶段结论的修正（2026-12-08 追加）**：R2F 用**同一份 R2D 构建**、经 launchd（`open`）在 `gui/501` 域内启动，**成功创建窗口并完成九项 UI 验收**。因此本报告的正确读法是：
+>
+> 1. **被阻断的是 agent shell 子进程的启动上下文，不是这台机器的 GUI 会话能力**——同一台机器、同一个 App，交给 launchd 就能正常渲染（详见 R2F §4）；
+> 2. 本阶段的「对照失败」**不能**作为「正常 macOS 桌面会话 UI 验收失败」的证据，也**不能**推出「该机器无法运行 Electron」；
+> 3. 本阶段仍然成立的部分：GPU FATAL 与 BrewPhase 业务代码无关（最小对照无业务代码即复现）、以及本报告对 UI / safeStorage 的 `NOT VERIFIED` 判定在当时是准确的。
+>
+> 本阶段之后，UI 与运行时 Keychain 身份已由 R2F 取得证据；safeStorage 加解密与重启持久化**仍未验证**。
 
 ---
 
@@ -11,7 +19,7 @@
 | 项 | 结果 |
 |---|---|
 | 最小 Electron 对照（45.2.3，无业务代码） | **失败**：GPU 进程崩溃 6 次 → 同一行 `FATAL: GPU process isn't usable` |
-| 对照分类 | 落在「对照失败 + R2D 失败」格 → **环境阻断假设得到支持** |
+| 对照分类 | 落在「对照失败 + R2D 失败」格 → **Agent 运行时阻断假设得到支持**（限定：agent shell 子进程；**不**外推到本机 GUI 会话，参见抬头 R2F 修正） |
 | 是否构建 R2E 新 App | **未构建**（无新证据；任务书要求不重复构建） |
 | 运行时 `app.getName()` | **NOT VERIFIED**（进程 0.3 s 内 FATAL） |
 | Keychain 授权 | **未发生**（未点、未输密码、未改 ACL、未查询条目） |
@@ -109,7 +117,7 @@ FATAL:content/browser/gpu/gpu_data_manager_impl_private.cc:389] GPU process isn'
 | 证据类 | 状态 | 依据 |
 |---|---|---|
 | **A. Agent 运行时 GUI** | **不可用（实测）** | R2D 三次 + R2E 对照两次，全部 GPU FATAL |
-| **B. 正常 macOS GUI 会话** | **未获得** | 本 Agent 运行时无该能力；需用户在 Terminal.app 执行（§8） |
+| **B. 正常 macOS GUI 会话** | **未获得** | 本 Agent 运行时无该能力；需用户在 Terminal.app 执行（§8）。→ R2F 已用 launchd（`open`）在该会话内取得（R2F §4） |
 | **C. GPU 对照实验** | **已完成（对照失败）** | §3，同一行 FATAL，支持环境假设 |
 | **D. Keychain 授权** | **未发生** | 未点「始终允许」、未输密码、未改 ACL、未查询条目 |
 
@@ -149,7 +157,7 @@ identifier "com.brewphase.desktop.staging-test" and …（其余完全相同）
 **由此得到的准确结论**（替换 R2C1 先前的简化说法）：
 
 - DR **不含叶子证书指纹**，只要求「Apple 锚定 + 该 Team 签发的 Developer ID 证书」；
-- 所以风险边界是 **「Team 私钥 + Bundle ID」**，而不是「必须同一张叶子证书」——同一 Team 下**换发/续期后的新证书**签出同名 Bundle ID，同样满足 DR；
+- 所以风险边界是 **「满足实际 DR 的有效代码签名身份 + Bundle ID」**（三条件：Apple 签发的 Developer ID Application 证书、`leaf[subject.OU] = TGA82PM3DZ`、Bundle ID 相同），而不是「必须同一张叶子证书」——同一 Team 下**换发/续期后的新证书**签出同名 Bundle ID，同样满足 DR；
 - 未签名、ad-hoc、Bundle/Team 不匹配的替换程序**不会**继承 ACL。
 
 ---
@@ -239,7 +247,7 @@ env -u ELECTRON_RUN_AS_NODE \
 
 | 文件 | 改动 |
 |---|---|
-| `REMOTE_MCP_PHASE_4_2R2C1_…REPORT.md` | DR 段落重写：引用实测 DR 字符串，明确「不含叶子证书指纹」「风险边界 = Team 私钥 + Bundle ID」，撤回「必须同一张证书」的暗示 |
+| `REMOTE_MCP_PHASE_4_2R2C1_…REPORT.md` | DR 段落重写：引用实测 DR 字符串，明确「不含叶子证书指纹」「风险边界 = 满足实际 DR 的有效代码签名身份 + Bundle ID」，撤回「必须同一张证书」的暗示 |
 | `REMOTE_MCP_PHASE_4_2R2D_…REPORT.md` | §3.2 判断：把「与 App 代码无关」从断言改为「待验证」，并注明 R2E 对照后才成立；§11 增加 R2E 补充说明（限定「本 Agent 运行时」） |
 | 本报告 | 新增；四类证据分离、UI 九项与 safeStorage 三项分开记录 |
 
@@ -256,7 +264,7 @@ env -u ELECTRON_RUN_AS_NODE \
 | P1-4 | **未关闭** | 子项：flag 已进测试产物 ✅ / **UI 可见性 NOT VERIFIED** / 正式版两 flag 仍 `false` |
 | P2-8（Keychain 共用条目） | **已缓解未关闭** | R2D 起独立 appName 已成立（配置层）；运行时未验证；正式版仍 `brewphase-desktop` |
 | P3-4（同步 safeStorage API） | 不变 | 独立后续迁移任务 |
-| **P3-5（Agent GUI/GPU）** | **升级为"已定位"** | 最小 Electron 对照复现同一 FATAL → 环境阻断确认；仍**不能**据此认为 GUI 验收可跳过 |
+| **P3-5（Agent GUI/GPU）** | **已定位并已解除阻断** | 最小 Electron 对照复现同一 FATAL → 确认是 **agent shell 子进程的启动上下文**问题；**R2F 用 launchd 启动同一构建即成功出窗**，说明 GUI 验收不必依赖交互式 Terminal，也不再构成阻断项。仍**不能**据此认为 WSS / 设备验收可跳过 |
 
 ---
 

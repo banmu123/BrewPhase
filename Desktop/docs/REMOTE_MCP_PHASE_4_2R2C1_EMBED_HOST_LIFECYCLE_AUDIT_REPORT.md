@@ -195,7 +195,13 @@ designated => identifier "com.brewphase.desktop"  /* 各构建自己的 Bundle I
 
 - **不是**「任意本地进程替换 App 就能读取」——未签名、ad-hoc 签名、或 Bundle/Team 不匹配的替换程序**不会**自动继承该 ACL，系统会重新询问或直接拒绝；
 - 但 **DR 不含叶子证书的指纹**，只要求「Apple 锚定 + 该 Team（`leaf[subject.OU]`）签发的 Developer ID 证书」。因此**同一 Team 下任一有效 Developer ID 证书**（包括证书续期后换的新证书）签出的**同名 Bundle ID** 构建，都满足同一 DR 而被静默放行——不是「必须同一张叶子证书」；
-- 风险边界因此是 **「Team 私钥 + Bundle ID」**，比「单张证书」更宽。测试构建放在 `~/brewphase-staging-test-build-r2c`（未公证、可被覆盖）只是让「替换文件」更容易，真正的门槛是那张 Team 私钥。
+- 风险边界因此是 **「满足实际 DR 的有效代码签名身份 + Bundle ID」**，而不是「一张特定的叶子证书」，也不是「任意同名文件」。落到本项目，这个「有效代码签名身份」的具体条件是：
+  1. 由 Apple 签发的 **Developer ID Application** 证书（`anchor apple generic` + 两个 Developer ID 扩展字段存在）；
+  2. 证书的 **Team ID = `TGA82PM3DZ`**（`certificate leaf[subject.OU]`）；
+  3. **Bundle ID 相同**（`identifier` 子句）。
+
+  三条同时满足才被系统认作同一身份。证书续期/换发不改变 Team ID，因此新证书签出的同名 Bundle 仍满足同一 DR；反之，换了 Team、换了 Bundle ID、或 ad-hoc/未签名，都不满足。
+- 测试构建放在 `~/brewphase-staging-test-build-r2c`（未公证、可被覆盖）只是让「替换文件」更容易，真正的门槛是那三条件的组合，其核心是 **Team 的 Developer ID 私钥**。
 
 它读不到正式版 `credentials.json`（userData 不同），所以不是"立刻可读正式凭据"，但 ACL 授权是**持久且按签名身份**的——把临时验收构建留在正式密钥的信任集合里，属于不应保留的权限扩张。
 

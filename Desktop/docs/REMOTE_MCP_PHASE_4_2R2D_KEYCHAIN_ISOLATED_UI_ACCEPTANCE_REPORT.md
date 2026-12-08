@@ -12,9 +12,9 @@
 |---|---|
 | 独立 appName（配置层） | **PASS**：`BrewPhase Staging R2D`（`productName`），`name = brewphase-desktop-staging-r2d` |
 | 独立 Bundle ID | **PASS**：`com.brewphase.desktop.staging-r2d` |
-| 与正式版 Keychain 条目名是否可能相同 | **否**（条目名由 appName 派生，两者已不同） |
-| 运行时 `app.getName()` | **NOT VERIFIED**（进程 1 秒内 FATAL，主进程来不及响应） |
-| Keychain Service/Account（运行时） | **NOT VERIFIED**（未出现任何弹窗，也未执行任何 Keychain 查询） |
+| 与正式版 Keychain 条目名是否可能相同 | **按构建配置推断不同，运行时尚未验证**（条目名由 `app.getName()` 派生，配置层两者已不同；但本阶段进程未活到可观测的时刻，**不得**把配置推断写成运行时事实）。→ **R2F 已在运行时实测确认独立**，见 R2F 报告 §5 |
+| 运行时 `app.getName()` | **NOT VERIFIED**（进程 1 秒内 FATAL，主进程来不及响应）→ R2F 已取得：菜单栏 / UA 产品标识 / LaunchServices 注册名三处一致为 `BrewPhase Staging R2D` |
+| Keychain Service/Account（运行时） | **NOT VERIFIED**（未出现任何弹窗，也未执行任何 Keychain 查询）→ R2F 已实测：Service `BrewPhase Staging R2D Safe Storage`、Account `BrewPhase Staging R2D Key` |
 | 发生 Keychain 授权 | **无**（未点、未输密码、未改 ACL） |
 | 正常桌面会话可用性 | **BLOCKED**：本环境 GPU 进程无法初始化 |
 | UI 可见性 | **NOT VERIFIED** |
@@ -75,11 +75,14 @@ CFBundleShortVersionString = 0.2.5
 
 | 派生链 | 正式版 | R2D |
 |---|---|---|
-| `app.getName()` | `brewphase-desktop` | **`BrewPhase Staging R2D`** |
-| Keychain Service | `brewphase-desktop Safe Storage` | **`BrewPhase Staging R2D Safe Storage`** |
-| Keychain Account | `brewphase-desktop` | **`BrewPhase Staging R2D`** |
+| `app.getName()`（**配置推导值**） | `brewphase-desktop` | **`BrewPhase Staging R2D`** |
+| Keychain Service（**配置推导 → R2F 实测一致**） | `brewphase-desktop Safe Storage` | **`BrewPhase Staging R2D Safe Storage`** |
+| Keychain Account（**配置推导 → R2F 实测已纠正**） | `brewphase-desktop` | 推导 `BrewPhase Staging R2D`；**实测 `BrewPhase Staging R2D Key`** |
 
-后两行是**按 Electron/Chromium 的派生规则推出**的预期值，**不是运行时实测值**（见 §3）。
+**这张表整体是配置推导值，不是运行时实测值**——R2D 阶段进程未活到可观测时刻（见 §3）。R2F 实测后有两处修正需要在此登记：
+
+- Service 推导正确；
+- Account 推导**少了 ` Key` 后缀**：Electron/Chromium 在 macOS 上写入的 Account 实际是 `<appName> Key`。
 
 ---
 
