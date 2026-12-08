@@ -148,9 +148,16 @@ exit 0
 | 代码内硬编码查询源 | `UpdateService` 另有 `createReleaseDiscovery()`，直接打 `api.github.com/repos/banmu123/BrewPhase/releases` | `update-service.ts:54-87`（`UPDATE_RELEASES_API`） |
 | 结论 2 | 测试 App **仍会查询**正式 Release 的版本号（只读、公开 API），若发现新版本会在 UI 提示；`releaseUrl()` 只做 `shell.openExternal` 到白名单内的 releases 页 | `update-service.ts:173-176`、`updateService.startAutoCheck()` 在 `app.isPackaged` 时启动 |
 
-**必须如实说明**：本阶段只移除了「GitHub Release 作为**打包发布源**」（publish 配置），**没有**移除代码里硬编码的「版本查询源」——后者是产品源码常量，改动它超出本阶段允许的改动范围（仅允许改 `feature-visibility.ts` 两个 flag）。因此准确表述是：
+**必须如实说明（Phase 4.2-R2C 措辞收紧）**：本阶段只移除了「GitHub Release 作为**打包发布源**」（publish 配置），**没有**移除代码里硬编码的「版本查询源」——后者是产品源码常量，改动它超出本阶段允许的改动范围（仅允许改 `feature-visibility.ts` 两个 flag）。三件事必须分开陈述：
 
-> 测试 App **不可能**自动下载或安装正式版更新；但它会通过公开 API 查询正式 Release 的版本号，并可能显示「有新版本」提示。
+| 能力 | 状态 |
+|---|---|
+| **electron-updater 发布源**（`app-update.yml` 里的 provider） | **已隔离**：文件不存在，且临时配置的 publish 指向 `http://127.0.0.1:9/staging-test-disabled` |
+| **GitHub Release Discovery**（`UPDATE_RELEASES_API` 硬编码） | **保留**：启动后仍会请求 `api.github.com/repos/banmu123/BrewPhase/releases`，只读取版本号 |
+| **自动下载 / 自动安装** | **不可能**：`downloadUpdate()` 依赖 `app-update.yml`，缺文件即失败；`autoDownload=false`、`autoInstallOnAppQuit=false` |
+| **手动打开 Release 页面** | 保留：`releaseUrl()` 仅经 `shell.openExternal` 打开白名单内的 releases 页 |
+
+> 准确表述：测试 App **不可能**自动下载或安装正式版更新；但它**确实会**通过公开 API 查询正式 Release 的版本号，并可能显示「有新版本」提示。不要再把它写成「完全断网」或「完全不访问正式源」。
 
 若后续要求「连查询都不发生」，需单独评审是否给 `UpdateService` 增加构建期开关。
 
@@ -231,7 +238,13 @@ env -u ELECTRON_RUN_AS_NODE \
 
 **同样停在 `[tray]` 之后**，截图同样无窗口。
 
-结论：`bootstrap` 卡在 `embedHost.start()`（`embed-host.ts:45-70`：`server.listen(0, '127.0.0.1', cb)`；在禁止本地监听的受限环境里 `listening` 与 `error` 都不触发，Promise 永不 settle）→ 后续的窗口创建从未执行。这是**本执行环境的网络/沙箱限制**，与测试构建无关。日常双击使用不受影响。
+结论（**Phase 4.2-R2C 修订**）：原文断言「`bootstrap` 卡在 `embedHost.start()`」属于**推断，未获直接观测支持，现予撤回**。
+
+- R2C 实测：`EmbedHost.start()` 在同一台机器、同一受限 shell 里 **3 ms 内 resolve**（拿到 `127.0.0.1:60393`），`server.listen(0,'127.0.0.1')` 并未被禁止；
+- R2C 在真实启动时观察到系统级 **Keychain 授权弹窗**（`brewphase-desktop Safe Storage`），而 `account.restore() → CredentialStore.load() → canPersist → safeStorage.isEncryptionAvailable()` 是**同步调用**，位于 `createMainWindow()` **之前**（`index.ts:688/716` vs `:817`）——同步阻塞会解释「无窗口 + 主进程不响应 inspector + 日志停在 tray」这组现象；
+- 因此准确表述是：**主进程在窗口创建前被一个同步的系统授权交互阻塞**，而非等待一个永不落定的 Promise。详见 `REMOTE_MCP_PHASE_4_2R2C_EMBED_HOST_STARTUP_RELIABILITY_REPORT.md` §5–§7。
+
+无论根因是哪一种，`EmbedHost` 在「listen 之前发生 error」时确实会留下永久 pending 的 Promise（R2C 已用确定性测试证明并修复），因此该修复独立成立，只是**不是** R2B 窗口未显示的成因。
 
 ### 6.3 替代证据：flag 确实进入了产物
 
@@ -287,7 +300,7 @@ App 内**只有** `index-C-ut2T0H.js`，没有 false 版本的产物。
 | 写 dummy 凭据后重启解密 | **未执行** |
 | 正式版 Keychain 是否未变 | 未做任何写操作，**无变更** |
 
-原因：`Playwright.electron.launch()` 需要主进程事件循环响应 inspector 的 `Runtime.evaluate`，而 `bootstrap` 卡在 `embedHost.start()` 的 await（同一阻塞同样出现在正式版，见 §6.2）。**主进程无法响应**，故无法在真实主进程内跑 safeStorage 探针。
+原因：`Playwright.electron.launch()` 需要主进程事件循环响应 inspector 的 `Runtime.evaluate`，而主进程在窗口创建前被一个**同步的系统授权交互**阻塞（R2C 实测为 Keychain 授权弹窗；原文把它归因为 `embedHost.start()` 的 await，已撤回，见 §6.2）。**主进程无法响应**，故无法在真实主进程内跑 safeStorage 探针。
 
 ### 7.2 已获得的运行时证据（间接）
 
