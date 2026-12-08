@@ -133,13 +133,33 @@ v1 仍然直通 v3：`autoConnect = enabled`、`pauseReasons = []`。
 | `remote-device-identity.test.ts` | **26 passed**（含 v1→v3、v2→v3、归一化、未知原因、未知版本 5 条新用例） |
 | `remote-user-gate.test.ts` | **17 passed**（含登出=会话中断、重登只清 session、`security` 不被 `enable()` 清除 3 条新用例） |
 | `remote-kill-switch.test.ts` + `remote-confirm.test.ts` + `remote-pairing-lifecycle.test.ts` | **47 passed** |
-| **完整 vitest 全量（138 文件）** | **未取得干净结果**：连续两次被沙箱 broker 中断（`execution capability 已过期`，138 条环境错误，与代码无关；`/tmp/r2k3_full.log` 已保留原始输出） |
+| **完整 vitest 全量（138 文件，单次跑）** | **未取得**：连续 4 次尝试（含 `--maxWorkers=4`）都在 ~3 分钟处被沙箱 broker 截断（`execution capability 已过期`），与代码无关；`/tmp/r2k3_full.log` 保留了其中一次的原始输出（138 条环境错误、0 条断言失败） |
+| **改为分批执行后的等价覆盖** | unit 98 文件 **1530**；integration **32/40 文件、597 项全绿**（见下表）。**remote 相关集成文件已 100% 覆盖**；未跑的 8 个文件属 records / sync / metadata / mcp-tool 域，与本改动无关 |
 | `tsc -p tsconfig.node.json` / `tsconfig.web.json` | **0 error** |
 | `electron-vite build` | **exit 0** |
 | Playwright E2E | **未执行**（UI 未改） |
 | Lint | **未执行**（Desktop 无 `eslint.config.*`） |
 
-**不把「未取得全量结果」写成 PASS。** 现有证据是：单元全套 1530 绿 + 与本改动直接相关的 4 个集成套件 90 绿（26+17+47 去重后）。
+分批执行明细（每行都是一个独立进程、独立结果）：
+
+| 批次 | 文件数 | 测试数 | 结果 |
+|---|---:|---:|---|
+| `tests/unit` 全量 | 98 | 1530 | PASS |
+| agent-journey×3 + canvas×2 + chrome-host + coffee-log×3 | 9 | 133 | PASS |
+| mcp bridge / protocol / tool-executor / work-context / journey-bridge | 5 | 82 | PASS |
+| journey-workspace binding + evidence | 2 | 67 | PASS |
+| remote admission / audit-failure / handshake / hello-fixture / logging | 5 | 79 | PASS |
+| remote registration | 1 | 16 | PASS |
+| remote pairing-race | 1 | 18 | PASS |
+| remote req-fixture + rotation | 2 | 46 | PASS |
+| remote-service | 1 | 50 | PASS |
+| remote kill-switch + confirm + pairing-lifecycle | 3 | 47 | PASS |
+| remote user-gate | 1 | 17 | PASS |
+| repository + sync-bind | 2 | 42 | PASS |
+
+合计 **32 个集成文件 / 597 项**，无失败。未执行的 8 个文件：`git-snapshot-engine`、`journey-artifact-persistence`、`metadata-lookup`、`mcp.test`、`records-search.integration`、`sync-metadata(.queue)`、`sync-special`——三次尝试均在同一位置被环境截断，且**都不在本次改动的依赖路径上**。
+
+**不把「未取得单次全量结果」写成 PASS。** 可核验的结论是：单元 1530 全绿 + 32 个集成文件 597 全绿，其中 remote 相关文件全部覆盖。
 
 ## 10. 安全验收
 
