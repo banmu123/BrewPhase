@@ -181,11 +181,21 @@ class LegacyEmbedHost {
 | Keychain 条目名 | **否** | 两者都是 `brewphase-desktop Safe Storage` |
 | Keychain 访问权 | **仅按 ACL 区分** | ACL 记录的是代码签名 designated requirement（含 Bundle ID + Team ID）；Bundle ID 不同 ⇒ 首次访问需用户授权 |
 
-**「始终允许」的实际后果**：把测试构建的代码签名身份追加进该条目 ACL。macOS 的 ACL 依据 **Designated Requirement（DR）**判定，DR 由代码签名决定（通常是「指定 Bundle ID + 指定 Team ID + 由 Apple 签发的 Developer ID 证书」这一组合）。因此：
+**「始终允许」的实际后果**：把测试构建的代码签名身份追加进该条目 ACL。macOS 的 ACL 依据 **Designated Requirement（DR）**判定。R2E 用 `codesign -d -r -` 读到的**实际** DR（三个构建结构相同，只有 identifier 不同）：
 
-- **不是**「任意本地进程替换 App 就能读取」——未签名、ad-hoc 签名、或 Team/Bundle 不匹配的替换程序**不会**自动继承该 ACL，系统会重新询问或直接拒绝；
-- 但**任何满足同一 DR 的构建**（同一个 Bundle ID、同一张 Developer ID 证书签出来的任意产物，包括本地重新签名的新构建）都会被系统认作同一身份而静默放行——这恰好也是「用同一证书重签一个调试构建」的现实路径；
-- 也就是说风险边界是**「证书 + Bundle ID」**，而不是「文件路径」。测试构建放在 `~/brewphase-staging-test-build-r2c`（未公证、可被覆盖）只是让「拿到该路径并替换文件」更容易，真正的门槛仍是那张 Developer ID 私钥。
+```
+designated => identifier "com.brewphase.desktop"  /* 各构建自己的 Bundle ID */
+           and anchor apple generic
+           and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */
+           and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */
+           and certificate leaf[subject.OU] = TGA82PM3DZ
+```
+
+据此准确表述（R2E 修正，替换先前「证书 + Bundle ID」的简化说法）：
+
+- **不是**「任意本地进程替换 App 就能读取」——未签名、ad-hoc 签名、或 Bundle/Team 不匹配的替换程序**不会**自动继承该 ACL，系统会重新询问或直接拒绝；
+- 但 **DR 不含叶子证书的指纹**，只要求「Apple 锚定 + 该 Team（`leaf[subject.OU]`）签发的 Developer ID 证书」。因此**同一 Team 下任一有效 Developer ID 证书**（包括证书续期后换的新证书）签出的**同名 Bundle ID** 构建，都满足同一 DR 而被静默放行——不是「必须同一张叶子证书」；
+- 风险边界因此是 **「Team 私钥 + Bundle ID」**，比「单张证书」更宽。测试构建放在 `~/brewphase-staging-test-build-r2c`（未公证、可被覆盖）只是让「替换文件」更容易，真正的门槛是那张 Team 私钥。
 
 它读不到正式版 `credentials.json`（userData 不同），所以不是"立刻可读正式凭据"，但 ACL 授权是**持久且按签名身份**的——把临时验收构建留在正式密钥的信任集合里，属于不应保留的权限扩张。
 

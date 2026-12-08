@@ -107,7 +107,8 @@ FATAL:content/browser/gpu/gpu_data_manager_impl_private.cc:389] GPU process isn'
 
 ### 3.2 判断
 
-- 这是 **Chromium GPU 进程无法初始化**导致的强制退出，与 App 代码无关、与 Keychain 无关；
+- 这是 **Chromium GPU 进程无法初始化**导致的强制退出。R2D 当时只能确认「与 Keychain 无关」，**不能**确认「与 App 代码无关」；
+- **R2E 补齐了这一步**：用同一 Electron 45.2.3 跑最小对照程序（不加载 BrewPhase 代码、不碰 safeStorage、不联网），同样在 0.3 秒内出现**完全相同的** `FATAL:content/browser/gpu/gpu_data_manager_impl_private.cc:389] GPU process isn't usable. Goodbye.`。据此才可以说：**该 FATAL 由 Agent 运行环境造成，与 BrewPhase 业务代码无关**（限定范围：本 Agent 运行时；不代表所有 Electron 环境）；
 - `--disable-gpu` 无效（GPU 进程仍被拉起，仍失败）；沙箱外执行同样失败（限制来自宿主的进程级 profile，不是本工具的 `sandbox` 参数）；
 - **按任务书 §3.1 的闸门**：运行时 appName 未确认 → **停止后续 Keychain 验证**（已停止：未做任何 Keychain 查询、未触发授权）。
 
@@ -283,6 +284,8 @@ R2C / R2C1 把「窗口未创建」归因于 **Keychain 授权弹窗同步阻塞
 | 2 | **Keychain 授权弹窗同步阻塞** | 仅当访问**已存在**且 ACL 不匹配的条目时（R2C 的 `brewphase-desktop` 场景） | 主进程阻塞在 `isEncryptionAvailable()`，bootstrap 停在 `createMainWindow` 之前 |
 
 R2C 观察到的是 #2（有弹窗 + 无窗口），当时无法区分两者；R2D 在排除 #2 后仍失败，才定位到 #1。**两条都不是产品缺陷**：正式版在用户日常的 LaunchServices 会话里正常。
+
+> **R2E 补充**：#1 的「与 App 无关」在 R2D 时是**待验证的推断**，R2E 用最小 Electron 对照（同 45.2.3、无 BrewPhase 代码、无 safeStorage、无网络）复现了**同一行 FATAL**，才把它升级为结论。仍然限定为「本 Agent 运行时」，不外推到「所有 Electron 环境」。详见 `REMOTE_MCP_PHASE_4_2R2E_MACOS_DESKTOP_ACCEPTANCE_REPORT.md` §3。
 
 ---
 
