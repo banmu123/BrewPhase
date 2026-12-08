@@ -191,21 +191,24 @@ describe('注册 → 确认 → 领取', () => {
     expect(gateway.claimAttempts).toBe(after)
   })
 
-  it('开关关闭时配对成功也不建连', async () => {
+  it('配对成功即视为信任：自动写入连接意愿并建立连接（R2K2 契约变更）', async () => {
     gateway = await startMockGateway({})
     gatewayUrl = gateway.url
     service = makeService(() => realRegistrar())
     await service.start()
 
     await service.register()
-    await service.confirmRegistration()
+    const confirmed = await service.confirmRegistration()
+    expect(confirmed.ok).toBe(true)
 
+    // R2K2 之前：配对不改开关，用户还要另外点一次「开启远程访问」。
+    // 现在：用户点「确认信任」本身就是授权连接，不再要求第二次点击。
+    await waitFor(() => service!.status().linkState === 'online')
     const status = service.status()
     expect(status.deviceId).not.toBeNull()
-    // enabled 仍为 false（配对不改开关）
-    expect(status.enabled).toBe(false)
-    expect(status.linkState).toBe('idle')
-    expect(gateway.connections).toBe(0)
+    expect(status.enabled).toBe(true)
+    expect(gateway.connections).toBe(1)
+    expect(gateway.helloVerified).toBe(true)
   })
 
   it('配对完成后用户打开开关 → 用刚拿到的凭据完成 WSS 握手', async () => {

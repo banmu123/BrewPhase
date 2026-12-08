@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -249,6 +249,10 @@ function grantUpdateFrame(): string {
     op: 'install',
     grant: { ...GRANT_A, grant_ctx: 'gc_b', grant_id: 'grt_b', epoch: 2 }
   })
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
@@ -651,5 +655,70 @@ describe('Local MCP 与远程开关解耦', () => {
 
     expect([...REMOTE_TOOLS].sort()).toEqual(before)
     expect(REMOTE_TOOLS).toHaveLength(8)
+  })
+})
+
+describe('R2K2 Stage A：停止类写盘失败必须 fail-closed', () => {
+  it('disable 写盘失败（且无法删除状态文件）：本次运行不再出站，并给出 disable_failed 诊断，恢复后可显式重连', async () => {
+    await seedDevice()
+    await writeEnabledState(true)
+    service = makeService()
+    await service.start()
+    const socket = harness.latest()
+    socket.open()
+    socket.deliver(helloOkFrame())
+    await waitFor(() => service!.status().linkState === 'online')
+
+    const statePath = deviceStorePaths(dir).statePath
+    const socketsBefore = harness.sockets.length
+
+    // 让 state.json 既写不进去（tmp+rename 失败）也删不掉。
+    chmodSync(deviceStorePaths(dir).dir, 0o500)
+    try {
+      const status = await service.disable()
+
+      // 1) 本次运行立即停止服务
+      expect(status.enabled).toBe(false)
+      expect(status.linkState).toBe('idle')
+      // 2) 失败必须可观察，不得静默
+      expect(status.switchPersistProblem).toBe('disable_failed')
+      // 3) 关掉之后不得再产生新的出站连接
+      const after = harness.sockets.length
+      await sleep(300)
+      expect(harness.sockets.length).toBe(after)
+      expect(after).toBeGreaterThanOrEqual(socketsBefore)
+    } finally {
+      chmodSync(deviceStorePaths(dir).dir, 0o700)
+    }
+
+    // 4) 文件系统恢复后，必须通过**明确的用户操作**才能重连
+    await service.enable()
+    const reopened = harness.latest()
+    reopened.open()
+    reopened.deliver(helloOkFrame())
+    await waitFor(() => service!.status().linkState === 'online')
+    expect(service.status().enabled).toBe(true)
+    expect(statePath.endsWith('state.json')).toBe(true)
+  })
+
+  it('停止语义在磁盘上真的落盘：disable 后重启读到的是「不连接」', async () => {
+    await seedDevice()
+    await writeEnabledState(true)
+    service = makeService()
+    await service.start()
+    const socket = harness.latest()
+    socket.open()
+    socket.deliver(helloOkFrame())
+    await waitFor(() => service!.status().linkState === 'online')
+
+    await service.disable()
+    service.stop()
+
+    // 模拟重启：同一目录重新建一个服务，不应自行连接。
+    service = makeService()
+    await service.start()
+    await sleep(300)
+    expect(service.status().enabled).toBe(false)
+    expect(service.status().linkState).not.toBe('online')
   })
 })

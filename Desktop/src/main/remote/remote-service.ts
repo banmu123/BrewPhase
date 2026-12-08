@@ -1,5 +1,6 @@
 import { app } from 'electron'
 import { hostname } from 'node:os'
+import { unlinkSync } from 'node:fs'
 import type { Db } from '../database/client'
 import type { ToolServices } from '../application/mcp-tools/tool-services'
 import {
@@ -393,6 +394,33 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       switchPersistProblem = kind === 'enable' ? 'enable_failed' : 'disable_failed'
       return false
     }
+  }
+
+  /**
+   * 写「停止类」状态（pause / 清空意愿）。
+   *
+   * 与直接 `persistAccessSwitch('disable')` 的区别只有一条：**失败后再试着删掉
+   * 状态文件**。停止语义是 fail-closed——磁盘上留着一份「允许连接」而内存已经
+   * 关了，重启就会自己连回去。删掉之后下次启动读到 missing，默认不连接。
+   *
+   * 返回值：`true` = 已可靠落盘（或已删除）。`false` = 两者都失败，只能靠
+   * 内存里已经收紧的状态撑完本次运行，并交出 `disable_failed` 诊断。
+   */
+  const persistStop = (): boolean => {
+    if (persistAccessSwitch('disable')) return true
+    try {
+      unlinkSync(paths.statePath)
+      // 删除成功 = 停止是**持久**的（下次启动读到 missing → 默认不连接），
+      // 只是用户原本的连接意愿丢了。不算「保存失败」，所以诊断归零。
+      stateProblem = 'missing'
+      switchPersistProblem = 'none'
+      log('[remote] state.json removed after a failed stop write; remote access stays off')
+      return true
+    } catch {
+      // 文件系统完全写不动：只能靠内存里的收紧撑完本次运行。
+      log('[remote] could not persist or remove state.json; remote access is off for this run only')
+    }
+    return false
   }
 
   /**
@@ -904,7 +932,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     // resume / rotationDue）都不得自行把它翻回来。
     localState = { ...localState, pause: true }
     // 落盘失败不阻止本地收紧：内存里的 pause 已经是 true。
-    persistAccessSwitch('disable')
+    persistStop()
     cache.clear()
     resetGrantContext(grants)
     revokedContexts.clear()
@@ -1962,10 +1990,23 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     // 上一次失败留下的错误必须在这里清掉，否则配对成功之后
     // 「最近错误」还挂着「凭据没领到」。
     link.lastError = null
+    // **信任即授权**：走到这里意味着 Cloud 侧已 active、且凭据已安全落盘，
+    // 用户刚刚明确确认过「信任这台设备」。从这一刻起不再要求他另外点一次
+    // 「开启远程访问」——那是 Account-first 之前的旧模型。
+    //
+    // 只在这一处写意图：不在这里设置就等于让用户点两次同一个决定。
+    localState = { ...localState, autoConnect: true, pause: false }
+    if (!persistAccessSwitch('enable')) {
+      // 落盘失败 ⇒ 不得在没有可靠持久化的前提下开始出站（fail-closed）。
+      localState = { ...localState, autoConnect: false, pause: true }
+      link.lastError = 'device trusted, but the connect preference could not be saved'
+    }
     setPairingPhase('idle')
     if (link.state === 'blocked') transition(link, 'idle')
     log('[remote] device credential acquired and stored')
     publish()
+    // 信任完成即尝试建连；connect() 自己会再过一遍 canConnect()。
+    if (accessEnabled()) void connect()
     return { state: 'claimed' }
   }
 
@@ -2447,7 +2488,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       //
       // 落盘失败**不阻止**本次关闭：内存里的开关已经是 false，本机从这一刻起
       // 零出站（fail-closed）。但必须如实告诉界面「重启后可能又开着」。
-      if (!persistAccessSwitch('disable')) {
+      if (!persistStop()) {
         link.lastError = 'the switch could not be saved; remote access is off until the app restarts'
       }
       cache.clear()
@@ -2597,7 +2638,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 忘记设备必须**清掉连接意愿**：否则下一次配对的另一台设备会直接继承
       // 「上一台设备被允许自动连接」的状态。
       localState = { ...localState, autoConnect: false, pause: true }
-      persistAccessSwitch('disable')
+      persistStop()
       cache.clear()
       resetGrantContext(grants)
       revokedContexts.clear()
@@ -2640,7 +2681,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       accessEpoch += 1
       // 登出前先暂停：设备身份保留策略不变，但**不得**因为登出完成后又自动连上。
       localState = { ...localState, pause: true }
-      persistAccessSwitch('disable')
+      persistStop()
       // 1. 本地立即拒绝新请求（connectIntent() 已为 false）
       // 2. 停止重连与在途尝试
       abortAttempt()
