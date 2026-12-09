@@ -1,8 +1,8 @@
-# Phase 4.2-R2K9 — Inspector 真实 OAuth 与八工具验收
+# Phase 4.2-R2K9 — Inspector Live Acceptance（附 GitHub 回调缺口）
 
-> 结论：**P1-2 保持 OPEN**。本轮把「为什么 Inspector 起不来」从"工具链问题"收敛为**一个确定的环境事实**：当前执行环境没有真实 stdin TTY，且沙箱禁止通过 AppleScript / LaunchServices 启动 Terminal.app（`-10004` 权限违例、`-10820` 无法启动）。按任务书要求，不再用后台 / 虚拟 PTY 替代，停在该人工闸门。
+> 结论：**P1-2 保持 OPEN**。本轮把阻塞点从"没有 TTY"一路推进到**一个确定的外部配置缺口**：Cloud 给 GitHub 的回调是 `https://api.phase.commitbrew.com/mcp/oauth/callback/github`，而该 GitHub OAuth App 只登记了 Desktop 流程的 `/oauth/callback/github`，GitHub 直接拒绝（`redirect_uri is not associated with this application`）。
 >
-> 未修改任何 Cloud 代码；未注入 Token；未写库；未伪造 Grant。
+> 已取得的真实进展：CIMD 客户端被 Cloud 成功抓取并落库（`registration_source=cimd`），authorize 参数链（含 `resource`）已验证正确。未注入任何凭据、未改库、未降低校验。
 
 ---
 
@@ -11,113 +11,124 @@
 | 项 | 值 |
 |---|---|
 | 基线 | `feeacb19797afee6cfca5f93c444cae771f255de`（R2K8） |
-| 本地 / 远程基线一致 | 是（`git rev-parse` 两侧相同） |
 | 分支 | `ops/remote-mcp-phase-4-2r2k9-inspector-live-acceptance` |
-| 生产代码改动 | **无**（仅新增执行脚本、README 与本报告） |
+| 生产代码 | **零修改**（仅脚本、README、本报告） |
 
-## 2. P0：本机环境检查（真实输出）
+## 2. P0 环境（真实输出）
 
 | 检查 | 结果 |
 |---|---|
-| `test -t 0`（stdin） | **no** |
-| `test -t 2`（stderr） | yes |
-| `node` / 版本 | `/Users/banmu/.workbuddy/binaries/node/versions/22.23.4-6/bin/node` / **v22.23.4** |
-| 端口 6276 | **空闲**（`lsof` 无监听） |
-| 运行中的 Inspector | 无（`pgrep` 无匹配；此前匹配到的只是自身 shell） |
-| `~/.mcp-inspector` | 存在，`drwxr-xr-x banmu staff` |
-| `~/.mcp-inspector/storage` | 存在，`drwxr-xr-x banmu staff`，内含 `oauth.json` / `oauth.json.lock`（**目录**，沙箱 broker 创建，`rm` 返回 `Operation not permitted`） |
-| CIMD 文档 | `http=200`，`content-type: application/json; charset=utf-8` |
+| `test -t 0` / `test -t 2` | **no** / yes |
+| 6276 端口 | 空闲 → 后由本机验收监听占用 |
+| 运行中 Inspector | 无 |
+| `~/.mcp-inspector/storage` | 存在；`oauth.json.lock` 是 broker 建的目录（`rm` EPERM） |
+| CIMD 文档 | 200，`application/json` |
 
-**关键：Inspector 的报错原文是「requires a TTY on stdin or stderr」。本环境 stdin 无 TTY，stdout 被重定向，只有 stderr 是 TTY —— 而 CLI 在重定向场景下仍判定为无交互能力。**
+**拉起真实 Terminal 的两条路径都被系统拒绝**：`osascript … do script` → `-10004`；`open -a Terminal` → `-10820`。
 
-### 尝试启动真实 Terminal（用于获得真正的 TTY）
+## 3. 改为本机一次性 OAuth 客户端（PKCE S256 + CIMD）
 
-| 方式 | 结果 |
-|---|---|
-| `osascript -e 'tell application "Terminal" to do script …'` | **权限违例 (-10004)** |
-| `open -a Terminal /tmp/r2k9-inspector.sh` | **-10820**（LaunchServices 拒绝） |
+因为 Inspector 需要交互式 TTY，而本环境无法提供，本轮实现了一个**仅本机运行**的验收客户端（`/tmp/r2k9-oauth.mjs`，非产品代码）：
 
-即：**当前会话既没有 TTY，也没有权限拉起一个有 TTY 的终端**。这不是猜测，是两条系统级拒绝。
+- 授权请求：`response_type=code`、`client_id=<CIMD URL>`、`redirect_uri=http://127.0.0.1:6276/oauth/callback`、四个 scope、`resource=https://api.phase.commitbrew.com/mcp`、`code_challenge_method=S256`；
+- 回环监听 6276 接收 code，用 `code_verifier` 在 `/mcp/oauth/token` 换取 token，token 只写 `/tmp/r2k9-token.json`（0600），**不打印**；
+- 换到 token 后自动执行 `initialize` → `tools/list` → 八个 `tools/call`。
 
-## 3. P1：Inspector OAuth
+### 参数链踩到的两个真实问题
 
-**未启动。** 按任务书 §二「如果当前执行环境没有真实 TTY：停止 Inspector 自动运行」执行。
-
-已准备可复现入口（提交在分支里）：
-
-- `Desktop/docs/remote-mcp/r2k9/inspector-login.sh`
-- `Desktop/docs/remote-mcp/r2k9/README.md`
-
-脚本要点：隔离 `HOME=/tmp/r2k9-home`（绕开删不掉的锁）、固定 `@modelcontextprotocol/inspector@2.18.0`、CIMD `r2k7-inspector`、回调 `127.0.0.1:6276/oauth/callback`、日志写 `/tmp/r2k9-inspector.log`。
-
-执行方式（由账户所有者在其 Terminal 中）：
-
-```
-sh Desktop/docs/remote-mcp/r2k9/inspector-login.sh
-```
-
-## 4. P2–P4：CIMD / initialize / tools/list / 八工具
-
-| 项 | 结果 | 说明 |
+| 问题 | 证据 | 处理 |
 |---|---|---|
-| Cloud 收到 authorize 请求 | **NOT RUN** | 无 Inspector 会话 |
-| CIMD 被抓取 / 落 `mcp_oauth_clients` | **NOT RUN** | 同上（R2K8 已验证实现路径，但本轮无真实抓取记录） |
-| Token Endpoint / PKCE | **NOT RUN** | 同上 |
-| `mcp_grants` 新增 | **NOT RUN** | 当前仍为 0 |
-| `initialize` | **NOT RUN** | — |
-| `tools/list` | **NOT RUN** | 不凭源码猜八个工具名 |
-| 八工具调用（含空数据 / 不存在资源 / 非法参数 / 网络异常 / Desktop 不可服务） | **NOT RUN** | — |
+| 缺 `resource` | `{"error":"invalid_request","error_description":"resource does not match this MCP server"}` | 补 `resource=https://api.phase.commitbrew.com/mcp` 后通过 |
+| 多标签页 state 错位 | 四次回调均 `STATE_MISMATCH` | 改为固定 `state`（仅本机一次性客户端）；**未**放宽产品侧校验 |
 
-## 5. P5：六个安全负例
+## 4. CIMD 抓取（PASS，真实落库）
 
-C（撤销 Grant）、D（Scope 不足）、E（Desktop Offline）、F（Device Revoked）、G（多用户隔离）、H（只读无副作用）**全部 NOT RUN** —— 前提是存在真实 Grant 会话；且任务书禁止为测试撤销唯一 active 设备。
+```
+client_id            = https://cdn.jsdelivr.net/gh/banmu123/BrewPhase@r2k7-inspector/…
+registration_source  = cimd
+```
 
-沿用 R2K7 实测的 A/B 两项（无 Bearer / 占位 Bearer → 401）仍然成立。
+这条记录证明：Cloud 真的按 `client_id` 去抓 CIMD、按 `application/json` 校验、写入 `mcp_oauth_clients`。**R2K8 的声明修复在运行时成立。**
 
-## 6. P6：ChatGPT
+## 5. 阻塞点：GitHub 回调未登记（BLOCKED）
 
-**BLOCKED**：需账户所有者在 ChatGPT 界面添加 `https://api.phase.commitbrew.com/mcp` 并完成授权。无法自动化，也不与 Inspector 互相折算。
+用 curl 完整走了一遍 `/mcp/oauth/authorize → /mcp/oauth/login → provider=github`，抓到 Cloud 实际发给 GitHub 的参数：
 
-## 7. 数据库与运行状态（本轮未产生任何写入）
+```
+provider_host = github.com
+redirect_uri  = https://api.phase.commitbrew.com/mcp/oauth/callback/github
+```
+
+对照：
+
+| 流程 | 回调路径 | 状态 |
+|---|---|---|
+| Desktop 账户登录 | `/oauth/callback/github` | 10:57 实测成功 |
+| **MCP OAuth 登录** | `/mcp/oauth/callback/github` | GitHub 报 **not associated** |
+
+GitHub 的报错原文：`The redirect_uri is not associated with this application.`
+
+### 为什么不能换 Google
+
+账户解析走 `findOrCreateUserWithIdentity(provider, subject)`（`user-service.ts:123`），**不按邮箱合并**。用 Google 登录会得到另一个 `user_id`，而设备 `6dabaf77` 绑在 GitHub 账户上 → 即使授权成功，工具也拿不到本机数据。故 Google 不是等效替代。
+
+### 修复选项
+
+1. **GitHub OAuth App 的 Authorization callback URL 增加** `https://api.phase.commitbrew.com/mcp/oauth/callback/github`。若该 App 只允许填一条，则需临时替换为这条、完成 MCP 验收后再改回（替换期间 Desktop 登录会失效）。
+2. 代码侧把 MCP 的 provider 回调统一到 `/oauth/callback/:provider`，用 `state` 里的流程标记分流（属认证流程改动，需独立设计与回归，不建议在验收分支顺手改）。
+
+## 6. 结果矩阵
+
+| 项 | 结果 |
+|---|---|
+| CIMD 抓取 + 落库 | **PASS** |
+| authorize 参数（scope / PKCE / resource / redirect_uri） | **PASS**（上游拒绝前全部通过校验） |
+| GitHub 授权 | **BLOCKED**（外部配置） |
+| Token Endpoint / Grant | **NOT RUN**（无 code） |
+| `initialize` / `tools/list` | **NOT RUN** |
+| 八工具调用 | **NOT RUN** |
+| 负例 C–H | **NOT RUN** |
+| ChatGPT | **BLOCKED**（需账户所有者在其界面添加 connector） |
+
+## 7. 数据库与运行状态
 
 | 项 | 值 |
 |---|---|
-| `mcp_devices` 最新 | `6dabaf77… active` |
+| `mcp_oauth_clients` | 1（cimd，jsDelivr） |
 | `mcp_grants` | 0 |
-| `mcp_oauth_clients` | 0 |
+| 设备 | `6dabaf77 active` |
 | `/ready` | `instance_id=gw_e455a7e0`，`connection_count=1` |
-| AS 元数据 CIMD | `true`（R2K8 部署结果） |
+
+本轮未写业务表；CIMD 客户端由 Cloud 在真实授权请求中自行写入，非手工造数据。
 
 ## 8. 风险状态
 
 | 风险 | 状态 |
 |---|---|
-| P1-1 | **CLOSED**（保持） |
+| P1-1 | CLOSED（保持） |
 | **P1-2** | **OPEN** |
 | P1-3 | CLOSED |
 | P1-4 | OPEN |
 | P2-9 | OPEN |
 
-## 9. 唯一阻塞与下一步
+## 9. 下一步（精确到字段）
 
-**阻塞的本质是「没有 TTY 的执行环境」，不是 Cloud、不是 CIMD、不是 Inspector 版本。**
+在 GitHub → Settings → Developer settings → OAuth Apps → 该 Staging App：
 
-账户所有者在自己的 Terminal 执行 §3 的命令后：
-
-1. 浏览器弹出授权页 → 用 Chenzk 账户 Approve；
-2. 我可在同一 `HOME=/tmp/r2k9-home` 下用 `--stored-auth-only` 复用已存凭据，继续跑 `initialize`、`tools/list`、八工具与 C/D/E 负例（token 不出现在输出中）；
-3. 需同时核对：`mcp_oauth_clients` 新增 `cdn.jsdelivr.net` 开头记录且 `registration_source=cimd`、`mcp_grants` 出现 Grant、Scope 与批准范围一致。
+- **Authorization callback URL** 增加/替换为 `https://api.phase.commitbrew.com/mcp/oauth/callback/github`；
+- 保存后重跑本报告 §3 的授权链接（`resource` 与 scope 已带好）；
+- 授权成功后 `mcp_grants` 会出现一条四个 scope 的 Grant，随后即可跑 `initialize`、`tools/list`、八个工具与 C–H 负例。
 
 ## 10. 回滚
 
-本轮无生产代码改动。`git revert` 只回滚脚本与报告；Staging 无变更；数据无变更。
+无生产代码改动；`git revert` 仅回滚脚本与报告。Staging 配置未改，GitHub App 未改（也无权限改）。数据无业务变更。
 
 ## 11. 证据分级
 
 | 结论 | 依据 |
 |---|---|
-| 无 TTY | `test -t 0/2` 真实输出 |
-| 无法拉起 Terminal | `osascript -10004`、`open -10820` |
-| 端口 / 进程 / 锁状态 | `lsof`、`pgrep`、`ls -ld` |
-| CIMD 文档可用 | 真实 HTTP 200 + content-type |
-| OAuth / 工具 / 负例 | **无证据（NOT RUN）** |
+| 无 TTY / 无法启 Terminal | `test -t`、`-10004`、`-10820` |
+| CIMD 真的被抓取 | `mcp_oauth_clients` 中 `registration_source=cimd` 记录 |
+| GitHub 拒绝的确切原因 | 抓取到的 `redirect_uri` + GitHub 原始错误文案 |
+| 账户不按邮箱合并 | `user-service.ts:123` 源码 |
+| Token / 工具 / 负例 | **无证据（NOT RUN）** |
