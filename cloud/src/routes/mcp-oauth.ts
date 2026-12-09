@@ -1120,6 +1120,15 @@ export function routeMcpOAuth(app: AppHono, ctx: AppContext): void {
 const MAX_TOKEN_BODY_BYTES = 8 * 1024;
 /** 表单字段的长度上限（授权码 / refresh token 都是 43 字符，512 足够）。 */
 const MAX_TOKEN_FIELD_LENGTH = 512;
+/**
+ * `token` 字段的单独上限（R2K9）。
+ *
+ * 撤销端点要接收 **Access Token 本身**，而本项目签发的是 HS256 JWT：
+ * 实测长度 672 字符，超过 512。沿用统一上限会让"撤销自己的 token"
+ * 在协议层永远 400（`parameter value exceeds the maximum length`），
+ * 等于撤销能力不可用。这里只对该字段放宽到 4 KiB，其余字段仍是 512。
+ */
+const MAX_REVOCABLE_TOKEN_LENGTH = 4096;
 const FORM_CONTENT_TYPE = "application/x-www-form-urlencoded";
 
 /**
@@ -1290,7 +1299,8 @@ async function parseTokenForm(c: Context): Promise<Map<string, string>> {
      * 错误文案**不回显字段名**：参数名是攻击者可控的（可以带换行或超长
      * 内容），拼进错误里既是日志注入面，也会让「超长」这条错误本身变得不可读。
      */
-    if (value.length > MAX_TOKEN_FIELD_LENGTH) {
+    const limit = key === "token" ? MAX_REVOCABLE_TOKEN_LENGTH : MAX_TOKEN_FIELD_LENGTH;
+    if (value.length > limit) {
       throw invalidRequest("parameter value exceeds the maximum length");
     }
     values.set(key, value);

@@ -155,10 +155,17 @@ describe("协议面", () => {
     expect(((await res.json()) as { error: string }).error).toBe("invalid_request");
   });
 
-  it("token 字段超过 512 字符 → 拒绝", async () => {
-    const res = await revoke({ token: "x".repeat(513) });
+  it("token 字段超过 4096 字符 → 拒绝（JWT 实际 672，512 会误伤）", async () => {
+    const res = await revoke({ token: "x".repeat(4097) });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toBe("invalid_request");
+  });
+
+  it("R2K9：672 字符的 JWT 长度不再触发字段限长", async () => {
+    // 回归：修复前 512 上限导致 access token（672 字符）无法撤销。
+    const res = await revoke({ token: "x".repeat(672) });
+    const body = (await res.json().catch(() => ({}))) as { error?: string; error_description?: string };
+    expect(body.error_description ?? "").not.toContain("maximum length");
   });
 
   it("成功响应 200、空体、no-store + no-cache", async () => {
