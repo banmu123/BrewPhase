@@ -1,6 +1,6 @@
 # BrewPhase Remote — MCP 目录收录报告
 
-> 结论：**Official MCP Registry = PASS**（已发布，`status=active`，API 可检索）。**Glama = BLOCKED**（登录只支持邮箱账号，无 GitHub OAuth；不做账号代建），其自动同步路径依赖 Registry 每小时导入，当前尚未出现。
+> 结论：**Official MCP Registry = PASS**（已发布，`status=active`，API 可检索）。**Glama = SUBMITTED（待审核，未确认）**：账号登录后通过 `Add Server → Hosted endpoint` 表单提交，表单关闭且无报错，但目录中尚不可见、无提交 ID 可读，认领邮件发往账号邮箱。
 >
 > 零费用：全程未购买 Boost / Sponsored / 任何付费项。
 
@@ -51,11 +51,14 @@ Registry 的 Web UI 没有稳定的单条永久链接（`/servers/<name>` 返回
 
 | 项 | 结果 |
 |---|---|
-| 目录检索（提交前） | 未收录（页面搜索无该条目） |
-| 表单提交 | **BLOCKED**：`/sign-in` 仅提供邮箱 + 密码/邮件登录，无 GitHub OAuth |
-| 账号 | 未创建。代建账号需要邮箱凭据，属于账户所有权操作，不由我代办 |
-| Registry 自动同步 | 机制存在（官方说明每小时同步 Streamable HTTP 端点），截至 19:55 尚未出现在目录中 |
-| Claim（所有权） | 需 Glama 账号后才可发起，随之 BLOCKED |
+| 目录检索（提交前/后） | `?query=brewphase` 仍为 0 条（审核通过前不公开） |
+| 账号 | 由账户所有者登录（邮箱账号）；我未代建 |
+| 提交方式 | 目录页 `Add Server` → **Hosted endpoint** 标签 |
+| 提交内容 | Name `BrewPhase Remote`；Description 为统一英文短描述；URL `https://api.phase.commitbrew.com/mcp` |
+| 提交结果 | 表单已提交并关闭，无错误提示；**未获得提交 ID**，也无页面可查投稿状态 |
+| 审核状态 | 未知（等待平台邮件） |
+| `auth:` 徽章 | 需认领后在 Test Profile 选择；当前未配置 |
+| Claim | 需等审核通过后的邮件认领链接 |
 
 ### 一个必须提前说明的限制
 
@@ -107,7 +110,7 @@ Registry 条目未包含任何"认证方式/工具数量"字段（当前 Schema 
 
 | 项 | 需要的条件 |
 |---|---|
-| Glama 提交 | 一个 Glama 账号（邮箱注册） |
+| Glama 审核结果 | 等待平台邮件（无法从页面读取） |
 | Glama Claim | 同上 + 之后用 GitHub 身份或域名 TXT 验证 |
 | Glama healthy 状态 | 专用 Demo 账户（只读、非个人数据）配置 Test Profile |
 | 长期可发现性 | Registry 已 active，Glama 会在其同步周期内导入 |
@@ -123,7 +126,7 @@ Registry 条目未包含任何"认证方式/工具数量"字段（当前 Schema 
 
 ## 8. 后续建议
 
-1. 用官方邮箱注册 Glama → 提交同一 URL → 认领（`io.github.banmu123` 命名空间可直接 GitHub claim）；
+1. 留意 Glama 发往账号邮箱的认领邮件；收到后认领（`io.github.banmu123` 命名空间可用 GitHub claim）；
 2. 准备 Demo 账户与 2–3 条演示数据，配 Test Profile，让健康检查转绿；
 3. 官网 `commitbrew.com` 增加 `/mcp` 介绍页与一键添加说明，承接 Registry 流量；
 4. 观察 Glama 一周内的自动导入结果，若未导入再走表单。
@@ -133,4 +136,4 @@ Registry 条目未包含任何"认证方式/工具数量"字段（当前 Schema 
 | 平台 | 状态 |
 |---|---|
 | Official MCP Registry | **PASS**（active，可检索） |
-| Glama | **BLOCKED**（缺账号；自动同步待观察） |
+| Glama | **SUBMITTED**（已提交，待审核；未确认、未公开） |
