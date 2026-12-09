@@ -16,6 +16,7 @@ import {
   createDeviceStore,
   deviceStorePaths,
   generateDeviceKeyPair,
+  readRemoteState,
   type RemoteSecretBox
 } from '../../src/main/remote/device-identity'
 import type { WebSocketFactory } from '../../src/main/remote/link-client'
@@ -354,10 +355,10 @@ describe('P2-A 开关的单一权威与 fail-closed', () => {
     expect(service.status().linkState).toBe('idle')
   })
 
-  it('REMOTE_ACCESS_VISIBLE=false 只影响界面可见性，不构成授权判据', async () => {
-    // 这条断言把「UI 开关不是安全开关」钉在测试里：即使入口被隐藏，
-    // 主进程仍然按 state.json.enabled 行事（当前为 false → 不连）。
-    expect(REMOTE_ACCESS_VISIBLE).toBe(false)
+  it('REMOTE_ACCESS_VISIBLE=true 只影响界面可见性，不构成授权判据', async () => {
+    // R2K4 起入口开放，但这条断言继续把「UI 开关不是安全开关」钉在测试里：
+    // 即使入口可见，主进程仍然按 state.json 行事（当前为 false → 不连）。
+    expect(REMOTE_ACCESS_VISIBLE).toBe(true)
     await seedDevice()
     service = makeService()
     await service.start()
@@ -720,5 +721,74 @@ describe('R2K2 Stage A：停止类写盘失败必须 fail-closed', () => {
     await sleep(300)
     expect(service.status().enabled).toBe(false)
     expect(service.status().linkState).not.toBe('online')
+  })
+})
+
+describe('R2K4 Stage A：enterBlocked 与连接意愿写盘失败', () => {
+  it('enterBlocked 写盘失败（也无法删除状态文件）：立即停服务，needsReauth 保持，enable() 不能绕过', async () => {
+    await seedDevice()
+    await writeEnabledState(true)
+    service = makeService()
+    currentUserId = USER
+    await service.start()
+    const socket = harness.latest()
+    socket.open()
+    socket.deliver(helloOkFrame())
+    await waitFor(() => service!.status().linkState === 'online')
+
+    // 换账号 → reconcile 会走 user_mismatch → enterBlocked；此刻让目录不可写。
+    chmodSync(deviceStorePaths(dir).dir, 0o500)
+    try {
+      currentUserId = 'someone-else'
+      await service.reconcile()
+
+      const status = service.status()
+      expect(status.linkState).toBe('blocked')
+      expect(status.needsReauth).toBe(true)
+      expect(status.switchPersistProblem).toBe('disable_failed')
+      // 阻断后不得再出站
+      const after = harness.sockets.length
+      await sleep(300)
+      expect(harness.sockets.length).toBe(after)
+      expect(readRemoteState(deviceStorePaths(dir)).autoConnect).toBe(true)
+    } finally {
+      chmodSync(deviceStorePaths(dir).dir, 0o700)
+      currentUserId = USER
+    }
+
+    // 普通恢复不能绕过 blocked：needsReauth 仍然拦着
+    await service.enable()
+    expect(service.status().linkState).toBe('blocked')
+    expect(service.status().needsReauth).toBe(true)
+    expect(harness.sockets.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('连接意愿写盘失败：enable() 整体回滚、不建连、设备凭据不被删除', async () => {
+    await seedDevice()
+    await writeEnabledState(false)
+    service = makeService()
+    currentUserId = USER
+    await service.start()
+    expect(service.status().linkState).toBe('idle')
+
+    chmodSync(deviceStorePaths(dir).dir, 0o500)
+    try {
+      const status = await service.enable()
+      // fail-closed：意愿没有可靠落盘 → 不允许连接，且整体回滚
+      expect(status.enabled).toBe(false)
+      expect(status.linkState).toBe('idle')
+      expect(status.switchPersistProblem).toBe('enable_failed')
+      expect(harness.sockets.length).toBe(0)
+      // 设备凭据不被删除（不能为了掩盖意愿失败而毁掉信任）
+      const store = createDeviceStore(deviceStorePaths(dir), memoryBox())
+      expect((await store.load()).status).toBe('ok')
+    } finally {
+      chmodSync(deviceStorePaths(dir).dir, 0o700)
+    }
+
+    // 文件系统恢复后：明确操作可以重新设置意愿
+    const ok = await service.enable()
+    expect(ok.enabled).toBe(true)
+    expect(readRemoteState(deviceStorePaths(dir)).autoConnect).toBe(true)
   })
 })

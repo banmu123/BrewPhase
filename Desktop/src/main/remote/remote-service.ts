@@ -823,6 +823,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // `RemoteStatus.enabled` 是公共 IPC 契约：保持与旧版一致的语义
       // （「用户是否允许连接」），由新字段派生，渲染端无需改动。
       enabled: connectIntent(),
+      // 只读快照：渲染端用它解释「为什么现在不可连」，禁止自行推断条件。
+      pauseReasons: [...localState.pauseReasons],
       deviceId,
       boundUserId,
       needsReauth,

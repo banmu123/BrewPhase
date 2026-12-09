@@ -172,6 +172,13 @@ export function RemoteAccessPanel({
 
   const copy = t.settings.remote
 
+  // 暂停原因 → 用户文案。**只展示**：能不能连由主进程 connectIntent() 决定。
+  const pauseReasonCopy: Record<RemoteStatus['pauseReasons'][number], string> = {
+    user: copy.pauseReasonUser,
+    session: copy.pauseReasonSession,
+    security: copy.pauseReasonSecurity
+  }
+
   return (
     <section className="settings-subsection">
       <h2 className="settings-subsection__title">{copy.title}</h2>
@@ -282,6 +289,22 @@ export function RemoteAccessPanel({
               ? copy.switchPersistDisableBody
               : copy.switchPersistEnableBody}
           </p>
+        </div>
+      )}
+
+      {/* ---- R2K4：暂停原因（来自主进程只读快照，渲染端只展示不推断） ---- */}
+      {status && status.pauseReasons.length > 0 && (
+        <div className="settings-callout" data-tone="warning" data-testid="remote-pause-reasons">
+          <p className="settings-callout__title">{copy.pauseSectionTitle}</p>
+          <p className="settings-callout__body">{copy.pauseSectionLead}</p>
+          <ul className="settings-callout__body">
+            {status.pauseReasons.map((reason) => (
+              <li key={reason}>{pauseReasonCopy[reason]}</li>
+            ))}
+          </ul>
+          {status.pauseReasons.includes('user') && (
+            <p className="settings-callout__body">{copy.pauseResumeHint}</p>
+          )}
         </div>
       )}
 

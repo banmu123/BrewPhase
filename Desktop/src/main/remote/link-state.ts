@@ -144,6 +144,7 @@ export function transition(link: LinkState, to: RemoteLinkState, reason?: string
 export function buildStatus(input: {
   link: LinkState
   enabled: boolean
+  pauseReasons: RemoteStatus['pauseReasons']
   deviceId: string | null
   boundUserId: string | null
   needsReauth: boolean
@@ -173,6 +174,7 @@ export function buildStatus(input: {
 }): RemoteStatus {
   return {
     enabled: input.enabled,
+    pauseReasons: input.pauseReasons,
     linkState: input.link.state,
     deviceId: input.deviceId,
     boundUserId: input.boundUserId,

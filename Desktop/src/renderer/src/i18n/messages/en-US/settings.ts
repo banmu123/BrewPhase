@@ -9,7 +9,7 @@ export const remote = {
   toggle: 'Allow remote access',
   toggleOnHint: 'On. The cloud AI can call 8 read-only tools.',
   toggleOffHint: 'Off. No outbound connection is made.',
-  enable: 'Enable…',
+  enable: 'Resume connection',
   disable: 'Turn off',
   confirmTitle: 'Confirm the scope before enabling',
   confirmBody: 'Once enabled, the AI clients you authorised on the cloud can read:',
@@ -54,6 +54,14 @@ export const remote = {
     'Remote access is off for this run, but the off state could not be written to the local config. After restarting the app it may come back on — if so, turn it off here again.',
   switchPersistEnableBody:
     'The on state could not be written to the local config, so remote access stays off. Check the local disk / permissions and try again.',
+  /** R2K4: user-facing explanations for pause reasons (fixed order user → session → security). */
+  pauseSectionTitle: 'Advanced security',
+  pauseSectionLead: 'While any of these reasons is active, no remote connection is established.',
+  pauseReasonUser: 'You paused all connections',
+  pauseReasonSession: 'Your account session has ended',
+  pauseReasonSecurity: 'This device needs re-verification',
+  pauseResumeHint: '“Resume connection” only clears your own pause; session and security states need re-login or re-trusting the device.',
+  deviceSection: 'My devices',
   /** state.json startup diagnostics (fail-closed already prevents connections; this explains why). */
   stateProblemTitle: 'Remote access configuration problem',
   stateProblemCorruptBody:
@@ -141,7 +149,7 @@ export const settings = {
   subtitle: 'Manage the app, data and connections',
   nav: {
     general: 'General',
-    account: 'Cloud account',
+    account: 'Account & connections',
     sync: 'Device sync',
     browser: 'Browser',
     chrome: 'Chrome extension',
@@ -353,7 +361,7 @@ export const settings = {
   },
 
   account: {
-    title: 'Cloud account',
+    title: 'Account & connections',
     subtitle: 'Sign in to BrewPhase Cloud for a cross-device identity',
     lead: 'Signing in only establishes a cloud identity. Beans, brews, tastings, records and canvases still live on this computer and are never uploaded automatically.',
     signedOut: 'Not signed in',

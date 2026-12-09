@@ -337,6 +337,7 @@ describe('稳定期重置退避', () => {
 describe('serviceable 判定（三个概念分离）', () => {
   const base = {
     enabled: true,
+    pauseReasons: [],
     boundUserId: 'user-1',
     currentUserId: 'user-1',
     dbReady: true,
@@ -446,6 +447,7 @@ describe('buildStatus 不含凭据', () => {
       switchPersistProblem: "none",
       link,
       enabled: false,
+      pauseReasons: [],
       deviceId: 'dev-1',
       boundUserId: 'user-1',
       needsReauth: false,

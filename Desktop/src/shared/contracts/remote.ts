@@ -447,6 +447,13 @@ export const REMOTE_BUSY_PAIRING_PHASES: readonly RemotePairingPhase[] = [
 export const remoteStatusSchema = z.object({
   /** 用户可见的总开关（持久化在 local_state）。 */
   enabled: z.boolean(),
+  /**
+   * 当前生效的暂停原因（只读快照，顺序固定 user → session → security）。
+   *
+   * 渲染端**只许展示**，不许拿它自行推断连接条件——唯一派生规则在主进程
+   * `connectIntent()` 里，这里给的是「为什么现在不可连」的解释材料。
+   */
+  pauseReasons: z.array(z.enum(['user', 'session', 'security'])),
   linkState: z.enum(REMOTE_LINK_STATES),
   deviceId: z.string().nullable(),
   /** 本机绑定的 Cloud 用户；用于展示「当前绑定用户」。 */

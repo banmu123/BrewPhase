@@ -9,7 +9,7 @@ export const remote = {
   toggle: '允许远程访问',
   toggleOnHint: '已开启。云端 AI 只能调用 8 个只读工具。',
   toggleOffHint: '关闭中。不建立任何出站连接。',
-  enable: '开启…',
+  enable: '恢复连接',
   disable: '关闭',
   confirmTitle: '开启前确认授权范围',
   confirmBody: '开启后，你在 Cloud 上授权过的 AI 客户端可以读取以下范围的数据：',
@@ -54,6 +54,14 @@ export const remote = {
     '远程访问本次运行内已关闭，但「关闭」没能写入本地配置。重启应用后可能恢复为开启状态——届时请回到这里再关闭一次。',
   switchPersistEnableBody:
     '「开启」没能写入本地配置，远程访问保持关闭。请排查本地磁盘 / 权限问题后重试。',
+  /** R2K4：暂停原因的用户解释（顺序固定 user → session → security）。 */
+  pauseSectionTitle: '高级安全',
+  pauseSectionLead: '以下原因任何一个存在时，都不会建立远程连接。',
+  pauseReasonUser: '你已主动暂停连接',
+  pauseReasonSession: '账户会话已结束',
+  pauseReasonSecurity: '设备需要重新验证',
+  pauseResumeHint: '点「恢复连接」只会解除你自己的主动暂停；会话与安全状态需要重新登录或重新信任设备。',
+  deviceSection: '我的设备',
   /** state.json 启动诊断（fail-closed 已保证不连接，这里只解释原因）。 */
   stateProblemTitle: '远程访问配置异常',
   stateProblemCorruptBody:
@@ -136,7 +144,7 @@ export const settings = {
   subtitle: '管理应用、数据与连接',
   nav: {
     general: '常规',
-    account: '云账户',
+    account: '账户与连接',
     sync: '设备同步',
     browser: '浏览器',
     chrome: 'Chrome 扩展',
@@ -343,8 +351,8 @@ export const settings = {
   },
 
   account: {
-    title: '云账户',
-    subtitle: '登录 BrewPhase Cloud，用于跨设备的云端身份',
+    title: '账户与连接',
+    subtitle: '登录云端身份、信任这台 Mac、管理 AI 客户端授权',
     lead: '登录只建立云端身份。豆子、冲煮、品鉴、记录与画布仍然只存在这台电脑上，不会自动上传。',
     signedOut: '未登录',
     signedOutHint: '不登录也能完整使用所有本地功能；云服务不可用时应用照常启动。',

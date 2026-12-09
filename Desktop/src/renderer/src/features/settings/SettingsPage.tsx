@@ -646,6 +646,10 @@ function AccountSection() {
           {t.settings.account.cloudBase}: {snapshot.cloudBaseUrl}
         </p>
       )}
+
+      <h3 className="settings-block__title">{t.settings.remote.deviceSection}</h3>
+      {/* R2K4：设备信任与连接归入账户中心。入口组件内部自带安全保底（safety 模式）。 */}
+      <RemoteAccessEntry />
     </div>
   )
 }
@@ -1682,11 +1686,7 @@ function McpSection() {
         )}
       </details>
 
-      {/* 远程访问：默认关闭，开启需经过范围确认。没有 `remote:call` 之类的手动入口。 */}
-      {/* 暂不对外：完整面板随 REMOTE_ACCESS_VISIBLE 放开（见 feature-visibility.ts）。
-          隐藏期间，已开启的用户仍会在这里看到安全面板（状态 + 关闭入口）——
-          安全入口不随 feature flag 消失，关闭操作始终走主进程 IPC。 */}
-      <RemoteAccessEntry />
+      {/* 远程设备与云端 AI 授权已移入「账户与连接」（R2K4）；这里只保留本地 MCP Bridge。 */}
     </div>
   )
 }

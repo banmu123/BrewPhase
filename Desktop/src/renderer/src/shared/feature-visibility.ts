@@ -20,5 +20,5 @@
  *
  * 放开时把对应常量改回 `true` 即可；不要直接删除区块代码。
  */
-export const REMOTE_ACCESS_VISIBLE = false
-export const CLOUD_ACCOUNT_VISIBLE = false
+export const REMOTE_ACCESS_VISIBLE = true
+export const CLOUD_ACCOUNT_VISIBLE = true

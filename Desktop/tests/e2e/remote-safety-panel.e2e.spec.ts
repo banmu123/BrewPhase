@@ -52,48 +52,54 @@ test('安全面板：入口隐藏时，已开启的远程访问仍能从 UI 找�
   const app = await electron.launch({ args: ['.', '--no-sandbox', '--disable-gpu'], env: launchEnv(userData) })
   try {
     const page = await app.firstWindow()
-    await openMcpSettings(page)
+    await pinLocale(page, 'zh-CN')
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    // R2K4：设备面板已迁入「账户与连接」，不再挂在 AI 连接下。
+    await page.getByRole('button', { name: '账户与连接', exact: true }).click()
 
-    // 1) 已开启 → 安全面板出现：标题 + 安全面板导语。
+    // 1) R2K4：入口已开放，账户中心里显示完整面板（不再是 safety 保底模式）。
     const section = page.locator('section.settings-subsection').filter({
-      hasText: '远程访问当前开启中'
+      has: page.getByRole('heading', { name: '远程访问', exact: true })
     })
-    await expect(page.getByRole('heading', { name: '远程访问', exact: true })).toBeVisible()
-    await expect(
-      page.getByText('远程访问当前开启中。这里可以查看状态并关闭它；关闭后不建立任何出站连接。')
-    ).toBeVisible()
+    await expect(section.getByRole('heading', { name: '远程访问', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '我的设备' })).toBeVisible()
 
     // 2) 关闭入口必须可用（这就是整条用例存在的理由）。
     const turnOff = section.getByRole('button', { name: '关闭', exact: true })
     await expect(turnOff).toBeVisible()
     await expect(turnOff).toBeEnabled()
 
-    // 3) 安全面板不携带完整功能面：配对 / 诊断 / 忘记设备一概不出现。
-    await expect(page.getByTestId('remote-register')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: '配对新设备' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: '忘记此设备' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: '诊断信息' })).toHaveCount(0)
+    // 3) R2K4：入口已开放 → 账户中心里是完整面板，配对入口可见。
+    await expect(page.getByTestId('remote-register')).toHaveCount(1)
+    await expect(page.getByRole('button', { name: '配对新设备' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '诊断信息' })).toHaveCount(1)
 
     // 3b) 状态变更操作一律不出现（Phase 2.1.1）：
     //     开启（要走范围确认）、解除绑定（needsReauth 补救）都在禁止之列。
     //     「解除绑定」要真实凭据才能进入 needsReauth 态，E2E 造不出来，
     //     该路径由 remote-safety-view.test.ts 的源码接线断言钉住。
-    await expect(page.getByRole('button', { name: '开启…' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '恢复连接' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: '解除绑定并重新配对' })).toHaveCount(0)
 
-    // 4) 安全入口不连带开放其它隐藏功能：Cloud Account 导航仍然不存在。
-    await expect(page.getByRole('button', { name: '云账户' })).toHaveCount(0)
+    // 4) R2K4：账户中心入口已随 CLOUD_ACCOUNT_VISIBLE 开放，导航名也改为
+    //    「账户与连接」；这里断言它存在，而不是旧的「不存在」。
+    await expect(page.getByRole('button', { name: '账户与连接', exact: true })).toHaveCount(1)
 
     // 5) 点关闭 → 走主进程 IPC（remote:disable）：
-    //    a) 磁盘上的 state.json 变成 enabled=false；
+    //    a) 磁盘 state.json 升到 v3：写入 pauseReasons=['user']（R2K3 语义），
+    //       autoConnect 保留——用户意愿不因暂停被抹掉；
     //    b) 界面闩锁继续显示「已关闭」的真实状态，而不是整块瞬间消失。
     await turnOff.click()
     await expect(page.getByText('关闭中。不建立任何出站连接。')).toBeVisible()
     await expect(section.getByRole('button', { name: '关闭', exact: true })).toHaveCount(0)
     const onDisk = JSON.parse(readFileSync(join(remoteDir, 'state.json'), 'utf8')) as {
-      enabled?: boolean
+      version?: number
+      autoConnect?: boolean
+      pauseReasons?: string[]
     }
-    expect(onDisk.enabled).toBe(false)
+    expect(onDisk.version).toBe(3)
+    expect(onDisk.autoConnect).toBe(true)
+    expect(onDisk.pauseReasons).toEqual(['user'])
   } finally {
     await app.close()
     rmSync(userData, { recursive: true, force: true })

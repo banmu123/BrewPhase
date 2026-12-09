@@ -39,6 +39,7 @@ function statusOf(
   return buildStatus({
     link: createLinkState(),
     enabled: false,
+    pauseReasons: [],
     deviceId: null,
     boundUserId: null,
     needsReauth: false,

@@ -1,4 +1,4 @@
-import { mkdtempSync, existsSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -14,6 +14,7 @@ import type { ToolServices } from '../../src/main/application/mcp-tools/tool-ser
 import { createRemoteService, type RemoteService } from '../../src/main/remote/remote-service'
 import {
   deviceStorePaths,
+  readRemoteState,
   writeRemoteState,
   type RemoteSecretBox
 } from '../../src/main/remote/device-identity'
@@ -209,6 +210,42 @@ describe('注册 → 确认 → 领取', () => {
     expect(status.enabled).toBe(true)
     expect(gateway.connections).toBe(1)
     expect(gateway.helloVerified).toBe(true)
+  })
+  it('R2K4：设备信任成功但连接意愿写盘失败 → fail-closed 不建连，可显式恢复', async () => {
+    gateway = await startMockGateway({})
+    gatewayUrl = gateway.url
+    service = makeService(() => realRegistrar())
+    await service.start()
+
+    await service.register()
+
+    // 确定性的真实文件系统故障：把 state.json 占位成**目录**。
+    // atomicWrite 的 rename 必然失败（EISDIR），而 device.json 的写入不受影响——
+    // 正好隔离「凭据安全落盘成功、连接意愿持久化失败」这一种结果。
+    rmSync(deviceStorePaths(dir).statePath, { force: true, recursive: true })
+    mkdirSync(deviceStorePaths(dir).statePath)
+
+    const confirmed = await service.confirmRegistration()
+    // 凭据安全保存成功 → 设备已信任（R2K4-05：信任成功与意愿持久化是两个结果）
+    expect(confirmed.ok).toBe(true)
+    expect(service.status().deviceId).not.toBeNull()
+    // 但连接意愿没能可靠持久化 → 不允许出站（fail-closed），也不能显示「已连接」
+    expect(service.status().enabled).toBe(false)
+    expect(service.status().linkState).not.toBe('online')
+    expect(service.status().switchPersistProblem).toBe('enable_failed')
+    // 失败后磁盘上不得残留旧的「允许自动连」意愿
+    const persisted = readRemoteState(deviceStorePaths(dir))
+    expect(persisted.autoConnect).toBe(false)
+    // 回滚 = 回到信任前的状态（本用例种子没有暂停原因），**不**残留 autoConnect=true
+    expect(persisted.pauseReasons).toEqual([])
+    // 不得为了掩盖意愿失败而删除有效的设备身份
+    expect(existsSync(deviceStorePaths(dir).devicePath)).toBe(true)
+
+    // 故障解除后：用户明确操作（enable）重新写入意愿并建立连接
+    rmSync(deviceStorePaths(dir).statePath, { recursive: true, force: true })
+    const resumed = await service.enable()
+    expect(resumed.enabled).toBe(true)
+    expect(readRemoteState(deviceStorePaths(dir)).autoConnect).toBe(true)
   })
 
   it('配对完成后用户打开开关 → 用刚拿到的凭据完成 WSS 握手', async () => {
