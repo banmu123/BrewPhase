@@ -55,6 +55,8 @@ export const remote = {
   switchPersistEnableBody:
     '「开启」没能写入本地配置，远程访问保持关闭。请排查本地磁盘 / 权限问题后重试。',
   /** R2K4：暂停原因的用户解释（顺序固定 user → session → security）。 */
+  loginRequired: '请先登录 CommitBrew 账户，再信任这台设备。',
+  loginPending: '正在登录，请等待账户就绪后再信任这台设备。',
   pauseSectionTitle: '高级安全',
   pauseSectionLead: '以下原因任何一个存在时，都不会建立远程连接。',
   pauseReasonUser: '你已主动暂停连接',

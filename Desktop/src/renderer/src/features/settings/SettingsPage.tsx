@@ -648,8 +648,16 @@ function AccountSection() {
       )}
 
       <h3 className="settings-block__title">{t.settings.remote.deviceSection}</h3>
-      {/* R2K4：设备信任与连接归入账户中心。入口组件内部自带安全保底（safety 模式）。 */}
-      <RemoteAccessEntry />
+      {/* R2K5：账户态取自本组件订阅的同一份 AccountSnapshot，Renderer 不另造身份状态。 */}
+      <RemoteAccessEntry
+        accountState={
+          snapshot?.user
+            ? 'signed-in'
+            : busy === 'login' || snapshot?.pending
+              ? 'pending'
+              : 'signed-out'
+        }
+      />
     </div>
   )
 }

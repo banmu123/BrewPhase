@@ -109,3 +109,42 @@ export function panelActionVisible(input: {
   if (input.mode === 'full') return true
   return input.action === 'close'
 }
+
+/**
+ * 「恢复连接」是否可用（R2K5）。
+ *
+ * 只有一种情形可以点：设备已配对、未 blocked、未 needsReauth，
+ * 且 pauseReasons **恰好只有 `user`**。session / security 一律不放行——
+ * 它们必须由主进程的重新登录 / 重新信任流程解除。
+ *
+ * 这是**展示判据**，不是安全判据：真正的门禁仍在主进程 `connectIntent()` /
+ * `identityGate()`；这里只是不让用户点一个注定失败的按钮。
+ */
+export function canResumeConnection(status: RemoteStatus | null | undefined): boolean {
+  if (!status) return false
+  if (status.deviceId === null) return false
+  if (status.needsReauth) return false
+  if (status.linkState === 'blocked') return false
+  return status.pauseReasons.length === 1 && status.pauseReasons[0] === 'user'
+}
+
+const SCOPE_LABEL_KEYS: Record<string, 'records' | 'tags' | 'coffee' | 'canvas'> = {
+  'records:read': 'records',
+  'tags:read': 'tags',
+  'coffee:read': 'coffee',
+  'canvas:read': 'canvas'
+}
+
+/**
+ * Cloud Grant 的 scope → 用户可读标签（R2K5 Stage D）。
+ *
+ * 只改展示，不改真实 scope 值、不改 Grant 数据。未知 scope 原样返回，
+ * 避免把新 scope 误标成"记录"而误导用户。
+ */
+export function describeGrantScope(
+  scope: string,
+  labels: Record<'records' | 'tags' | 'coffee' | 'canvas', string>
+): { label: string; known: boolean } {
+  const key = SCOPE_LABEL_KEYS[scope]
+  return key ? { label: labels[key], known: true } : { label: scope, known: false }
+}

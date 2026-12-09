@@ -55,6 +55,8 @@ export const remote = {
   switchPersistEnableBody:
     'The on state could not be written to the local config, so remote access stays off. Check the local disk / permissions and try again.',
   /** R2K4: user-facing explanations for pause reasons (fixed order user → session → security). */
+  loginRequired: 'Sign in to your CommitBrew account before trusting this device.',
+  loginPending: 'Signing in — wait until the account is ready before trusting this device.',
   pauseSectionTitle: 'Advanced security',
   pauseSectionLead: 'While any of these reasons is active, no remote connection is established.',
   pauseReasonUser: 'You paused all connections',

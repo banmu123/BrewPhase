@@ -75,7 +75,7 @@ test('账户中心：未登录时给出登录入口与设备信任入口', async
   }
 })
 
-test('高级安全：pauseReasons 来自主进程，用户暂停可显式恢复并落盘 v3', async () => {
+test('高级安全：pauseReasons 来自主进程，未配对时恢复按钮禁用', async () => {
   test.setTimeout(90_000)
   const userData = mkdtempSync(join(tmpdir(), 'brewphase-account-first-e2e-'))
   const statePath = seedState(userData, {
@@ -98,9 +98,9 @@ test('高级安全：pauseReasons 来自主进程，用户暂停可显式恢复�
     await expect(callout).toBeVisible()
     await expect(callout.getByText('你已主动暂停连接')).toBeVisible()
 
-    // 2) 恢复连接的点击必须经过主进程身份门禁：本机尚未配对 ⇒ 不会清掉 user，
-    //    也不会谎称已连接（R2K4：enable() 不是 Renderer 直接改 pauseReasons）。
-    await page.getByRole('button', { name: '恢复连接' }).click()
+    // 2) R2K5 C1/C4：设备未配对时普通「恢复连接」按钮必须禁用，
+    //    不能给用户一个注定被主进程身份门禁拒绝的假操作。
+    await expect(page.getByRole('button', { name: '恢复连接' })).toBeDisabled()
     await expect.poll(() => JSON.parse(readFileSync(statePath, 'utf8')).pauseReasons).toEqual(['user'])
     const after = JSON.parse(readFileSync(statePath, 'utf8')) as { version: number; autoConnect: boolean }
     expect(after.version).toBe(3)

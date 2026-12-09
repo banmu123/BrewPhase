@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
+  canResumeConnection,
+  describeGrantScope,
   panelActionVisible,
   remoteAccessPanelMode,
   shouldAlertStateProblem,
@@ -192,5 +194,61 @@ describe('RemoteAccessPanel 接线：操作门必须走 panelActionVisible', () 
 
   it('safety 文案（safetyLead）仍按 mode 选择，不受收敛影响', () => {
     expect(PANEL_SRC).toContain('copy.safetyLead')
+  })
+})
+
+describe('R2K5：恢复连接与 Scope 展示纯函数', () => {
+  const base = {
+    deviceId: 'dev-1',
+    needsReauth: false,
+    linkState: 'idle' as const,
+    pauseReasons: ['user'] as ('user' | 'session' | 'security')[]
+  }
+  type StatusPatch = {
+    deviceId?: string | null
+    needsReauth?: boolean
+    linkState?: 'idle' | 'blocked' | 'online'
+    pauseReasons?: ('user' | 'session' | 'security')[]
+  }
+  const asStatus = (patch: StatusPatch = {}) => ({ ...base, ...patch }) as never
+
+  it('只有 user pause 且设备已配对、未 blocked 时才能恢复', () => {
+    expect(canResumeConnection(asStatus())).toBe(true)
+  })
+
+  it('未配对 / needsReauth / blocked / 无暂停原因 → 不可恢复', () => {
+    expect(canResumeConnection(asStatus({ deviceId: null }))).toBe(false)
+    expect(canResumeConnection(asStatus({ needsReauth: true }))).toBe(false)
+    expect(canResumeConnection(asStatus({ linkState: 'blocked' }))).toBe(false)
+    expect(canResumeConnection(asStatus({ pauseReasons: [] }))).toBe(false)
+  })
+
+  it('session / security 存在（即使同时有 user）→ 不可恢复', () => {
+    expect(canResumeConnection(asStatus({ pauseReasons: ['session'] }))).toBe(false)
+    expect(canResumeConnection(asStatus({ pauseReasons: ['security'] }))).toBe(false)
+    expect(canResumeConnection(asStatus({ pauseReasons: ['user', 'session'] }))).toBe(false)
+    expect(canResumeConnection(asStatus({ pauseReasons: ['user', 'security'] }))).toBe(false)
+  })
+
+  it('空状态 → 不可恢复', () => {
+    expect(canResumeConnection(null)).toBe(false)
+    expect(canResumeConnection(undefined)).toBe(false)
+  })
+
+  it('Scope 中文映射覆盖四个现有 scope，未知 scope 原样返回', () => {
+    const labels = zhCN.settings.remote.scopeLabels
+    expect(describeGrantScope('records:read', labels).label).toBe('记录与笔记')
+    expect(describeGrantScope('tags:read', labels).label).toBe('标签')
+    expect(describeGrantScope('coffee:read', labels).label).toBe('豆子、冲煮与品鉴')
+    expect(describeGrantScope('canvas:read', labels).label).toBe('画布与便签')
+    const unknown = describeGrantScope('future:read', labels)
+    expect(unknown.label).toBe('future:read')
+    expect(unknown.known).toBe(false)
+  })
+
+  it('中英文 scopeLabels 键集合一致', () => {
+    expect(Object.keys(zhCN.settings.remote.scopeLabels).sort()).toEqual(
+      Object.keys(enUS.settings.remote.scopeLabels).sort()
+    )
   })
 })

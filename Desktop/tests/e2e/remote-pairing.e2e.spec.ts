@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, expect, test } from '@playwright/test'
 import { pinLocale } from './locale'
-import { REMOTE_ACCESS_VISIBLE } from '../../src/renderer/src/shared/feature-visibility'
 
 /**
  * 远程访问面板的配对状态 E2E（R5-R3.4.1 §10 / §11 UI 组）。
@@ -24,10 +23,6 @@ import { REMOTE_ACCESS_VISIBLE } from '../../src/renderer/src/shared/feature-vis
  * 前置：`pnpm build && pnpm mcp:build`。
  */
 
-// 远程访问入口当前在界面层隐藏（feature-visibility.ts）：面板不渲染，
-// 打开设置也到不了这块。不是删用例——放开开关后自动恢复执行。
-test.skip(!REMOTE_ACCESS_VISIBLE, '远程访问入口暂时隐藏（REMOTE_ACCESS_VISIBLE=false）')
-
 test('远程访问：没有凭据就不显示配对完成，也不会伪造成功', async () => {
   test.setTimeout(90_000)
   const userData = mkdtempSync(join(tmpdir(), 'brewphase-remote-pairing-e2e-'))
@@ -43,7 +38,8 @@ test('远程访问：没有凭据就不显示配对完成，也不会伪造成�
     const page = await app.firstWindow()
     await pinLocale(page, 'zh-CN')
     await page.getByRole('button', { name: '设置', exact: true }).click()
-    await page.getByRole('button', { name: 'AI 连接', exact: true }).click()
+    // R2K4/R2K5：设备面板已迁入账户中心，不再挂在 AI 连接下。
+    await page.getByRole('button', { name: '账户与连接', exact: true }).click()
 
     const register = page.getByTestId('remote-register')
     await expect(register).toBeVisible()
@@ -52,8 +48,10 @@ test('远程访问：没有凭据就不显示配对完成，也不会伪造成�
     const section = page.locator('section.settings-subsection').filter({ has: register })
     const errors = section.locator('.settings-error')
 
-    // 没有设备 → 可以开始配对，但「忘记此设备」必须是禁用的。
-    await expect(register).toBeEnabled()
+    // R2K5：未登录时配对入口必须禁用并给出登录引导——不允许用户进入
+    // 一个注定因 currentUserId=null 而失败的配对操作（主进程检查仍在）。
+    await expect(register).toBeDisabled()
+    await expect(page.getByTestId('remote-login-required')).toBeVisible()
     await expect(page.getByRole('button', { name: '忘记此设备' })).toBeDisabled()
 
     // 还没有任何凭据：整页不得出现「配对完成」。
@@ -63,9 +61,8 @@ test('远程访问：没有凭据就不显示配对完成，也不会伪造成�
     await expect(page.getByTestId('remote-pairing-blocker')).toHaveCount(0)
     await expect(errors).toHaveCount(0)
 
-    // 点下去只会得到诚实的失败（全新档案没有登录态 / Cloud origin）。
-    await register.click()
-    await expect(errors.first()).toBeVisible()
+    // 未登录时没有发起任何配对请求：不应该出现伪造的错误或成功提示。
+    await expect(errors).toHaveCount(0)
 
     // 关键四条：不伪造 pending、不伪造「配对完成」、不伪造确认按钮、不编造阻塞提示。
     await expect(page.getByTestId('remote-pending-device')).toHaveCount(0)

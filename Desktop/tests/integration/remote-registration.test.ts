@@ -540,6 +540,8 @@ describe('Renderer 拿不到任何用户凭证', () => {
       // Phase 2.1：fail-closed 的可观测面。两个枚举字符串，不含任何凭据。
       'stateProblem',
       'switchPersistProblem',
+      // R2K4 新增：只读暂停原因（user/session/security），不含任何凭据。
+      'pauseReasons',
       'reconnectAttempt',
       'grants',
       'grantEpoch',

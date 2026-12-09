@@ -5,12 +5,13 @@ import type {
   RemoteScope,
   RemoteStatus
 } from '@shared/contracts/remote'
-import { REMOTE_SCOPES } from '@shared/contracts/remote'
 import { useI18n } from '../../i18n'
 import { api } from '../../shared/api'
 import { REMOTE_ACCESS_VISIBLE } from '../../shared/feature-visibility'
 import { formatLastError, shouldHighlightLastError } from './remote-error-view'
 import {
+  canResumeConnection,
+  describeGrantScope,
   panelActionVisible,
   remoteAccessPanelMode,
   shouldAlertStateProblem,
@@ -38,15 +39,9 @@ import {
  * 就能读他的记录、豆子与画布。默认是关闭的。
  */
 
-const SCOPE_LABEL_KEYS: Record<RemoteScope, 'records' | 'tags' | 'coffee' | 'canvas'> = {
-  'records:read': 'records',
-  'tags:read': 'tags',
-  'coffee:read': 'coffee',
-  'canvas:read': 'canvas'
-}
-
 export function RemoteAccessPanel({
-  mode = 'full'
+  mode = 'full',
+  accountState = 'signed-in'
 }: {
   /**
    * - `full`：完整面板（配对 / 诊断 / 忘记设备 / 开关全都有）；
@@ -56,6 +51,8 @@ export function RemoteAccessPanel({
    *   关得掉、看得见真实状态」。
    */
   mode?: RemoteAccessPanelMode
+  /** 账户态来自 AccountSection 订阅的 AccountSnapshot；只用于展示与按钮可用性。 */
+  accountState?: 'signed-out' | 'pending' | 'signed-in'
 }): React.JSX.Element {
   const { t, formatDateTime } = useI18n()
   const [status, setStatus] = useState<RemoteStatus | null>(null)
@@ -63,7 +60,6 @@ export function RemoteAccessPanel({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   /** 开启前的范围确认。null = 未在确认流程中。 */
-  const [confirming, setConfirming] = useState(false)
   /**
    * 配对动作的进行态。用一个字段而不是两个布尔：同一时刻只可能有一个动作
    * 在跑，分开存就会出现「确认中点取消」这种不该有的组合。
@@ -104,7 +100,8 @@ export function RemoteAccessPanel({
   }
 
   const enable = async (): Promise<void> => {
-    setConfirming(false)
+    // R2K5：恢复连接就是一次明确的本地连接意愿操作，**不再**弹旧 Scope
+    // 授权对话框（那是 Cloud MCP OAuth 的事，与此无关）。
     await run(() => api.remote.enable())
   }
 
@@ -203,11 +200,13 @@ export function RemoteAccessPanel({
         {panelActionVisible({ mode, action: status?.enabled ? 'close' : 'enable' }) && (
           <button
             className="button"
-            disabled={busy || !status}
+            disabled={
+              busy || !status || (!status.enabled && !canResumeConnection(status))
+            }
             data-variant={status?.enabled ? 'danger' : 'primary'}
             onClick={() => {
               if (status?.enabled) void run(() => api.remote.disable())
-              else if (panelActionVisible({ mode, action: 'enable' })) setConfirming(true)
+              else void enable()
             }}
           >
             {status?.enabled ? copy.disable : copy.enable}
@@ -215,30 +214,6 @@ export function RemoteAccessPanel({
         )}
       </div>
 
-      {/* ---- 开启前的范围确认（完整面板才有开启流程） ---- */}
-      {panelActionVisible({ mode, action: 'enable' }) && confirming && (
-        <div className="settings-callout" data-tone="warning">
-          <p className="settings-callout__title">{copy.confirmTitle}</p>
-          <p className="settings-callout__body">{copy.confirmBody}</p>
-          <ul className="settings-scope-list">
-            {REMOTE_SCOPES.map((scope) => (
-              <li key={scope}>
-                <code>{scope}</code>
-                <span>{copy.scopeLabels[SCOPE_LABEL_KEYS[scope]]}</span>
-              </li>
-            ))}
-          </ul>
-          <p className="settings-callout__body">{copy.confirmReadonly}</p>
-          <div className="settings-row__actions">
-            <button className="button" onClick={() => setConfirming(false)} disabled={busy}>
-              {copy.cancel}
-            </button>
-            <button className="button" data-variant="primary" onClick={() => void enable()} disabled={busy}>
-              {copy.confirm}
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* ---- 当前状态 ---- */}
       {status && (
@@ -358,7 +333,14 @@ export function RemoteAccessPanel({
               <li key={grant.grantCtx}>
                 <span className="settings-grant-list__client">{grant.clientName}</span>
                 <span className="settings-grant-list__scopes">
-                  {grant.scopes.length > 0 ? grant.scopes.join(' · ') : copy.noScopes}
+                  {grant.scopes.length > 0
+                    ? grant.scopes.map((scope) => (
+                        <span key={scope} className="settings-grant-scope">
+                          <code>{scope}</code>
+                          <span>{describeGrantScope(scope, copy.scopeLabels).label}</span>
+                        </span>
+                      ))
+                    : copy.noScopes}
                 </span>
                 <span className="settings-grant-list__epoch">v{grant.epoch}</span>
               </li>
@@ -392,12 +374,17 @@ export function RemoteAccessPanel({
         <div className="settings-row__actions">
           <button
             className="button"
-            disabled={busy || !canStartPairing(status)}
+            disabled={busy || accountState !== 'signed-in' || !canStartPairing(status)}
             data-testid="remote-register"
             onClick={() => void startPairing()}
           >
             {copy.register}
           </button>
+          {accountState !== 'signed-in' && (
+            <p className="settings-hint" data-testid="remote-login-required">
+              {accountState === 'pending' ? copy.loginPending : copy.loginRequired}
+            </p>
+          )}
           <button className="button" disabled={busy} onClick={() => void loadDiagnosis()}>
             {copy.diagnose}
           </button>
@@ -554,7 +541,11 @@ export function RemoteAccessPanel({
  * 权威在主进程的 `accessEnabled()`（Kill Switch，见 Phase 2）。
  * Renderer 拿不到也改不了 WebSocket——关闭操作一律走 `remote:disable` IPC。
  */
-export function RemoteAccessEntry(): React.JSX.Element | null {
+export function RemoteAccessEntry({
+  accountState = 'signed-in'
+}: {
+  accountState?: 'signed-out' | 'pending' | 'signed-in'
+}): React.JSX.Element | null {
   const [mode, setMode] = useState<RemoteAccessPanelMode>(
     REMOTE_ACCESS_VISIBLE ? 'full' : 'hidden'
   )
@@ -590,7 +581,9 @@ export function RemoteAccessEntry(): React.JSX.Element | null {
   }, [])
 
   if (mode === 'hidden' || mode === 'full') {
-    return mode === 'full' ? <RemoteAccessPanel mode="full" /> : null
+    return mode === 'full' ? (
+      <RemoteAccessPanel mode="full" accountState={accountState} />
+    ) : null
   }
-  return <RemoteAccessPanel mode="safety" />
+  return <RemoteAccessPanel mode="safety" accountState={accountState} />
 }

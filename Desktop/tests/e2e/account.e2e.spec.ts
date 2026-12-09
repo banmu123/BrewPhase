@@ -50,7 +50,7 @@ async function launch(userData: string, cloudBaseUrl = '') {
 
 async function openAccountSection(page: Page): Promise<void> {
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '云账户', exact: true }).click()
+  await page.getByRole('button', { name: '账户与连接', exact: true }).click()
 }
 
 test('云账户：未登录启动，本地功能不受影响', async () => {
@@ -60,7 +60,7 @@ test('云账户：未登录启动，本地功能不受影响', async () => {
   try {
     await openAccountSection(page)
 
-    await expect(page.getByRole('heading', { name: '云账户', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '账户与连接', exact: true })).toBeVisible()
     await expect(page.getByRole('heading', { name: '未登录', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: '使用 Google 登录' })).toBeVisible()
     await expect(page.getByRole('button', { name: '使用 GitHub 登录' })).toBeVisible()
@@ -282,7 +282,7 @@ test('首页问候区：未登录不显示账户标识，已登录显示头像�
         await expect(second.page.locator('.studio-account__avatar--initial')).toHaveText('C')
 
         // 点一下直达设置页的云账户分类
-        await second.page.getByRole('button', { name: '云账户：Chenzk' }).click()
+        await second.page.getByRole('button', { name: '账户与连接：Chenzk' }).click()
         await expect(second.page.getByRole('heading', { name: '已登录', exact: true })).toBeVisible()
       } finally {
         await second.app.close()
