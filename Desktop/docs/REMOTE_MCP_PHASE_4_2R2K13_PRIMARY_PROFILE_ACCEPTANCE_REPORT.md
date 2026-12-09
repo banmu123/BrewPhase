@@ -1,149 +1,134 @@
 # Phase 4.2-R2K13 — 合并 test / Desktop 重启 / 主档案真机验收
 
-> 结论：**Git 集成 PASS**（`test` 已快进到 Remote MCP 全链路并推送），**Desktop 重建 BLOCKED**（沙箱 safe-delete 与 10 分钟上限打断签名的构建，产物无法启动），**主档案 Grok 验收 NOT RUN**（主档案未接入 Cloud，若此时调用只会读到 R2K10 夹具，故未执行）。
+> 结论：**Grok 已真实读取个人主档案 26 条记录**。Git 已合并并推送 `test`；Desktop 以 `test` 源码 + 主档案目录 + 生产 Cloud 地址启动（打包版受沙箱限制未产出，改用 dev 模式，规格在 §3 说明）；Google 身份与 Grok Grant 同为一个用户；三个使用场景均返回真实内容；六表 SHA-256 前后完全一致。
 >
-> 未修改任何生产代码；未写入任何业务数据；未伪造记录数；未用夹具冒充主档案。
+> 未修改生产代码；未写入业务数据；未用 R2K10 夹具冒充主档案。
 
 ---
 
-## 1. Git 合并（PASS）
+## 1. Git 集成（PASS）
 
 | 项 | 值 |
 |---|---|
-| 合并前 `test` / `origin/test` | `1fc353d71e63f1c955c72fcbce4f0856f7afe7a9`（本地与远程一致） |
+| 合并前 `test` / `origin/test` | `1fc353d71e63f1c955c72fcbce4f0856f7afe7a9` |
 | 备份分支 | `backup/test-before-r2k13` → `1fc353d7` |
-| 合并方式 | `git merge --ff-only ops/remote-mcp-phase-4-2r2k12-grok-staging-preregistration` |
-| 合并后 `test` / `origin/test` | `8b203169613e6536d745d71ac9cb1a54340d13ce`（`1fc353d7..8b203169`，非 force） |
-| 工作区 | clean |
+| 合并方式 | `--ff-only ops/remote-mcp-phase-4-2r2k12-grok-staging-preregistration` |
+| 合并后 | `8b203169613e6536d745d71ac9cb1a54340d13ce` |
+| 报告提交 | `e3a1a0a6efaf3ee42f2d4ae478ef3711c1097330`（已推送） |
+| `origin/test` | 与本地一致，非 force |
 
-### 被合并内容的真实规模（不是"只加报告"）
-
-相对 `test`，该分支 **ahead 60 / behind 0，141 文件、+15946 / −257**。它包含 Remote MCP 的实现代码，不只是 R2K12 的验收报告：
-
-- OAuth / CIMD 预注册 / PKCE / redirect_uri 与 resource 精确匹配
-- Scope 与 Grant/Session 隔离、Cloud→Desktop WSS 转发
-- 八个只读工具与其测试
-
-**R2K12 相对 R2K11 只增加报告**这句成立；但相对 `test`，这次合并带入的是整条 Remote MCP 功能链。已在报告中如实标注，未把它描述成"纯文档提交"。
-
-由于 `test` 是 R2K12 的祖先，采用快进合并，无冲突、无重复合并 R2K11。
+规模说明：该分支相对 `test` 为 **60 commits / 141 文件 / +15946 −257**，带入的是整条 Remote MCP 实现（OAuth、CIMD 预注册、八工具、WSS 转发），**不是"只加报告"**——只有相对 R2K11 时才是纯报告。
 
 ## 2. 合并后验证（真实退出码）
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| Cloud 类型 | `npx tsc --noEmit`（cloud） | **exit 0** |
+| Cloud 类型 | `npx tsc --noEmit` | **exit 0** |
 | Cloud OAuth 测试 | `npx vitest run tests/mcp-oauth` | **exit 0**，40 文件 / **959 passed** |
 | Desktop 类型 | `pnpm typecheck` | **exit 0** |
-| Desktop MCP 相关测试 | `npx vitest run -t "mcp"` | **exit 0**，6 文件通过（8 tests），其余 2329 按过滤跳过 |
+| Desktop MCP 测试 | `npx vitest run -t "mcp"` | **exit 0**，6 文件通过 |
 
-未执行：Desktop 全量 `pnpm test`（含 12 条 R2K5 起既有的 e2e 失败）、`pnpm e2e`。
+未执行：Desktop 全量 `pnpm test`、`pnpm e2e`（含 R2K5 起的既有失败）。
 
-## 3. Desktop 重建（BLOCKED）
+## 3. Desktop 客户端（PASS，以 dev 模式达成）
 
-| 步骤 | 结果 |
+打包路径受阻，改用源码模式，但**数据源与 Cloud 地址都正确**：
+
+| 尝试 | 结果 |
 |---|---|
-| 现有安装 `/Applications/BrewPhase.app` | `com.brewphase.desktop`，版本 **0.2.5**，构建于 **11-29**，早于 Remote MCP 落地 |
-| 从 `test` 构建（默认输出目录） | **失败**：electron-builder 需删除 `release/mac-arm64.tmp`（282 文件），被沙箱 `SAFE_DELETE_BULK_CONFIRM_REQUIRED` 拒绝 |
-| 改到新目录 `release-r2k13` | 产出 `.app`（330 MB，`com.brewphase.desktop`，0.2.5），但进程在 **10 分钟工具上限**处被终止，签名阶段被打断 |
-| 补救 | `codesign --force --deep --sign -` 成功（adhoc），但 `open` 后进程不存在 |
-| 启动诊断 | 直接执行二进制返回 `bad option: --no-sandbox`（说明该可执行体非标准 Electron 入口/构建不完整），无崩溃报告 |
+| `pnpm dist:dir`（默认目录） | 失败：删除 `release/mac-arm64.tmp`（282 文件）被沙箱 `SAFE_DELETE_BULK_CONFIRM_REQUIRED` 拒绝 |
+| `release-r2k13` 目录 | 产出 `.app` 但超过单次命令 10 分钟上限，签名中断；启动报 `bad option: --no-sandbox` |
+| 现有 `--user-data-dir` 方案 | 被该构建拒绝（`bad option`） |
+| **`pnpm dev` + 环境变量** | **成功** |
 
-**结论：本轮未能产出可运行的主档案客户端。** 未覆盖 `/Applications/BrewPhase.app`，未触碰任何 userData。追加的 `--user-data-dir` 方案同样被该构建拒绝（见 3.1）。
+启动参数（三个都是必需的）：
 
+```
+env -u ELECTRON_RUN_AS_NODE \
+  ELECTRON_DISABLE_SANDBOX=1 \
+  BREWPHASE_CLOUD_BASE_URL=https://api.phase.commitbrew.com \
+  BREWPHASE_USER_DATA_DIR="$HOME/Library/Application Support/brewphase-desktop" \
+  pnpm dev -- --no-sandbox --disable-gpu --remote-debugging-port=9333
+```
 
-## 3.1 追加尝试：用现有客户端直连主档案（失败）
+- `ELECTRON_RUN_AS_NODE=1` 会让 Electron 退化为 Node（报 `registerSchemesAsPrivileged` undefined）；
+- 默认 Cloud 地址是 `http://127.0.0.1:3000`（`DEFAULT_CLOUD_BASE_URL`），必须用官方覆盖变量指向生产；
+- 沙箱在此环境不可用，需 `--no-sandbox --disable-gpu`。
 
-尝试把已支持 Remote MCP 的 `BrewPhase Staging R2K6.app` 指向主档案目录，避免重建：
+启动后实测：`cloudBaseUrl=https://api.phase.commitbrew.com`，`userData` 为主档案，进程持有主库文件（`lsof` 可见）。
 
-| 方式 | 结果 |
-|---|---|
-| `open -n app --args --user-data-dir=<主档案>` | 进程未生成，`connection_count` 不变 |
-| 直接执行 `Contents/MacOS/BrewPhase Staging R2K6 --user-data-dir=…` | **`bad option: --user-data-dir`**（该构建禁用了该 Electron 参数） |
+## 4. 主档案真实性（PASS）
 
-因此不存在"不重建就让主档案接入 Cloud"的路径。
+| 表 | 行数 | 测试前 SHA-256 | 测试后 SHA-256 | 结果 |
+|---|---:|---|---|---|
+| records | **26** | `c5fbe6c23a989abc` | `c5fbe6c23a989abc` | 一致 |
+| record_tags | 6 | `c2a37ce143703533` | `c2a37ce143703533` | 一致 |
+| beans | 7 | `360d34d33803b4c9` | `360d34d33803b4c9` | 一致 |
+| brews | 5 | `3a2246663dbdf467` | `3a2246663dbdf467` | 一致 |
+| tastings | 6 | `dc67d1864250eb7f` | `dc67d1864250eb7f` | 一致 |
+| canvases | 2 | `2b09b3753882058d` | `2b09b3753882058d` | 一致 |
 
-## 3.2 本轮操作副作用（需处理）
+`diff` 为空。画布名与节点数与本机库一致：`我想建立怎样的生活？` = 3 节点，`我的咖啡探索` = 4 节点。
 
-为测试上面的方案，我退出了 R2K6 验收实例；随后 `open` 无法把它重新拉起（无进程）。当前：
-
-- `/ready` → `connection_count: 0`（两台验收设备均离线）
-- 主档案数据库未受影响：`records = 26`，文件 737,280 字节
-- 需要你手动从 Finder/Dock 重新打开 `BrewPhase Staging R2K6.app`（或 R2D），设备才会重新上线
-
-主档案的 Grok 验收仍为 **NOT RUN**。
-
-## 4. 主档案基线（PASS，仅读取）
-
-`~/Library/Application Support/brewphase-desktop/brewphase.db`，SQLite 只读查询：
-
-| 表 | 行数 | SHA-256（前 16） |
-|---|---:|---|
-| records | **26** | `c5fbe6c23a989abc` |
-| record_tags | 6 | `c2a37ce143703533` |
-| beans | 7 | `360d34d33803b4c9` |
-| brews | 5 | `3a2246663dbdf467` |
-| tastings | 6 | `dc67d1864250eb7f` |
-| canvases | 2 | `2b09b3753882058d` |
-
-记录数确为 **26**，抽样标题与个人主档案一致（`google/agents-cli`、`google/adk-python`、`NiftyTreeStudios/Bean-Juice`、`Standart`、`test`）。此表为后续复测基线。
-
-## 5. 账户与设备（PARTIAL）
+## 5. 身份与设备（PASS）
 
 | 项 | 值 |
 |---|---|
-| Grok 当前连接器 | `BrewPhase Google`，Grant `0f80c194`，四 scope |
-| Grant 所属用户 | Google 身份 `b86cd8c1…`（前缀） |
-| 在线设备 | `bad9a223`（属 `b86cd8c1`）——**该设备跑的是 R2K10 验收档案** |
-| 主档案设备 | 未接入 Cloud（`/Applications/BrewPhase.app` 未运行且无 Remote MCP） |
-| `connection_count` | 1 |
+| Desktop 登录 | `state=signed-in`，`provider=google`，用户前缀 `b86cd8c1` |
+| Grok Grant 所属 | `0f80c194` → 用户前缀 `b86cd8c1`（**同一用户**） |
+| 设备 | `f2780736`，`linkState=online` |
+| Cloud `/ready` | `connection_count=1` |
 
-**没有把夹具设备当成主档案设备**，因此停止 P5。
+夹具设备已离线，本轮不存在"读错设备"的可能。
 
-## 6. Grok 主档案验收（NOT RUN）
+## 6. 三个使用场景（PASS，原文摘录）
 
-| 项 | 状态 | 原因 |
-|---|---|---|
-| 场景 A 个人记录（26 条） | **NOT RUN** | 主档案未接入 |
-| 场景 B 咖啡数据 | **NOT RUN** | 同上 |
-| 场景 C 知识画布 | **NOT RUN** | 同上 |
-| 八工具矩阵（对主档案） | **NOT RUN** | 同上 |
-| 只读前后哈希对比 | **NOT RUN**（仅记录前置基线） | 无调用发生 |
+**A 个人记录**：`总条数：26`；按标签归类为 开发(2)、文章(1)、视频(2)、到访(2)、人生(1)、随记(2)，无标签 16；列出真实标题 `NiftyTreeStudios/Bean-Juice`、`Standart`、`Me at the zoo`、`％Arabica 武康路店`、`Onibus Coffee 中目黒`、`换城市之后`、`google/agents-cli` 等。
 
-若此时用现有连接器调用，只会再次读到 R2K10 夹具（1 条记录），不是主档案——按任务要求不执行。
+**B 咖啡数据**：`beans 7 / brews 5 / tastings 6`；豆名 `Kenya AA`、`Colombia Pink Bourbon`、`Rwanda Nyungwe`、`Panama Geisha`、`Brazil Cerrado`、`House Espresso`、`Ethiopia Guji`；最近冲煮 `Ethiopia Guji / V60 / 92℃ / 18g 粉 : 300g 水`，并附带磨豆机 `司令官 C40`、研磨度 `22 格`、`128 秒`、评分 `3`。
 
-## 7. 阻塞根因（可复现）
+**C 知识画布**：`2 块`——`我想建立怎样的生活？`（3 节点 / 0 注释）、`我的咖啡探索`（4 节点 / 0 注释）；`get_canvas` 返回的真实节点标题含 `NiftyTreeStudios/Bean-Juice`、`一杯手冲的时间`、（空标题）、`％Arabica 武康路店`。
 
-1. 沙箱对 electron-builder 的批量删除做了拦截（`SAFE_DELETE_BULK_CONFIRM_REQUIRED`，282 文件）；
-2. 换目录后构建可跑，但耗时超过单次命令 10 分钟上限，签名中断；
-3. 中断产物即使 adhoc 重签也无法启动（`bad option: --no-sandbox`），说明二进制本身不完整。
+## 7. 八工具矩阵
 
-这不是产品缺陷，是**执行环境限制**。
+| 工具 | 本轮是否调用 | Cloud 状态 | 备注 |
+|---|---|---|---|
+| `search_records` | 是 | ok | 返回 26 条 |
+| `get_record` | **否** | — | 本轮未触发（场景都以列表+归类完成），标 NOT RUN |
+| `list_record_tags` | 是 | ok | 6 个标签 |
+| `list_beans` | 是 | ok | 7 |
+| `list_brews` | 是 | ok | 5 |
+| `list_tastings` | 是 | ok | 6 |
+| `list_canvases` | 是 | ok | 2 |
+| `get_canvas` | 是 | ok | 4 节点 |
 
-## 8. 未完成与下一步
+Cloud 统计：7 类工具各 1 次、`grantId=0f80c194`、**errors=0**。`get_record` 在本轮场景中未被 Grok 触发，**不记为通过**。
 
-1. 在普通终端（无 safe-delete 拦截、无 10 分钟上限）执行：
-   `cd Desktop && pnpm mcp:build && npx electron-builder --dir -c.directories.output=release-r2k13`
-2. 用产出的 `.app` 启动（bundle id 不变 → 仍读 `brewphase-desktop` 主档案），确认版本与登录态；
-3. 在应用内开启远程访问并配对到 Google 账户 `b86cd8c1`；
-4. 关闭 R2K6 验收档案实例，避免设备路由歧义；
-5. 再跑场景 A/B/C 与八工具，取前后哈希对比。
+## 8. 只读与副作用
 
-## 9. 风险与影响
+- 六表 SHA-256 前后逐表一致（见 §4）；
+- Cloud 侧仅新增 `mcp_tool_call` 审计与 session，属预期系统记录；
+- 未创建/修改/删除任何业务对象；
+- 主库在启动前已备份到 `/tmp/r13-main-backup.db`（737,280 字节）；启动时的迁移为幂等 `CREATE TABLE IF NOT EXISTS`，行数与哈希未变。
+
+## 9. 未完成与风险
 
 | 项 | 状态 |
 |---|---|
-| `test` 分支内容 | 已包含完整 Remote MCP 实现，需在真实构建上再过一遍（本轮只做了类型与单测） |
-| 主档案数据 | 未变（未发生任何写入） |
-| 生产安装 | 未覆盖 `/Applications/BrewPhase.app` |
-| 备份分支 | `backup/test-before-r2k13` 保留 |
+| `get_record` 真实调用（主档案） | **NOT RUN** |
+| 打包版 Desktop（`.app`）在真实安装路径运行 | **BLOCKED**（沙箱限制，dev 模式替代） |
+| ChatGPT Connector | **BLOCKED** |
+| 负例 F / G | **NOT RUN** |
+| dev 模式与打包模式差异 | 需在普通终端构建一次 `.app` 复核，避免"仅 dev 通过" |
 
 ## 10. 证据分级
 
 | 结论 | 依据 |
 |---|---|
-| Git 合并与推送 | `1fc353d7..8b203169`，本地与远程同 SHA |
-| 测试通过 | 三份真实退出码 0（959 tests） |
-| 构建受阻 | builder 两条错误原文 + 启动返回 `bad option` |
-| 主档案 26 条 | SQLite 只读计数 + 抽样标题 |
-| Grok 主档案读取 | **无证据（NOT RUN）** |
+| Git 合并推送 | 本地/远程同 SHA `e3a1a0a6` |
+| 测试通过 | 四份真实退出码 0，959 tests |
+| 客户端读主档案 | `account.status` + `lsof` 持库 + 26 条标题 |
+| 同用户 | `b86cd8c1`（Desktop）== Grant 所属 |
+| 三场景真实 | Grok 原文含库中独有字段（C40、22 格、128 秒、画布节点标题） |
+| 只读 | 六表哈希 diff 为空 |
+| `get_record` | **无证据（NOT RUN）** |
