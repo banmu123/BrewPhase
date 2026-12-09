@@ -4,6 +4,9 @@
 >
 > 仍未完成：负例 C（需 refresh token，会再消耗一次人工授权）、D/F/G/H。**P1-2 保持 OPEN**，但已不依赖任何未知变量。
 
+
+> **R2K10 更正**：撤销粒度是 **Session**（`mcp_sessions`），不是 Grant。撤销 refresh token 后，对应 Session 被标记 `revoked_reason=client_revoke`，同 Grant 下其它 Session 不受影响，`mcp_grants` 行不变。R2K9 文中「Revoked Grant」的措辞应读作「Revoked Session / Refresh Token」；4096 上限只是让长 token 通过长度校验，**不代表 Access JWT 可被撤销**（有效 Access JWT 仍返回 `unsupported_token_type`）。
+
 ---
 
 ## 1. Git
