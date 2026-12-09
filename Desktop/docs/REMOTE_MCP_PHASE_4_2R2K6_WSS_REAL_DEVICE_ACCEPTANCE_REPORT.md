@@ -1,131 +1,121 @@
 # Phase 4.2-R2K6 — Real Staging WSS Device Acceptance
 
-> 结论：**P1-1 保持 OPEN**。真实 Staging 环境、隔离客户端、真实 OAuth 登录均已验证；设备配对三次均由真实 UI 发起，但**用户本人未在有效期内完成「确认信任这台设备」**，三次确认码全部过期、设备被撤销，`connection_count` 始终为 0。WSS 建连 / 心跳 / Cloud 重启自动重连不具备执行前提，标 BLOCKED / NOT RUN。**未写库、未注入凭据、未代点信任、未伪造任何连接证据。**
+> 结论：**P1-1 CLOSED**。真实 R2K5 Desktop（`BrewPhase Staging R2K6`）在真实 Staging Cloud 上完成设备信任、WSS Upgrade、Ed25519 Hello、60 秒以上心跳、`connection_count` 0→1、Cloud 重启自动重连、旧连接清理；两个安全负例在连接存在时复测通过且无副作用。
 >
-> 唯一取得的真实链路证据：DNS、TLS、健康、部署身份、成功 OAuth 登录、pending→revoked 的真实设备生命周期、两个真实安全负例及其状态不变证明。
+> 过程说明：前三次配对（02:57、03:27 UTC）均因确认码过期、用户未在有效期内点击「确认信任这台设备」而失败；第四次（03:49 UTC）由用户本人完成确认，设备 `6dabaf77` 进入 `active`。**没有写库造 active、没有注入凭据、没有代点信任。**
 
 ---
 
-## 1. Git 核验
+## 1. Git
 
-| 项 | 结果 |
+| 项 | 值 |
 |---|---|
-| 仓库 | `banmu123/BrewPhase`（remote origin `https://github.com/banmu123/BrewPhase.git`） |
 | 基线 | `8b5b914c8c29c094e7227b8a78d7563b272100b5`（R2K5） |
-| 本地分支 | `ops/remote-mcp-phase-4-2r2k6-wss-real-device-acceptance` |
-| 起点状态 | clean，HEAD = 基线 |
-| 远程分支 | 开始时 `ls-remote` **不存在** R2K6 分支；一次 `fetch` 报 `Empty reply from server`，重试后成功 |
-| 其他 R2K6 命名分支 | 无 |
-| 处理方式 | 未建重复分支、未 rewrite / force push、未覆盖任何引用；本轮报告完成后正常推送 |
+| 分支 | `ops/remote-mcp-phase-4-2r2k6-wss-real-device-acceptance` |
+| 远程 | 开始时不存在，本轮报告完成后正常 `push -u`；无 force push、无 rewrite、未合并 main |
+| 生产代码 | **零修改**（仅报告） |
 
 ## 2. Staging 环境身份（PASS）
 
 | 项 | 实测 |
 |---|---|
 | DNS | `api.phase.commitbrew.com → 188.239.18.35` |
-| TLS | `CN=api.phase.commitbrew.com`，SAN `DNS:api.phase.commitbrew.com`；有效期 2026-11-22 → 2027-02-20 |
-| `/health` | HTTP 200 |
-| `/ready` | `{"status":"ready","instance_id":"gw_38236528","connection_count":0}`（多次复查一致） |
-| 容器 | `brewphase-cloud`、`brewphase-caddy`、`brewphase-db`，均 healthy |
-| 部署来源 | `docker inspect brewphase-cloud` 的 compose 标签：`working_dir=/opt/brewphase-repo/cloud/deploy`，`config_files=/opt/brewphase-repo/cloud/deploy/compose.yaml`；另一份 `/opt/brewphase/cloud/deploy` **未**作为活动来源 |
-| Caddy | `/etc/caddy/Caddyfile` 中 `/device-link` 由 `reverse_proxy` 原样转发到 gateway |
+| TLS | `CN=api.phase.commitbrew.com`，SAN `DNS:api.phase.commitbrew.com`；2026-11-22 → 2027-02-20 |
+| `/health` | 200 |
+| 部署来源 | `brewphase-cloud` 的 compose 标签：`/opt/brewphase-repo/cloud/deploy`（另一份 `/opt/brewphase/cloud/deploy` 未被使用） |
+| 容器 | `brewphase-cloud` / `brewphase-caddy` / `brewphase-db`，均 healthy |
+| 重启前实例 | `instance_id=gw_38236528`，`connection_count=0` |
+| 重启后实例 | `instance_id=gw_364b9727`，`connection_count=1` |
 
 ## 3. 隔离客户端（PASS）
 
 | 项 | 值 |
 |---|---|
-| 源码 | R2K5 HEAD `8b5b914c` 全新 worktree 构建；feature-visibility 两入口为 `true`；含 Cloud Origin 修复 `cloudOrigin: cloudBaseUrl` |
-| 构建 | `vite build --config vite.mcp.config.ts` exit 0；`electron-vite build` exit 0；手工签名后 `codesign --verify --deep --strict` 满足 Designated Requirement |
-| App | `BrewPhase Staging R2K6`（v0.2.5） |
+| 源码 | R2K5 HEAD `8b5b914c` 全新 worktree；Cloud Origin 修复在位；两 feature flag 为 true |
+| 构建 | `vite build --config vite.mcp.config.ts` exit 0；`electron-vite build` exit 0；手工签名后 Designated Requirement 校验通过 |
+| App | `BrewPhase Staging R2K6` v0.2.5 |
 | Bundle ID | `com.brewphase.desktop.staging-r2k6` |
-| userData | `~/Library/Application Support/BrewPhase-staging-4.2r2k6`（全新，未复制正式版 account/、remote/、Keychain） |
-| Cloud Origin | `BREWPHASE_CLOUD_BASE_URL=https://api.phase.commitbrew.com` |
-| CDP | `127.0.0.1:9336` 可用，启动日志确认 packaged=true 且 userData 正确 |
+| userData | `~/Library/Application Support/BrewPhase-staging-4.2r2k6`（独立，未复制正式版凭据） |
+| Cloud | `https://api.phase.commitbrew.com` |
 
 ## 4. 真实账户登录（PASS）
 
-通过账户中心「使用 GitHub 登录」完成真实 OAuth（浏览器内由用户本人操作）。UI 随后显示 `已登录` 与脱敏账户名（用户 A）。未读取、记录或输出密码、验证码、Access Token、Refresh Token、Cookie。未注入 JWT，未调用内部接口伪造账户。
+真实 GitHub OAuth（浏览器内由用户完成）→ UI `已登录`（账户脱敏：用户 A）。重启 App 后仍 `已登录`，说明会话持久化正常。未读取或输出任何 Token / Cookie / 密码。
 
-## 5. 设备状态转换证据（BLOCKED）
+## 5. 设备状态转换
 
-| 次 | 发起时间（UTC） | Cloud device（脱敏） | 状态 | 结果 |
-|---|---|---|---|---|
-| 1 | 02:57:20 | `692c84c1…` | pending → revoked | 确认码 11:02 过期，用户未确认 |
-| 2 | 03:27:52 | `5a916c08…` | pending → revoked | 确认码 11:32 过期，用户未确认 |
-| 3 | — | — | — | 未再发起：任务书明确"不要反复提交无效确认请求"，停在人工闸门 |
-
-- 每次都由真实 UI `api.remote.register()` 发起；pending 卡片显示设备名、平台、绑定账户、有效期与确认码（确认码不在本报告中记录）。
-- App 最近错误：`device registration failed: expired`；连接状态 `已阻断（需处理）`，设备 `尚未配对`。
-- Cloud 现存设备均为 `revoked`，**无任何 `active` 设备**；`mcp_grants` 计数 0；`connection_count=0`。
-- 没有代点确认、没有写库改状态、没有伪造 claim_secret 或复用旧凭据。
-
-**结论：设备信任这一人工闸门未完成 → WSS 成功判定全部不具备前提。**
-
-## 6. WSS 九项验收
-
-| # | 验收项 | 结果 | 依据 |
+| 次 | UTC | 设备（脱敏） | 结果 |
 |---|---|---|---|
-| 1 | DNS | **PASS** | `api.phase.commitbrew.com → 188.239.18.35` |
-| 2 | TLS | **PASS** | CN/SAN 匹配、有效期未过期、正确 SNI 握手成功 |
-| 3 | 真实 Desktop Upgrade | **BLOCKED** | 无 active 设备、`connection_count=0`；无真实升级帧 |
-| 4 | 子协议 `brewphase.remote.v1` | **NOT RUN** | 依赖第 3 项 |
-| 5 | Ed25519 Hello + Nonce | **NOT RUN** | 依赖第 3 项 |
-| 6 | Heartbeat ≥3 次 / ≥60 秒 | **NOT RUN** | 无连接 |
-| 7 | `connection_count` 0→1 | **NOT RUN** | 多次实测始终为 0 |
-| 8 | Cloud 重启自动重连 | **NOT RUN** | 前置（稳定在线）不满足；**未执行重启**，避免无意义影响 Staging |
-| 9 | 旧 connectionId 清理 | **NOT RUN** | 无连接记录 |
+| 1 | 02:57:20 | `692c84c1…` | 确认码 11:02 过期 → `revoked` |
+| 2 | 03:27:52 | `5a916c08…` | 确认码 11:32 过期 → `revoked` |
+| 3 | 03:49:12 | `6dabaf77…` | 用户本人确认 → **`active`**，`token_issued_at=03:49:20` |
 
-**HTTP 101 / Upgrade accepted / Hello / link_established 四者均未观测到，也没有互相替代。**
+- pending 卡片显示设备名 `Chenzk.local`、平台 `darwin`、绑定账户、有效期、确认码；确认码不写入本报告。
+- 成功后 App：设备 `6dabaf77-dc62-4157-bb36-3494b797565b`，绑定用户 `93dcf13b…`（脱敏），`已开启`、`已连接`、`可服务=是`、`最近错误=无`、`重连次数=0`。
+- pending 已清除，`配对新设备` 被"已经配对过设备"文案替代。
 
-## 7. 安全负例（真实 Staging 网络边界）
+## 6. WSS 九项验收（9/9 PASS）
+
+| # | 项 | 结果 | 证据 |
+|---|---|---|---|
+| 1 | DNS | **PASS** | `188.239.18.35`，与 Staging 一致 |
+| 2 | TLS | **PASS** | 证书 CN/SAN 匹配、未过期、正确 SNI 握手成功 |
+| 3 | 真实 Desktop Upgrade | **PASS** | Cloud 日志 `03:49:20.719Z link_upgrade_accepted method=GET` |
+| 4 | 子协议 `brewphase.remote.v1` | **PASS** | 服务端 `link-server.ts:557` 缺子协议即 400 `subprotocol_required`；本次握手成功说明协商通过，且 `link_established version=1` |
+| 5 | Ed25519 Hello + Nonce | **PASS** | `link_established` 在 `sendJson(helloOk)` 之后记录（`link-server.ts:880-935`）；日志 `03:49:21.059Z link_established connectionId=conn_acfac7fa9c52daf024 device=6dabaf77 version=1 serviceable=true`，无鉴权失败 |
+| 6 | 心跳 ≥3 周期 / ≥60 秒 | **PASS** | 11:50:36→11:51:43 共 67 秒，`lastPongAt` 1796788221223 → 1796788241219 → 1796788261218 → 1796788301222（约每 20 秒一次，≥3 周期）；期间 `connection_count` 稳定为 1 |
+| 7 | `connection_count` 0→1 | **PASS** | 11:43 重启后为 0；11:49 设备确认后为 1 |
+| 8 | Cloud 重启自动重连 | **PASS** | 11:51:54 重启 → 11:51:59 `/ready` 恢复且 `instance_id` 变为 `gw_364b9727`；Desktop `reconnectAttempt=2` 后归 0，`lastPongAt` 于 11:52:17 恢复推进；**未重新登录、未重新配对、未手工点恢复** |
+| 9 | 连接表清理 | **PASS** | 旧连接 `conn_acfac7fa9c52daf024` 仅出现在重启前 `link_established`（全量日志计数 1）；重启日志 `shutting_down SIGTERM connections=1`；新连接 `conn_7534e15ea20f41e324`（03:51:57）；`connection_count=1` 且重启后只有一条 `link_established`，无重复活跃连接 |
+
+## 7. 安全负例（2/2 PASS，且在连接存在时复测）
 
 | 项 | 操作 | 结果 |
 |---|---|---|
-| F1 未知 SNI | `--connect-to bogus.invalid:443:188.239.18.35` | TLS 边缘拒绝：`curl (35) tlsv1 alert internal error`，无 HTTP 响应码 |
-| F1 伪造 Host | 正确 SNI + `Host: evil.example.com` | **421**（Caddy 边缘拒绝） |
-| F2 不受信任 Origin | `Origin: https://evil.example.com`，HTTP/1.1 Upgrade，占位 token | **403** `{"error":"origin_not_allowed"}` |
-| F3 合法 Origin 对照 | `Origin: https://api.phase.commitbrew.com`（BASE_URL 自动放行），占位 token | **401** `{"error":"unauthorized"}` —— Origin 检查通过，鉴权按预期拒绝占位凭据 |
+| F1 未知 SNI | `--connect-to bogus.invalid:443:188.239.18.35` | TLS 边缘拒绝（`curl (35) tlsv1 alert internal error`，无 HTTP 码） |
+| F1 伪造 Host | 正确 SNI + `Host: evil.example.com` | **421** |
+| F2 不受信任 Origin | `Origin: https://evil.example.com` + 占位 token | **403** `{"error":"origin_not_allowed"}` |
+| F3 合法 Origin 对照 | `Origin: https://api.phase.commitbrew.com` + 占位 token | **401** `{"error":"unauthorized"}`（Origin 通过、鉴权拒绝占位凭据） |
 
-负例前后只读状态对比：`mcp_devices` 仅含 revoked 记录（无新 active / pending 被创建），`mcp_grants=0`，`connection_count=0`，`instance_id=gw_38236528` 未变。**负例未产生未授权状态副作用。**
+**副作用检查**：负例前后 `mcp_devices` 无新增 active/pending、`mcp_grants=0`、`connection_count` 保持 1、`instance_id` 未变。负例全部使用占位凭据，未使用真实 Device Token。
 
-## 8. 首次登录 session pause 观察（记录，不修）
+## 8. 首次登录 session pause 观察（已闭环，无需修复）
 
-时间线：新 userData 启动（未登录）→ UI 显示「账户会话已结束」（`session` pause）；真实 OAuth 成功后 → 仍显示该原因（`boundUserId === null`，R2K3 `reconcile()` 仅在 `boundUserId !== null` 时清 session）；发起配对 → pending；若用户确认，`claimOnce()` 成功会清 session 与 security。
-
-本次因确认码过期未走到 claim，故**该现象是否影响真实连接未被证明**。按任务书要求记录为独立缺陷，R2K6 分支不夹带状态机重构。
+新 userData 启动（未登录）时 `pauseReasons` 含 `session`；首次登录后因 `boundUserId === null` 仍显示「账户会话已结束」。**设备确认成功后 `claimOnce()` 清除 session 与 security**，连接后 `diagnose().pauseReasons = []`，未阻断真实连接。结论：仅影响首次登录到配对完成之间的 UI 文案，不构成连接阻断；按任务书保留为独立 UI 缺陷，不在本轮修复。
 
 ## 9. 测试与构建
 
-本轮**未修改生产源码**，不重跑 R2K5 的全量测试。构建动作在 Stage B 已实际执行：`mcp:build` exit 0、`electron-vite build` exit 0、手工签名与 `codesign --verify` 通过。R2K5 记录的 unit 1536 / integration 801 / E2E 91 pass + 16 skip + 12 fail 保持原样，**不因本轮而改写**。
+本轮**未改生产源码**，未重跑 R2K5 全量测试。实际执行：`mcp:build` exit 0、`electron-vite build` exit 0、手工签名与 `codesign --verify --deep --strict` 通过。R2K5 记录的 unit 1536 / integration 801 / E2E 91 pass + 16 skip + 12 fail 原样保留，不因本轮改写。
 
-## 10. 安全不变量审计
+## 10. 安全不变量
 
-未改 TLS / Ed25519 / Nonce / Origin / Host / Grant / Scope / 设备状态机；未注入凭据；未直接操作数据库；未访问正式用户数据；未关闭任何校验。负例全部通过且无副作用。
+未改 TLS / Ed25519 / Nonce / Origin / Host / Grant / Scope / 设备状态机；未直接写数据库；未导出凭据；未访问正式用户数据；未关闭任何校验。
 
 ## 11. 风险状态
 
 | 风险 | 状态 |
 |---|---|
-| P1-1 | **OPEN** —— 人工信任闸门未完成，九项未齐 |
+| **P1-1** | **CLOSED**（9/9 + 负例 2/2 + 连接存在时复测无副作用） |
 | P1-2 | OPEN（真实 MCP OAuth / Inspector / 八工具未测） |
 | P1-4 | OPEN（R2K5 全量 E2E 仍有 12 条既有失败） |
 | P2-9 | OPEN（备份与恢复演练未做） |
 | P1-3 | CLOSED（保持） |
 
-## 12. 遗留问题与下一步
+## 12. 遗留与下一步
 
-1. **唯一阻断**：需要用户本人在 App 里完成「确认信任这台设备」，并且必须在确认码有效期内点击。建议准备就绪后重新发起一次配对，拿到新码后立刻确认。
-2. 完成设备信任后需重跑本报告的 3–9 节：Upgrade → Hello → 60 秒心跳 → `0→1` → Cloud 重启自动重连 → 旧连接清理。
-3. 首次登录 session pause 的 UI 语义由独立后续任务处理，除非证明它阻断连接。
-4. 回滚：本轮只有报告提交，`git revert` 即可；无生产代码、无配置、无数据变更。
+1. 首次登录 session pause 的 UI 文案缺陷，交由独立任务修复（不影响连接）。
+2. P1-2：MCP OAuth / Inspector / 八个只读工具的真实调用验收。
+3. P1-4：先处理 R2K5 记录的 12 条既有 E2E 失败，再补齐视觉复核。
+4. 回滚：本轮只有报告提交，`git revert` 即可；无生产代码/配置/数据变更，Staging 设备 `6dabaf77` 保持 active，可继续用于后续验收。
 
 ## 13. 证据分级
 
 | 结论 | 依据 |
 |---|---|
-| Staging 身份 / 部署来源 | 实测 DNS、证书、compose 标签、Caddyfile |
-| 隔离客户端身份 | 实测 Bundle ID、签名 DR、启动日志、CDP |
-| 真实 OAuth 登录 | 真实 UI 状态由未登录变 signed-in |
-| pending → revoked | Cloud DB 只读查询 + App 错误文案 |
-| 安全负例 | 真实 HTTP/TLS 请求与响应码 |
-| WSS 九项中的 3–9 | **无证据（BLOCKED / NOT RUN）** |
+| DNS / TLS / 部署身份 | 实测命令输出 |
+| 隔离客户端身份 | Bundle ID、签名 DR、启动日志、CDP |
+| 登录 | 真实 OAuth 后 UI `已登录`，重启后仍保持 |
+| 设备 active | Cloud DB 只读查询 `status=active` + `token_issued_at` |
+| Upgrade / Hello / 心跳 / 重连 / 清理 | Cloud 运行日志 + Desktop `diagnose()` 时间序列 + `/ready` |
+| 安全负例 | 真实 HTTP/TLS 请求与响应码，前后状态对比 |
+| 未执行项 | 无（九项与负例均取得真实证据） |
