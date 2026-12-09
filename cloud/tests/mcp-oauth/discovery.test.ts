@@ -214,10 +214,14 @@ describe("Authorization Server Metadata（RFC 8414）", () => {
     expect(res.status).toBe(404);
   });
 
-  it("不声明 CIMD、introspection、userinfo、jwks_uri", async () => {
+  it("声明 CIMD（client_id_metadata_document_supported=true）", async () => {
+    // R2K8：服务端已实现 CIMD（resolveClientForAuthorize），元数据必须如实声明。
+    expect((await asMetadata()).client_id_metadata_document_supported).toBe(true);
+  });
+
+  it("不声明 introspection、userinfo、jwks_uri、device_authorization", async () => {
     const meta = await asMetadata();
     for (const key of [
-      "client_id_metadata_document_supported",
       "introspection_endpoint",
       "userinfo_endpoint",
       "jwks_uri",
@@ -227,7 +231,7 @@ describe("Authorization Server Metadata（RFC 8414）", () => {
     }
   });
 
-  it("字段集合就是这 10 个（不多不少）", async () => {
+  it("字段集合就是这 11 个（不多不少）", async () => {
     expect(Object.keys(await asMetadata()).sort()).toEqual(
       [
         "issuer",
@@ -240,6 +244,7 @@ describe("Authorization Server Metadata（RFC 8414）", () => {
         "token_endpoint_auth_methods_supported",
         "code_challenge_methods_supported",
         "authorization_response_iss_parameter_supported",
+        "client_id_metadata_document_supported",
       ].sort(),
     );
   });

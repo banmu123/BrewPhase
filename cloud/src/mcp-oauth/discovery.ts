@@ -11,12 +11,16 @@ import { MCP_SCOPES, mcpResourceFor } from "./constants.js";
  * - RFC 8414 Authorization Server Metadata：告诉客户端「去哪里授权、换 token、
  *   撤销 token」。
  *
- * ## 为什么不声明 DCR / CIMD
+ * ## 声明 CIMD、不声明 DCR
  *
- * 元数据是**承诺**。`registration_endpoint` 一旦出现，客户端就会去 POST 注册；
- * `client_id_metadata_document_supported: true` 一旦出现，客户端就会把
- * `client_id` 写成一个 HTTPS URL 让服务端去抓。两者当前都没有实现——
- * 声明它们等于把一个 404 变成一个「看起来能用、实际上失败」的授权流程。
+ * 元数据是**承诺**。服务端**已经**实现 Client ID Metadata Document：
+ * `authorize` 先按原始字符串查库，未命中且形如 HTTPS URL 时走
+ * `resolveClientForAuthorize()` → 抓取文档 → 校验 → 落 `mcp_oauth_clients`
+ * （`registration_source='cimd'`），失败一律 fail-closed（HTML 错误页，不进授权）。
+ * 因此这里如实声明 `client_id_metadata_document_supported: true`。
+ *
+ * **不声明** `registration_endpoint`：DCR 的 POST 注册路由不存在（404），
+ * 声明它等于把一个 404 变成一个「看起来能用、实际上失败」的授权流程。
  *
  * 同理不声明 `introspection_endpoint` / `userinfo_endpoint` / `jwks_uri`
  * （HS256，没有 JWKS）。
@@ -50,6 +54,11 @@ export interface AuthorizationServerMetadata {
   token_endpoint_auth_methods_supported: string[];
   code_challenge_methods_supported: string[];
   authorization_response_iss_parameter_supported: boolean;
+  /**
+   * draft-ietf-oauth-client-id-metadata-document：`client_id` 可以是 HTTPS URL，
+   * 由服务端抓取文档。实现见 `cimd-registry.ts` 的 `resolveClientForAuthorize`。
+   */
+  client_id_metadata_document_supported: boolean;
 }
 
 export function buildProtectedResourceMetadata(
@@ -87,5 +96,7 @@ export function buildAuthorizationServerMetadata(
     code_challenge_methods_supported: ["S256"],
     // RFC 9207：成功与错误的授权响应都带 `iss`（有回归测试）。
     authorization_response_iss_parameter_supported: true,
+    // CIMD 已实现（见文件头注释）。只声明这一项，不声明 DCR。
+    client_id_metadata_document_supported: true,
   };
 }
