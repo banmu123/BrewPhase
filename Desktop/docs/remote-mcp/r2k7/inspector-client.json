@@ -1,0 +1,9 @@
+{
+  "client_id": "https://cdn.jsdelivr.net/gh/banmu123/BrewPhase@r2k7-inspector/Desktop/docs/remote-mcp/r2k7/inspector-client.json",
+  "client_name": "BrewPhase MCP Inspector (R2K7 acceptance)",
+  "redirect_uris": ["http://127.0.0.1:6276/oauth/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "scope": "records:read tags:read coffee:read canvas:read"
+}
