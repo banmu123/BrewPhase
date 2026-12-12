@@ -3036,4 +3036,71 @@ describe('ACK 多原因暂停（P2-B2B-5.6.4）', () => {
     expect(holds()).toEqual([])
     await waitForStatus(service, (s) => s.linkState === 'online', 10_000)
   }, 60_000)
+
+  it('H. start() 不会绕过已存在的 explicit hold', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+    await enqueueAck('lease-mh-h1', '99999999-9999-4999-8999-999999999999')
+    const before = outboxSnapshot()
+
+    service = makeService({ log: () => undefined })
+    // start 之前就撤回写入确认。这是**唯一**能在启动前建立 explicit hold
+    // 且不会在启动时被握手顺带清掉的入口（它同时加了 `user` 暂停，所以
+    // 启动门禁会失败并补记一条 gate_disabled）。
+    service.revokeWriteContract()
+    expect(holds()).toEqual(['contract_revoked:explicit'])
+
+    await service.start()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+
+    expect(gateway.leaseCompletions).toHaveLength(0)
+    expect(outboxSnapshot()).toEqual(before)
+    expect(holds()).toEqual(['contract_revoked:explicit', 'gate_disabled:handshake'])
+    expect(gateway.connections).toBe(0)
+  }, 30_000)
+
+  it('I. 同一 reason 的多个入口合并为一条，一次显式恢复即清空', async () => {
+    await bootOnline()
+    await enqueueAck('lease-mh-i1', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    const before = outboxSnapshot()
+
+    // 三个入口指向同一个逻辑条件「远程访问被关闭」：
+    // ① 用户关闭；② reconcile 再次观测到 disabled；③ 用户再关一次。
+    await service!.disable()
+    await service!.reconcile()
+    await service!.disable()
+
+    expect(holds()).toEqual(['gate_disabled:handshake'])
+    await service!.drainAckOutbox()
+    expect(gateway!.leaseCompletions).toHaveLength(0)
+    expect(outboxSnapshot()).toEqual(before)
+
+    // 业务上只有一个条件，所以一次 enable + 握手就该清空。
+    // 若这里需要「开三次」才能恢复，说明 reason 被当成了多所有者，是缺陷。
+    await service!.enable()
+    await waitForStatus(service!, (s) => s.linkState === 'online', 10_000)
+    await waitFor(() => countOutbox() === 0, 12_000, 'outbox drained after a single enable')
+    expect(holds()).toEqual([])
+    expect(gateway!.leaseCompletions).toHaveLength(1)
+  }, 45_000)
+
+  it('J. 诊断快照不可变：改返回值不影响内部集合', async () => {
+    await bootOnline()
+    service!.revokeWriteContract()
+    expect(holds()).toEqual(['contract_revoked:explicit'])
+
+    const snapshot = service!.diagnose().ackHolds
+    expect(snapshot).toHaveLength(1)
+    // 篡改返回值的每一项（数组本身 + 元素对象）。
+    snapshot.push({ reason: 'injected', release: 'handshake' })
+    snapshot[0]!.reason = 'tampered'
+    snapshot[0]!.release = 'handshake'
+
+    // 内部集合一个字都没变。
+    expect(holds()).toEqual(['contract_revoked:explicit'])
+    // 且快照里不含任何凭据字段名。
+    expect(JSON.stringify(service!.diagnose().ackHolds)).not.toMatch(/token|secret|private/i)
+  }, 30_000)
 })

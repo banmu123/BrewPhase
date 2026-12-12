@@ -2953,11 +2953,16 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // P2-B2B-5.6：启动扫描。身份可用且用户允许远程访问时才尝试——
       // 网络不通就失败保留，等 WSS 在线时再补。
       //
-      // 这里不需要检查 `ackHold`：它是进程内状态，新进程恒为 null
-      // （睡眠 / 登出 / 撤回确认都不跨进程继承）——这也是 §P0-4 的边界：
-      // 旧进程的暂停原因绝不能泄漏到新进程。
-      resumeAck()
-      void ackOutbox.drainOnce()
+      // P2-B2B-5.6.4-Final：`ackHolds` 在新进程里恒为空，但**不能只靠这个
+      // 事实**。`start()` 之前已经有 IPC 可调的生命周期方法（`suspend()` 是
+      // 唯一不改 `canConnect()` 的一个），它们会把 hold 写进同一个实例。
+      // 少了这一道，那种顺序会让启动扫描把 `suspended` 直接踩掉。
+      if (ackRunning()) {
+        resumeAck()
+        void ackOutbox.drainOnce()
+      } else {
+        log(`[ack-outbox] start skipped sending; holds=${describeHolds()}`)
+      }
       await connect()
     },
 
