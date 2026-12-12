@@ -1099,7 +1099,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     abortAttempt()
     clearTimers()
     // 5.6.1：安全阻断后不得继续用旧 deviceToken 发 ACK。
-    stopAck()
+    stopAck('blocked')
     transport?.close(4009, 'account mismatch')
     if (link.state === 'blocked') {
       link.blockedReason = reason
@@ -1147,6 +1147,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       transition(link, 'blocked', describeClose(code, reason))
       if (code === 4003) {
         needsReauth = true
+        // P2-B2B-5.6.2：设备已被 Cloud 撤销 → 这台机器的 deviceToken 不再是
+        // 有效身份，ACK 必须立刻停（`shouldSend` 也会因 needsReauth 拦住，
+        // 但显式停让「谁停的」可诊断，且能中止已在途的那条）。
+        stopAck('device_revoked')
         // P2-B2B-3.2：设备被撤销 → 这台机器上所有待确认的 Remote 提案都不可能
         // 再获得有效授权，立即作废（原因写库，UI 显示「设备已撤销」）。
         const released = deps.remoteWrite?.invalidateAll('device_revoked') ?? []
@@ -1178,6 +1182,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         return
       }
       needsReauth = true
+      // 旧 token 已失效：继续发 ACK 只会得到 401，且会把「确定失效」变成
+      // 一串无意义的失败记录。停发，等重新配对。
+      stopAck('reauth_required')
       transition(link, 'blocked', 'device credentials were rotated elsewhere')
       log('[remote] closed 4010 outside a rotation; blocking')
       publish()
@@ -1354,6 +1361,11 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     link.reportedServiceable = null
     transition(link, 'online')
     // P2-B2B-5.6：连接恢复 = ACK 投递条件恢复。先解除暂停，再扫一次。
+    //
+    // P2-B2B-5.6.2：这里也是**唯一**允许解除睡眠暂停的地方。唤醒后必须先
+    // 重新握手成功（本函数），`ackSuspended` 才会归零——在此之前 `resume()`
+    // 只是发起连接，`drainAckOutbox()` 会直接返回，积压的 ACK 一条都发不出去。
+    ackSuspended = false
     resumeAck()
     startAckSweep()
     void ackOutbox.drainOnce()
@@ -1790,7 +1802,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   const applyGateFailure = (code: Extract<ConnectGate, { ok: false }>['code']): void => {
     switch (code) {
       case 'shutting_down':
-        stopAck()
+        stopAck('shutting_down')
         return
       case 'disabled':
         // 门禁判为「开关关闭」时，本地必须**收敛到零出站**，而不只是改一个
@@ -1798,7 +1810,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         // 建立的 socket。只改状态会留下「界面已关闭、Cloud 仍看到一条连接」
         // 的假死连接，且没有任何定时器会去收拾它。
         clearTimers()
-        stopAck()
+        stopAck('gate_disabled')
         abortAttempt()
         transport?.close(1000, 'disabled')
         if (link.state !== 'idle') transition(link, 'idle')
@@ -1806,7 +1818,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         return
       case 'blocked':
         // 需要重新授权：本地同样必须零出站，包括 ACK。
-        stopAck()
+        stopAck('gate_blocked')
         if (link.state !== 'blocked') transition(link, 'blocked', 'reauthentication required')
         publish()
         return
@@ -1816,19 +1828,19 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         return
       case 'origin_mismatch':
         // 旧 deviceToken 绝不能发往另一个 origin。
-        stopAck()
+        stopAck('origin_mismatch')
         needsReauth = true
         transition(link, 'blocked', 'cloud origin mismatch')
         log('[remote] cloud origin mismatch; refusing to send credentials')
         publish()
         return
       case 'no_user':
-        stopAck()
+        stopAck('no_user')
         transition(link, 'idle')
         publish()
         return
       case 'no_credentials':
-        stopAck()
+        stopAck('no_credentials')
         if (deviceId === null) {
           // 还没配对：这是「没准备好」，不是「需要重新授权」。
           link.lastError = 'device is not paired'
@@ -2605,6 +2617,19 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   // MARK: - ACK Outbox（P2-B2B-5.6）
 
   /**
+   * P2-B2B-5.6.2：系统睡眠标志。
+   *
+   * 与 `pauseReasons` 的区别是它**不进 state.json**：睡一觉不需要持久化，
+   * 也不该在重启后被继承（重启后进程会重新走 `start()` 的完整门禁）。
+   *
+   * 它约束的只有 ACK 出站：睡眠期间即使身份门禁全部通过、`canConnect()`
+   * 返回 ok，也不允许发送。**清除点只有一个**——`handleHelloOk()`，也就是
+   * 「唤醒后重新握手成功」。这样 `resume()`、`drainAckOutbox()` 都不可能
+   * 绕过握手把积压的 ACK 放出去。
+   */
+  let ackSuspended = false
+
+  /**
    * Lease 完成确认的发送器。
    *
    * 只走 HTTPS，与 WSS 是否在线无关；凭据每次从内存里的 `deviceToken` 取，
@@ -2616,7 +2641,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     log,
     // 每一条发送前都重新过门禁：账户切换 / origin 变更 / 开关关闭 / 凭据失效
     // 都可能发生在两条之间。返回 false 时 Worker 立即停手且不改任何行。
-    shouldSend: () => canConnect().ok,
+    // P2-B2B-5.6.2：睡眠期间 `canConnect()` 可能仍然为真（开关与身份都没变），
+    // 所以必须单独看 `ackSuspended`——否则睡眠中积压的 ACK 会被发出去。
+    shouldSend: () => canConnect().ok && !ackSuspended,
     send: async (item, signal) => {
       // 第二道检查：`shouldSend` 通过之后到这里仍可能被并发收紧。
       const gate = canConnect()
@@ -2627,6 +2654,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
           httpStatus: null,
           retryAfterMs: 30_000
         }
+      }
+      if (ackSuspended) {
+        return { kind: 'retry', reason: 'suspended', httpStatus: null, retryAfterMs: 30_000 }
       }
       const origin = deps.cloudOrigin ?? ''
       if (!origin || !deviceToken) {
@@ -2663,21 +2693,27 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     ackSweepTimer = null
   }
 
+
   /**
    * 收紧 ACK 出站：停闹钟 + 暂停 Worker + 中止在途请求。
    *
    * 所有「本地必须收敛到零出站」的路径都走这一个函数——账户不匹配、
-   * origin 不匹配、凭据不可用、安全阻断、用户关闭、退出。
-   * **不改 Outbox 行**：这些待办等门禁恢复后继续。
+   * origin 不匹配、凭据不可用、安全阻断、用户关闭、登出、忘记设备、
+   * 撤回确认、系统睡眠、退出。**不改 Outbox 行**：这些待办等门禁恢复后继续。
+   *
+   * `reason` 只用于日志：出问题时要能一眼看出「是哪条生命周期路径停的」，
+   * 否则「ACK 不发」这件事在五种原因下长得完全一样。
    */
-  const stopAck = (): void => {
+  const stopAck = (reason: string): void => {
     stopAckSweep()
     ackOutbox.pause()
+    log(`[ack-outbox] stopped (${reason})`)
   }
 
   /** 门禁恢复：只清暂停标志，真正发送由 drain 触发。 */
   const resumeAck = (): void => {
     ackOutbox.resume()
+    log('[ack-outbox] resumed')
   }
 
   const serviceApi: RemoteService = {
@@ -2759,6 +2795,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       }
       // P2-B2B-5.6：启动扫描。身份可用且用户允许远程访问时才尝试——
       // 网络不通就失败保留，等 WSS 在线时再补。
+      //
+      // 这里不需要检查 `ackSuspended`：它是进程内标志，新进程恒为 false
+      // （睡眠状态不会跨进程继承）。
       resumeAck()
       void ackOutbox.drainOnce()
       await connect()
@@ -2774,7 +2813,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       await invalidateAndDrainPairing('shutdown')
       clearTimers()
       clearRotationTimer()
-      stopAck()
+      stopAck('shutdown')
       resetConnectionState()
       transport?.close(1000, 'shutdown')
       transport = null
@@ -2783,6 +2822,15 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     },
 
     async drainAckOutbox() {
+      // P2-B2B-5.6.2：睡眠期间即使身份门禁全过也不发。
+      //
+      // 没有这一条，一个 IPC 调用就能把 `resume()` 里的「等握手」绕过去：
+      // `canConnect()` 只看开关与身份，睡眠并不改变它们，于是它会判 ok、
+      // 解除暂停并立刻把积压的 ACK 发出去——而连接可能早就断了。
+      if (ackSuspended) {
+        log('[ack-outbox] drain skipped: system is suspended')
+        return
+      }
       // 门禁不通过时不要「先 resume 再发」：resume 只应在确知身份可用时调用。
       if (canConnect().ok) resumeAck()
       await ackOutbox.drainOnce()
@@ -2831,6 +2879,13 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     },
 
     revokeWriteContract() {
+      // P2-B2B-5.6.2（P0-4）：撤回确认的第一件事就是停 ACK。
+      //
+      // 「我不再接受这套撤销限制」意味着从这一刻起不该再有写入侧的荣誉：
+      // 在途的那条 ACK 就算已经抵达 Cloud 也撤不回来，但**本地**不能继续
+      // 用这份已经失效的同意往下发。待办行原样保留（含 attempts 与
+      // next_attempt_at），重新启用时必须重新走 5.5A 的确认流程。
+      stopAck('write_contract_revoked')
       // 先收紧内存再落盘：即使写盘失败，本次运行也已经不再满足确认条件。
       localState = { ...localState, writeContract: null }
       addPause('user')
@@ -2947,7 +3002,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       const epoch = ++accessEpoch
       // P2-B2B-5.6：关闭远程访问 = 停止出站，包括 ACK 投递。
       // 待办**不删除**，下次开启或重启后会继续；这里停闹钟并中止在途请求。
-      stopAck()
+      stopAck('disabled')
       // 「关闭」= 用户主动暂停：保留 autoConnect（意愿未撤回），
       // 只加 `user` 原因，不碰 session / security。恢复仍走 enable()。
       addPause('user')
@@ -3104,6 +3159,13 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     },
 
     async forget() {
+      // P2-B2B-5.6.2（P0-3）：停 ACK 必须在**改动设备凭据之前**。
+      //
+      // `forget()` 之后 `deviceToken` 会变成 null，但已经进到 fetch 里的那条
+      // 请求仍然带着旧 token 在飞；如果等到 `store.forget()` 之后才停，中间
+      // 这段窗口足以让批次里剩下的行带着「这台已经不存在的设备」的凭据出站。
+      // 放在函数第一行，窗口为零。
+      stopAck('forget')
       // 顺序：先停路由（关开关）→ 清缓存/上下文 → **等在途配对收敛** →
       // 代际号 +1 并删凭据。
       accessEpoch += 1
@@ -3143,6 +3205,13 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     },
 
     async prepareForSignOut() {
+      // P2-B2B-5.6.2（P0-1）：**入口第一件事**是停 ACK，早于下面那次 await。
+      //
+      // 轮换可能正卡在一次 HTTP 往返上（最长数秒），而登出已经开始。等到
+      // 轮换落定再停，中间这段时间 Worker 仍会带着旧 deviceToken 把积压的
+      // ACK 发出去——那正是「已经登出、却还在以该账户的设备身份出站」。
+      // 停止与轮换互不依赖：停止只动 ACK 的发送循环，不碰凭据。
+      stopAck('sign_out')
       // 轮换可能正卡在 HTTP 上。**等它落定**再让账户侧清凭据：
       // 中途放手会让新 token（Cloud 已下发、只出现一次）永久丢失，
       // 而这台设备下次启动就会带着已作废的旧 token 撞 401。
@@ -3195,6 +3264,17 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       //    正常登出都会进 blocked + needsReauth，同账号再登录也回不来。这里必须
       //    分开：登出只加 `session`，不设 needsReauth，也不动 user / security。
       if (currentUserId === null) {
+        // P2-B2B-5.6.2（P0-2）：未登录 = ACK 出站条件不成立。
+        //
+        // 这里刻意**不看 link 是否 online**：`link.state === 'idle'` 时下面
+        // 那段断连分支会被跳过，但 ACK Worker 是独立生命周期，与 WSS 状态
+        // 无关——它照样会按 `next_attempt_at` 发 HTTPS 请求。所以停 ACK 是
+        // 无条件的第一动作，不挂在任何 `if` 里面。
+        //
+        // 同账号重新登录后：`reconcile()` 只解除 `session` 并补一次 connect，
+        // 新的 ACK 出站要等 `hello_ok`（`resumeAck` 只在 `handleHelloOk` 里
+        // 被调用）。**不会**因为「同一个 userId 回来了」就直接续发旧待办。
+        stopAck('reconcile_signed_out')
         addPause('session')
         persistStop()
         if (link.state !== 'idle' && link.state !== 'blocked') {
@@ -3227,6 +3307,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
 
       const gate = canConnect()
       if (!gate.ok) {
+        // P2-B2B-5.6.2：门禁失败 = 不该有 ACK 出站。`stopAck` 幂等，放在
+        // 这里让「任何一次 reconcile 判定失败」都不会留下一个还在发信的
+        // Worker——包括 `disabled` 但 link 已是 idle 这种旧代码会跳过的情形。
+        stopAck(`reconcile_${gate.code}`)
         // 从「已连上」变成「开关被关掉」时要收敛到 idle，否则会留着一个
         // 谁也不会去关的 socket。但 **blocked 不能碰**：它是需要用户处理的
         // 终态，把它降级成 idle 会让界面看起来「没事了」，而 needsReauth 还是 true。
@@ -3245,6 +3329,13 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     },
 
     suspend() {
+      // P2-B2B-5.6.2（P0-5）：睡眠 = ACK 停发。
+      //
+      // 顺序是先置 `ackSuspended` 再 `stopAck()`：两条语句之间没有 await，
+      // 但把标志放在前面意味着「即使这一瞬间有 drain 在跑，`shouldSend`
+      // 也已经为 false」。`stopAck()` 负责停闹钟并 abort 在途请求。
+      ackSuspended = true
+      stopAck('suspend')
       // 睡眠：不信任旧 socket。清理上下文，唤醒后重新握手。
       abortAttempt()
       clearTimers()
@@ -3255,6 +3346,13 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     },
 
     async resume() {
+      // P2-B2B-5.6.2（P0-5）：**这里不调用 `resumeAck()`**。
+      //
+      // 唤醒后唯一允许恢复 ACK 的时刻是 `handleHelloOk()`：睡眠期间凭据可能
+      // 被 Cloud 轮换或撤销、origin 可能被改、账户可能已经切换，任何一条都会
+      // 让「用旧 deviceToken 立刻补发」变成跨身份出站。所以 resume 只负责
+      // 重新走门禁 + 建连，ACK 的恢复挂在握手成功上。
+      //
       // 唤醒后 attempt 归零：睡眠不是故障，不该继承之前的退避档位。
       abortAttempt()
       link.reconnectAttempt = 0
