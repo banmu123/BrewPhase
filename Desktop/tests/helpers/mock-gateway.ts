@@ -216,6 +216,10 @@ export type MockGateway = {
   lastUpgradeHeaders: Record<string, string | string[] | undefined> | null
   /** claim 请求次数（验证「原子一次性领取」与轮询行为）。 */
   claimAttempts: number
+  /** P2-B2B-5.6.1：扣留 complete 响应（请求已到服务端，客户端还在等）。 */
+  holdLeaseCompletions(): void
+  /** 释放所有被扣留的 complete 响应。 */
+  releaseLeaseCompletions(): void
   /** P2-B2B-5.6：收到的 Lease 完成确认（ACK），按序。 */
   leaseCompletions: Array<{
     leaseId: string
@@ -361,6 +365,9 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
    * 只记录，不模拟 Cloud 的完整状态机——这里要证明的是「Desktop 真的把
    * ACK 发出去了、发的是哪条 Lease」，幂等与终态由 Cloud 侧测试覆盖。
    */
+  /** P2-B2B-5.6.1：扣留 complete 响应，用来构造「第一条在途」的竞态。 */
+  let completionHold: Promise<void> | null = null
+  let releaseCompletionHold: (() => void) | null = null
   const leaseCompletions: Array<{
     leaseId: string
     proposalId: string | null
@@ -433,6 +440,9 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
           operationStatus: typeof body.operation_status === 'string' ? body.operation_status : null,
           authorization: req.headers.authorization
         })
+        // 扣留响应：请求已经到达服务端（计数已加），但客户端还在等。
+        // 用来在「第一条在途」时触发账户切换 / 关闭开关。
+        if (completionHold) await completionHold
         if (options.leaseCompleteStatus !== undefined) {
           return fail(options.leaseCompleteStatus, 'injected_failure')
         }
@@ -865,6 +875,17 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
     },
     get leaseCompletions() {
       return leaseCompletions
+    },
+    holdLeaseCompletions() {
+      if (completionHold) return
+      completionHold = new Promise<void>((resolve) => {
+        releaseCompletionHold = resolve
+      })
+    },
+    releaseLeaseCompletions() {
+      releaseCompletionHold?.()
+      completionHold = null
+      releaseCompletionHold = null
     },
     send(frame) {
       sendRaw(JSON.stringify(frame))

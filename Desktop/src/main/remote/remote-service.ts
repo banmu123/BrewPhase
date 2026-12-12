@@ -277,6 +277,13 @@ export type RemoteService = {
   confirmRegistration(): Promise<RemoteConfirmResult>
   /** P2-B2B-5.3B：第二次确认的在线 Lease 获取 + 确认 + 完成 ACK。 */
   confirmWriteWithLease(proposalId: string): Promise<RemoteWriteDecision>
+  /**
+   * P2-B2B-5.6.1：立即尝试投递待发 ACK。
+   *
+   * 幂等、只碰 Outbox：不发业务请求、不申请 Lease。门禁不通过时
+   * Worker 自己停手（不会带着旧凭据出站）。
+   */
+  drainAckOutbox(): Promise<void>
   /** P2-B2B-5.3C.1：只读控制面状态（失败返回结构化原因，绝不推断为已关闭）。 */
   remoteWriteControl(): Promise<import('../../shared/contracts/remote-write').RemoteWriteControlResult>
   /**
@@ -1091,6 +1098,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     revokedContexts.clear()
     abortAttempt()
     clearTimers()
+    // 5.6.1：安全阻断后不得继续用旧 deviceToken 发 ACK。
+    stopAck()
     transport?.close(4009, 'account mismatch')
     if (link.state === 'blocked') {
       link.blockedReason = reason
@@ -1344,7 +1353,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     link.lastError = null
     link.reportedServiceable = null
     transition(link, 'online')
-    // P2-B2B-5.6：连接恢复 = ACK 投递条件恢复。先立刻扫一次，再开后台清扫。
+    // P2-B2B-5.6：连接恢复 = ACK 投递条件恢复。先解除暂停，再扫一次。
+    resumeAck()
     startAckSweep()
     void ackOutbox.drainOnce()
     startHeartbeat(helloOk.heartbeat_ms, helloOk.idle_timeout_ms)
@@ -1780,6 +1790,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   const applyGateFailure = (code: Extract<ConnectGate, { ok: false }>['code']): void => {
     switch (code) {
       case 'shutting_down':
+        stopAck()
         return
       case 'disabled':
         // 门禁判为「开关关闭」时，本地必须**收敛到零出站**，而不只是改一个
@@ -1787,13 +1798,15 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         // 建立的 socket。只改状态会留下「界面已关闭、Cloud 仍看到一条连接」
         // 的假死连接，且没有任何定时器会去收拾它。
         clearTimers()
-        stopAckSweep()
+        stopAck()
         abortAttempt()
         transport?.close(1000, 'disabled')
         if (link.state !== 'idle') transition(link, 'idle')
         publish()
         return
       case 'blocked':
+        // 需要重新授权：本地同样必须零出站，包括 ACK。
+        stopAck()
         if (link.state !== 'blocked') transition(link, 'blocked', 'reauthentication required')
         publish()
         return
@@ -1802,16 +1815,20 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         enterBlocked('signed-in user differs from the bound user')
         return
       case 'origin_mismatch':
+        // 旧 deviceToken 绝不能发往另一个 origin。
+        stopAck()
         needsReauth = true
         transition(link, 'blocked', 'cloud origin mismatch')
         log('[remote] cloud origin mismatch; refusing to send credentials')
         publish()
         return
       case 'no_user':
+        stopAck()
         transition(link, 'idle')
         publish()
         return
       case 'no_credentials':
+        stopAck()
         if (deviceId === null) {
           // 还没配对：这是「没准备好」，不是「需要重新授权」。
           link.lastError = 'device is not paired'
@@ -2597,13 +2614,32 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     db: deps.db,
     now: () => Date.now(),
     log,
-    send: async (item) => {
+    // 每一条发送前都重新过门禁：账户切换 / origin 变更 / 开关关闭 / 凭据失效
+    // 都可能发生在两条之间。返回 false 时 Worker 立即停手且不改任何行。
+    shouldSend: () => canConnect().ok,
+    send: async (item, signal) => {
+      // 第二道检查：`shouldSend` 通过之后到这里仍可能被并发收紧。
+      const gate = canConnect()
+      if (!gate.ok) {
+        return {
+          kind: 'retry',
+          reason: `gate_${gate.code}`,
+          httpStatus: null,
+          retryAfterMs: 30_000
+        }
+      }
       const origin = deps.cloudOrigin ?? ''
       if (!origin || !deviceToken) {
         return { kind: 'retry', reason: 'no_credentials', httpStatus: null }
       }
       const client = createLeaseClient(origin.replace(/\/$/, ''), () => deviceToken)
-      return await client.completeById(item.leaseId, item.proposalId, item.result, item.operationStatus)
+      return await client.completeById(
+        item.leaseId,
+        item.proposalId,
+        item.result,
+        item.operationStatus,
+        signal
+      )
     }
   })
 
@@ -2625,6 +2661,23 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     if (!ackSweepTimer) return
     clearInterval(ackSweepTimer)
     ackSweepTimer = null
+  }
+
+  /**
+   * 收紧 ACK 出站：停闹钟 + 暂停 Worker + 中止在途请求。
+   *
+   * 所有「本地必须收敛到零出站」的路径都走这一个函数——账户不匹配、
+   * origin 不匹配、凭据不可用、安全阻断、用户关闭、退出。
+   * **不改 Outbox 行**：这些待办等门禁恢复后继续。
+   */
+  const stopAck = (): void => {
+    stopAckSweep()
+    ackOutbox.pause()
+  }
+
+  /** 门禁恢复：只清暂停标志，真正发送由 drain 触发。 */
+  const resumeAck = (): void => {
+    ackOutbox.resume()
   }
 
   const serviceApi: RemoteService = {
@@ -2706,6 +2759,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       }
       // P2-B2B-5.6：启动扫描。身份可用且用户允许远程访问时才尝试——
       // 网络不通就失败保留，等 WSS 在线时再补。
+      resumeAck()
       void ackOutbox.drainOnce()
       await connect()
     },
@@ -2720,12 +2774,18 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       await invalidateAndDrainPairing('shutdown')
       clearTimers()
       clearRotationTimer()
-      stopAckSweep()
+      stopAck()
       resetConnectionState()
       transport?.close(1000, 'shutdown')
       transport = null
       transition(link, 'idle')
       publish()
+    },
+
+    async drainAckOutbox() {
+      // 门禁不通过时不要「先 resume 再发」：resume 只应在确知身份可用时调用。
+      if (canConnect().ok) resumeAck()
+      await ackOutbox.drainOnce()
     },
 
     async remoteWriteControl() {
@@ -2886,8 +2946,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 先推进代际：从这一刻起，任何在途的旧收尾都不再能改动状态。
       const epoch = ++accessEpoch
       // P2-B2B-5.6：关闭远程访问 = 停止出站，包括 ACK 投递。
-      // 待办**不删除**，下次开启或重启后会继续；这里只停后台闹钟。
-      stopAckSweep()
+      // 待办**不删除**，下次开启或重启后会继续；这里停闹钟并中止在途请求。
+      stopAck()
       // 「关闭」= 用户主动暂停：保留 autoConnect（意愿未撤回），
       // 只加 `user` 原因，不碰 session / security。恢复仍走 enable()。
       addPause('user')

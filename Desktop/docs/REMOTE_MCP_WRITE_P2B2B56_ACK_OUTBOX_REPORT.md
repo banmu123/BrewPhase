@@ -28,7 +28,7 @@
 | 5.5A 完整性 | 新 worktree 的 **tree 哈希 = `5c808e345ee9840e973da455b0289fcde7f108fd`**，与 `cdb0d49b^{tree}` 逐字节相同 |
 | 原工作区 `/tmp/bp-audit` | HEAD `cdb0d49b`、**0 项变更**（未被触碰） |
 | 主工作区 `promo/mcp-directory-submission` | HEAD `5a53721b`、仍为 3 个既有未跟踪文档（本轮未进入、未改动） |
-| 本轮 worktree 改动 | 14 个文件（10 改 + 4 新增），另有 `node_modules` 软链（不入库） |
+| 本轮 worktree 改动 | **15 个文件（10 改 + 5 新增）**，另有 `node_modules` 软链（不入库） |
 
 `/tmp/bp-audit` 与 `/tmp/bp-ack-outbox` 是同一仓库的两个 worktree（共享 `.git`），
 但 HEAD 各自独立——本阶段所有改动只存在于 `audit/remote-write-ack-outbox`。
@@ -338,5 +338,13 @@ Desktop 用例从 2609 → **2642**（+33），全部是本阶段新增，无删
 
 **阶段结论：P2-B2B-5.6 PASS**（范围限定：ACK 交付可靠性；不含撤销时间保证）。
 
-未 commit / 未 push / 未 merge / 未部署；改动只在
-`/tmp/bp-ack-outbox` 的 `audit/remote-write-ack-outbox` 分支工作区。
+### 最终提交状态（本节为事后补记，与上文的执行时状态分开）
+
+| 时点 | 状态 |
+|---|---|
+| 报告成文时 | 改动只在 `/tmp/bp-ack-outbox` 工作区，未 commit / 未 push |
+| **最终** | 已提交 **`cb677163`**（15 文件，+1712 / −15）并推送到 `origin/audit/remote-write-ack-outbox`，ahead/behind `0/0` |
+
+未 merge、未部署、未触碰 `promo/mcp-directory-submission` 与主工作区。
+（5.6.1 报告中上一行「14 文件 / 10 改 + 4 新增」以及「未 push」的旧描述已在此更正；
+执行过程的首跑失败记录保持不变，见 §9.2。）

@@ -34,6 +34,15 @@ export type LeaseContext = {
 /** 单次 ACK 的硬超时。Worker 串行发送，不能让一条请求挂住整个队列。 */
 const ACK_TIMEOUT_MS = 3_000
 
+/**
+ * 无法识别的 4xx 的最小重试间隔（5 分钟）。
+ *
+ * 这类响应通常意味着部署/契约错配（网关插了一个 HTML 404、请求体字段被
+ * 代理改写等）。既不能删待办（会永久丢失完成确认），也不该按秒级退避
+ * 反复打——明确的长间隔 + 可诊断的 `last_error` 才是正确处置。
+ */
+const UNRECOGNIZED_RETRY_MS = 300_000
+
 export type LeaseFailure = 'OFFLINE' | 'INVALID' | 'REVOKING' | 'EPOCH_MISMATCH' | 'BINDING_MISMATCH' | 'EXPIRED'
 
 /**
@@ -51,7 +60,17 @@ export type LeaseFailure = 'OFFLINE' | 'INVALID' | 'REVOKING' | 'EPOCH_MISMATCH'
  */
 export type LeaseCompleteOutcome =
   | { kind: 'delivered' }
-  | { kind: 'retry'; reason: string; httpStatus: number | null }
+  | {
+      kind: 'retry'
+      reason: string
+      httpStatus: number | null
+      /**
+       * 发送方指定「至少等这么久再试」。用于**无法识别**的 4xx：
+       * 既不能当成功删掉，也不该按秒级退避快速重试——那会把一个配置错误
+       * 变成持续打 Cloud 的循环。未指定时由 Worker 按指数退避。
+       */
+      retryAfterMs?: number
+    }
   | { kind: 'permanent'; reason: string; httpStatus: number | null }
 
 export type LeaseClient = {
@@ -62,7 +81,9 @@ export type LeaseClient = {
     leaseId: string,
     proposalId: string,
     result: 'completed' | 'aborted',
-    operationStatus: string
+    operationStatus: string,
+    /** Worker 的取消信号：暂停/门禁收紧时用它真正中止请求。 */
+    signal?: AbortSignal
   ): Promise<LeaseCompleteOutcome>
   status(grantId: string): Promise<{ status: string; outstanding: number } | null>
 }
@@ -77,7 +98,7 @@ export type LeaseClient = {
  *
  * 生产两者同主机同端口，`ws→http` / `wss→https` 是安全且等价的映射。
  */
-function httpOriginOf(origin: string): string {
+export function httpOriginOf(origin: string): string {
   const trimmed = origin.replace(/\/$/, '')
   if (trimmed.startsWith('wss://')) return `https://${trimmed.slice('wss://'.length)}`
   if (trimmed.startsWith('ws://')) return `http://${trimmed.slice('ws://'.length)}`
@@ -140,11 +161,17 @@ export function createLeaseClient(origin: string, deviceToken: () => string | nu
         /* ACK 丢失由 Cloud 的 Lease 到期排空负责，不重放业务 */
       }
     },
-    async completeById(leaseId, proposalId, result, operationStatus) {
+    async completeById(leaseId, proposalId, result, operationStatus, outerSignal) {
       if (!deviceToken()) return { kind: 'retry', reason: 'no_credentials', httpStatus: null }
-      // ACK 不能无限挂起：Worker 是单循环，一次卡死会拖住后面所有待办。
+      // 两层取消：本层的 3s 硬超时（防一条请求挂住整个队列），
+      // 以及 Worker 的暂停信号（门禁收紧时立刻停手）。
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), ACK_TIMEOUT_MS)
+      const onOuterAbort = (): void => controller.abort()
+      if (outerSignal) {
+        if (outerSignal.aborted) controller.abort()
+        else outerSignal.addEventListener('abort', onOuterAbort, { once: true })
+      }
       try {
         const res = await fetch(`${base}/device/leases/${encodeURIComponent(leaseId)}/complete`, {
           method: 'POST',
@@ -154,26 +181,51 @@ export function createLeaseClient(origin: string, deviceToken: () => string | nu
         })
         const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
         if (res.ok) return { kind: 'delivered' }
-        const code = typeof body.error === 'string' ? body.error : `HTTP_${res.status}`
-        // 401/403：凭据问题，等身份恢复后重试——**不**删待办。
-        if (res.status === 401 || res.status === 403) {
-          return { kind: 'retry', reason: code, httpStatus: res.status }
+        // 只认 Cloud 明确定义的业务错误码（见 cloud/src/mcp-leases/routes.ts）。
+        // 缺 body.error（例如网关返回的 HTML 404）一律按「无法识别」处理，
+        // **不能**因为状态码是 404 就断言「这条 Lease 不存在」。
+        const code = typeof body.error === 'string' ? body.error : null
+
+        if (res.status === 401) {
+          return { kind: 'retry', reason: code ?? 'invalid_token', httpStatus: 401 }
         }
-        // 404：Lease 不存在 / 不属于本设备 / proposal 绑定不符 → 永不会再成功。
+        if (res.status === 403) {
+          return { kind: 'retry', reason: code ?? 'forbidden', httpStatus: 403 }
+        }
         if (res.status === 404) {
-          return { kind: 'permanent', reason: code, httpStatus: res.status }
+          if (code === 'NOT_FOUND' || code === 'BINDING_MISMATCH') {
+            return { kind: 'permanent', reason: code, httpStatus: 404 }
+          }
+          return {
+            kind: 'retry',
+            reason: code ?? 'unrecognized_404',
+            httpStatus: 404,
+            retryAfterMs: UNRECOGNIZED_RETRY_MS
+          }
         }
-        // 400：请求体不合法（我们的数据有问题）→ 重试一万次也一样。
         if (res.status === 400) {
-          return { kind: 'permanent', reason: code, httpStatus: res.status }
+          if (code === 'invalid_arguments') {
+            return { kind: 'permanent', reason: code, httpStatus: 400 }
+          }
+          return {
+            kind: 'retry',
+            reason: code ?? 'unrecognized_400',
+            httpStatus: 400,
+            retryAfterMs: UNRECOGNIZED_RETRY_MS
+          }
         }
-        // 其余（5xx 等）：暂时性，保留重试。
-        return { kind: 'retry', reason: code, httpStatus: res.status }
+        // 其余（5xx 等）：暂时性，保留重试，走 Worker 的指数退避。
+        return {
+          kind: 'retry',
+          reason: code ?? `HTTP_${res.status}`,
+          httpStatus: res.status
+        }
       } catch (error) {
         const aborted = error instanceof Error && error.name === 'AbortError'
         return { kind: 'retry', reason: aborted ? 'timeout' : 'network', httpStatus: null }
       } finally {
         clearTimeout(timer)
+        outerSignal?.removeEventListener('abort', onOuterAbort)
       }
     },
     async status(grantId) {

@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createLeaseClient } from '../../src/main/remote/lease-client'
+import { createLeaseClient, httpOriginOf } from '../../src/main/remote/lease-client'
 
 /**
  * P2-B2B-5.6：`completeById` 的**状态映射**必须逐项钉死。
@@ -170,5 +170,108 @@ describe('completeById 的响应映射', () => {
     const client = createLeaseClient('http://127.0.0.1:1', () => TOKEN)
     const outcome = await client.completeById('lease-1', 'proposal-1', 'completed', 'executed')
     expect(outcome).toEqual({ kind: 'retry', reason: 'network', httpStatus: null })
+  })
+})
+
+/**
+ * P2-B2B-5.6.1：错误码的**精确**分类。
+ *
+ * 5.6 的映射是「404/400 一律 permanent」。这在一个网关插进来返回 HTML 404
+ * 的部署里会造成永久丢待办——明明只是路由错配，却被判成「Lease 不存在」。
+ * 5.6.1 改成：只有 Cloud 明确定义的业务码才 permanent，其余一律保守重试
+ * （5 分钟起），并保留可诊断的原因。
+ */
+describe('错误码精确分类（5.6.1）', () => {
+  const call = async (): Promise<ReturnType<typeof createLeaseClient> extends never ? never : Awaited<ReturnType<ReturnType<typeof createLeaseClient>['completeById']>>> =>
+    createLeaseClient(origin, () => TOKEN).completeById('lease-1', 'p-1', 'completed', 'executed')
+
+  it('404 + NOT_FOUND → permanent', async () => {
+    respond = () => ({ status: 404, body: { error: 'NOT_FOUND' } })
+    expect(await call()).toEqual({ kind: 'permanent', reason: 'NOT_FOUND', httpStatus: 404 })
+  })
+
+  it('404 + BINDING_MISMATCH → permanent', async () => {
+    respond = () => ({ status: 404, body: { error: 'BINDING_MISMATCH' } })
+    expect(await call()).toEqual({ kind: 'permanent', reason: 'BINDING_MISMATCH', httpStatus: 404 })
+  })
+
+  it('404 + 未知错误码 → 保守重试（5 分钟），不删待办', async () => {
+    respond = () => ({ status: 404, body: { error: 'gateway_route_missing' } })
+    const outcome = await call()
+    expect(outcome).toMatchObject({
+      kind: 'retry',
+      reason: 'gateway_route_missing',
+      httpStatus: 404,
+      retryAfterMs: 300_000
+    })
+  })
+
+  it('400 + invalid_arguments → permanent', async () => {
+    respond = () => ({ status: 400, body: { error: 'invalid_arguments' } })
+    expect(await call()).toEqual({ kind: 'permanent', reason: 'invalid_arguments', httpStatus: 400 })
+  })
+
+  it('400 + 未知错误码 → 保守重试（5 分钟）', async () => {
+    respond = () => ({ status: 400, body: { error: 'some_proxy_error' } })
+    const outcome = await call()
+    expect(outcome).toMatchObject({ kind: 'retry', httpStatus: 400, retryAfterMs: 300_000 })
+  })
+
+  it('非 JSON 的 404（网关 HTML）→ 保守重试，不当成 Lease 不存在', async () => {
+    // 覆盖 handler：直接写一段 HTML。
+    server.removeAllListeners('request')
+    server.on('request', (req, res) => {
+      received.push({ path: req.url ?? '', body: null, authorization: req.headers.authorization })
+      res.statusCode = 404
+      res.setHeader('content-type', 'text/html')
+      res.end('<html>Not Found</html>')
+    })
+    const outcome = await call()
+    expect(outcome).toMatchObject({
+      kind: 'retry',
+      reason: 'unrecognized_404',
+      httpStatus: 404,
+      retryAfterMs: 300_000
+    })
+  })
+
+  it('3 秒硬超时是**真实**取消：请求被 abort，返回 timeout', async () => {
+    // 服务端收到请求后永不响应——只有真实的 AbortController 才能让 fetch 结束。
+    server.removeAllListeners('request')
+    server.on('request', (req, res) => {
+      received.push({ path: req.url ?? '', body: null, authorization: req.headers.authorization })
+      void res // 保持连接打开
+    })
+    const startedAt = Date.now()
+    const outcome = await call()
+    const elapsed = Date.now() - startedAt
+    expect(outcome).toEqual({ kind: 'retry', reason: 'timeout', httpStatus: null })
+    // 真实计时：不能是「只创建了 AbortController」的伪测试。
+    expect(elapsed).toBeGreaterThanOrEqual(2_900)
+    expect(elapsed).toBeLessThan(6_000)
+  }, 10_000)
+
+  it('httpOriginOf 的协议映射：ws→http、wss→https、https 原样', () => {
+    expect(httpOriginOf('ws://127.0.0.1:3001')).toBe('http://127.0.0.1:3001')
+    expect(httpOriginOf('wss://cloud.example.com/')).toBe('https://cloud.example.com')
+    expect(httpOriginOf('https://cloud.example.com')).toBe('https://cloud.example.com')
+    expect(httpOriginOf('http://127.0.0.1:3011/')).toBe('http://127.0.0.1:3011')
+  })
+
+  it('重复 ACK：两次 200 都可正常清理（幂等由 Cloud 保证）', async () => {
+    let calls = 0
+    respond = () => {
+      calls += 1
+      // 第二次模拟 Cloud 的幂等返回（仍是 200）
+      return { status: 200, body: { ok: true, grant_status: 'active' } }
+    }
+    const client = createLeaseClient(origin, () => TOKEN)
+    expect(await client.completeById('lease-dup', 'p-1', 'completed', 'executed')).toEqual({
+      kind: 'delivered'
+    })
+    expect(await client.completeById('lease-dup', 'p-1', 'completed', 'executed')).toEqual({
+      kind: 'delivered'
+    })
+    expect(calls).toBe(2)
   })
 })

@@ -378,3 +378,113 @@ describe('D. 并发与重启恢复', () => {
     expect(countOutbox()).toBe(1)
   })
 })
+
+/**
+ * P2-B2B-5.6.1：Worker 生命周期。
+ *
+ * 5.6 的 Worker 一旦开始一轮就会把批次发完，中途没有任何停手点。
+ * 这一组锁的是「门禁收紧/暂停后，**后续请求不再发出**，且行原样保留」。
+ */
+describe('E. Worker 生命周期（pause / gate）', () => {
+  it('shouldSend 为 false：一条都不发，行与 attempts 原样保留', async () => {
+    enqueue('lease-gate-a')
+    enqueue('lease-gate-b')
+    let calls = 0
+    const worker = createAckOutboxWorker({
+      db: handle.db,
+      send: async () => {
+        calls += 1
+        return { kind: 'delivered' }
+      },
+      shouldSend: () => false,
+      now: () => clock
+    })
+    const report = await worker.drainOnce()
+    expect(calls).toBe(0)
+    expect(report.stoppedEarly).toBe(true)
+    expect(countOutbox()).toBe(2)
+    // 关键：门禁停止**不是**一次失败尝试，attempts 不能增加。
+    expect(outboxRow('lease-gate-a')!.attempts).toBe(0)
+    expect(outboxRow('lease-gate-a')!.next_attempt_at).toBe(clock)
+  })
+
+  it('暂停中止在途请求：后续行不再发送，被中止的行不记 attempts', async () => {
+    enqueue('lease-p1')
+    enqueue('lease-p2')
+    let calls = 0
+    let release: (() => void) | null = null
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const worker = createAckOutboxWorker({
+      db: handle.db,
+      send: async (_item, signal) => {
+        calls += 1
+        await Promise.race([
+          gate,
+          new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+        ])
+        if (signal.aborted) return { kind: 'retry', reason: 'timeout', httpStatus: null }
+        return { kind: 'delivered' }
+      },
+      now: () => clock
+    })
+    const running = worker.drainOnce()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(calls).toBe(1)
+    worker.pause()
+    release!()
+    const report = await running
+    expect(report.stoppedEarly).toBe(true)
+    expect(calls).toBe(1) // 第二条没有发
+    expect(countOutbox()).toBe(2) // 两条都还在
+    // 被中止的那条**不是**失败尝试
+    expect(outboxRow('lease-p1')!.attempts).toBe(0)
+    expect(outboxRow('lease-p1')!.next_attempt_at).toBe(clock)
+  })
+
+  it('暂停后 drainOnce 直接跳过；恢复后可以继续处理', async () => {
+    enqueue('lease-resume')
+    const worker = createAckOutboxWorker({
+      db: handle.db,
+      send: async () => ({ kind: 'delivered' }),
+      now: () => clock
+    })
+    worker.pause()
+    const skipped = await worker.drainOnce()
+    expect(skipped.skipped).toBe(true)
+    expect(countOutbox()).toBe(1)
+
+    worker.resume()
+    const report = await worker.drainOnce()
+    expect(report.delivered).toBe(1)
+    expect(countOutbox()).toBe(0)
+  })
+
+  it('暂停不会重置已有的退避计划', async () => {
+    enqueue('lease-keep-backoff')
+    const failing = createAckOutboxWorker({
+      db: handle.db,
+      send: async () => ({ kind: 'retry', reason: 'network', httpStatus: null }),
+      now: () => clock
+    })
+    await failing.drainOnce()
+    const before = outboxRow('lease-keep-backoff')!
+    expect(before.attempts).toBe(1)
+    failing.pause()
+    failing.resume()
+    // 恢复后时间没到：不应被提前重试
+    let calls = 0
+    const worker = createAckOutboxWorker({
+      db: handle.db,
+      send: async () => {
+        calls += 1
+        return { kind: 'delivered' }
+      },
+      now: () => clock
+    })
+    await worker.drainOnce()
+    expect(calls).toBe(0)
+    expect(outboxRow('lease-keep-backoff')!.next_attempt_at).toBe(before.next_attempt_at)
+  })
+})

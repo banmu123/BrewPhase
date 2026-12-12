@@ -1937,3 +1937,203 @@ describe('ACK Outbox 的启动/上线投递（P2-B2B-5.6）', () => {
     expect(records).toBe(0)
   }, 20_000)
 })
+
+/**
+ * P2-B2B-5.6.1：门禁与 ACK 投递的竞态。
+ *
+ * 每一条都断言**HTTP 调用次数**——这是唯一能证明「后续请求没有发出去」的证据，
+ * 只看返回值或状态字段都会被「已经发出去但失败了」蒙混过去。
+ */
+describe('ACK Outbox 的身份门禁（P2-B2B-5.6.1）', () => {
+  const countOutbox = (): number =>
+    (handle.sqlite.prepare('select count(*) as n from mcp_ack_outbox').get() as { n: number }).n
+
+  async function waitFor(predicate: () => boolean, timeoutMs = 8_000, label = 'condition'): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) {
+        const rows = handle.sqlite.prepare('select lease_id, attempts from mcp_ack_outbox').all()
+        throw new Error(
+          `timeout waiting for ${label}; rows=${JSON.stringify(rows)} completions=${gateway?.leaseCompletions.length ?? 'n/a'} link=${service?.status().linkState}`
+        )
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
+  async function enqueueAck(leaseId: string, proposalId: string): Promise<void> {
+    const { enqueueAckOutbox } = await import('../../src/main/database/repositories/ack-outbox')
+    enqueueAckOutbox(handle.db, {
+      leaseId,
+      proposalId,
+      result: 'completed',
+      operationStatus: 'executed'
+    })
+  }
+
+  it('A. 账户切换：第一条在途时进入 blocked，后续不再出站，Outbox 保留', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+    service = makeService()
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+
+    await enqueueAck('lease-a1', '11111111-1111-4111-8111-111111111111')
+    await enqueueAck('lease-a2', '22222222-2222-4222-8222-222222222222')
+    gateway.holdLeaseCompletions()
+
+    const draining = service.drainAckOutbox()
+    await waitFor(() => gateway!.leaseCompletions.length === 1, 8_000, 'first ACK in flight')
+
+    // 换账号：这是安全事件 → enterBlocked → stopAck（暂停 + abort）
+    currentUserId = 'user-2'
+    await service.reconcile()
+    gateway.releaseLeaseCompletions()
+    await draining
+
+    // 关键断言：第二条**从未**发出
+    expect(gateway.leaseCompletions).toHaveLength(1)
+    expect(countOutbox()).toBe(2)
+    expect(service.status().linkState).toBe('blocked')
+    // 没有任何业务写入
+    expect(
+      (handle.sqlite.prepare('select count(*) as n from records').get() as { n: number }).n
+    ).toBe(0)
+  }, 30_000)
+
+  it('B. 关闭远程访问：在途请求被中止，后续不发送；重新开启后继续', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+    service = makeService()
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+
+    await enqueueAck('lease-b1', '33333333-3333-4333-8333-333333333333')
+    await enqueueAck('lease-b2', '44444444-4444-4444-8444-444444444444')
+    gateway.holdLeaseCompletions()
+
+    const draining = service.drainAckOutbox()
+    await waitFor(() => gateway!.leaseCompletions.length === 1, 8_000, 'first ACK in flight')
+    await service.disable()
+    gateway.releaseLeaseCompletions()
+    await draining
+
+    expect(gateway.leaseCompletions).toHaveLength(1)
+    expect(countOutbox()).toBe(2)
+    expect(service.status().enabled).toBe(false)
+
+    // 重新开启：门禁恢复 → 上线后继续把两条发完
+    await service.enable()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+    await service.drainAckOutbox()
+    await waitFor(() => countOutbox() === 0, 10_000, 'outbox drained after re-enable')
+    expect(gateway.leaseCompletions.length).toBeGreaterThanOrEqual(3)
+  }, 40_000)
+
+  it('C. Cloud origin 不匹配：旧 deviceToken 不发往新 origin，待办保留', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    // 设备绑定的 origin 与当前配置不一致
+    const { paths } = await seedDevice({ cloudOrigin: 'https://other.example' })
+    await enableSwitch(paths)
+    await enqueueAck('lease-c1', '55555555-5555-4555-8555-555555555555')
+
+    service = makeService()
+    await service.start()
+    // 启动扫描在门禁失败时不会执行；显式再试一次也必须被拦住
+    await service.drainAckOutbox()
+
+    expect(service.status().linkState).toBe('blocked')
+    expect(gateway.leaseCompletions).toHaveLength(0)
+    expect(countOutbox()).toBe(1)
+    expect(gateway.connections).toBe(0)
+  }, 20_000)
+
+  it('D. 凭据失效（401）：保留待办、30s 重试；进入安全态后不再出站', async () => {
+    gateway = await startMockGateway({
+      allowedTools: ALL_TOOLS,
+      grantEpoch: 1,
+      leaseCompleteStatus: 401
+    })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+    await enqueueAck('lease-d1', '66666666-6666-4666-8666-666666666666')
+
+    service = makeService()
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+    await service.drainAckOutbox()
+    await waitFor(() => gateway!.leaseCompletions.length === 1, 8_000, '401 ACK')
+
+    const row = handle.sqlite
+      .prepare('select attempts, last_http_status, next_attempt_at from mcp_ack_outbox where lease_id = ?')
+      .get('lease-d1') as { attempts: number; last_http_status: number; next_attempt_at: number }
+    expect(row.attempts).toBe(1)
+    expect(row.last_http_status).toBe(401)
+    // 401 不是成功：行仍在，且没有被永久失败
+    expect(countOutbox()).toBe(1)
+
+    // 进入安全态（换账户）后再 drain：不应再发
+    currentUserId = 'user-2'
+    await service.reconcile()
+    await service.drainAckOutbox()
+    expect(gateway.leaseCompletions).toHaveLength(1)
+    expect(countOutbox()).toBe(1)
+  }, 30_000)
+
+  it('E. 同一批次三条：停止后剩余行不会被启动请求，恢复后由新实例处理', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+    service = makeService()
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+
+    await enqueueAck('lease-e1', '77777777-7777-4777-8777-777777777777')
+    await enqueueAck('lease-e2', '88888888-8888-4888-8888-888888888888')
+    await enqueueAck('lease-e3', '99999999-9999-4999-8999-999999999999')
+    gateway.holdLeaseCompletions()
+
+    const draining = service.drainAckOutbox()
+    await waitFor(() => gateway!.leaseCompletions.length === 1, 8_000, 'first of three')
+    await service.disable()
+    gateway.releaseLeaseCompletions()
+    await draining
+
+    expect(gateway.leaseCompletions).toHaveLength(1)
+    expect(countOutbox()).toBe(3)
+
+    await service.enable()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+    await service.drainAckOutbox()
+    await waitFor(() => countOutbox() === 0, 12_000, 'remaining drained')
+  }, 45_000)
+
+  it('F. 启动时门禁失败不发送；身份恢复并开启后自动补发并删除', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    // 开关最初是关的（未启用）→ 启动时门禁判 disabled
+    await enqueueAck('lease-f1', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+
+    service = makeService()
+    await service.start()
+    await service.drainAckOutbox()
+    expect(gateway.leaseCompletions).toHaveLength(0)
+    expect(countOutbox()).toBe(1)
+
+    // 用户开启（先确认撤销契约）→ 上线 → 自动投递
+    expect(service.acceptWriteContract().accepted).toBe(true)
+    await service.enable()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+    await waitFor(() => countOutbox() === 0, 10_000, 'startup row delivered')
+    expect(gateway.leaseCompletions).toHaveLength(1)
+    expect(gateway.leaseCompletions[0]!.leaseId).toBe('lease-f1')
+  }, 40_000)
+})
