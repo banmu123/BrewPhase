@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.banmu123/brewphase-remote",
+  "title": "BrewPhase Remote",
+  "description": "Connect your personal workspace to AI: read records, coffee logs, and knowledge canvases via MCP.",
+  "version": "0.2.5",
+  "websiteUrl": "https://commitbrew.com",
+  "repository": {
+    "url": "https://github.com/banmu123/BrewPhase",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.phase.commitbrew.com/mcp"
+    }
+  ]
+}
