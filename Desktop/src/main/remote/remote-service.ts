@@ -1362,20 +1362,34 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     transition(link, 'online')
     // P2-B2B-5.6：连接恢复 = ACK 投递条件恢复。先解除暂停，再扫一次。
     //
-    // P2-B2B-5.6.3：这里是**唯一**允许按握手解除 hold 的地方，且有两道前置：
-    //   1. 当前 hold 必须是 `release === 'handshake'`——登出进行中、已登出、
-    //      已撤回写入确认、进程退出这四种不受理握手；
-    //   2. `canConnect()` 必须为真——挡住「旧连接迟到的 hello_ok」在身份已经
-    //      变化之后把发送重新打开。
-    // 任一不满足就保持暂停，并把原因写进日志（否则「连上了但 ACK 不发」无法排障）。
-    if (canConnect().ok && (ackHold === null || ackHold.release === 'handshake')) {
-      ackHold = null
-      resumeAck()
-      startAckSweep()
-      void ackOutbox.drainOnce()
+    // P2-B2B-5.6.3：这里是**唯一**允许按握手解除 hold 的地方。
+    //
+    // P2-B2B-5.6.4：只批量清 `release === 'handshake'` 的那几条，explicit
+    // 一律原样保留。粒度是「每条各自判断」，不是「集合里有 explicit 就全留」：
+    // 同时存在 `contract_revoked`(explicit) 与 `blocked`(handshake) 时，握手
+    // 应当清掉 `blocked`——否则用户稍后解除 `contract_revoked` 时，还得再
+    // 等一次握手才能恢复，而那一次握手是多余的。
+    //
+    // `canConnect()` 必须为真：挡住「旧连接迟到的 hello_ok」在身份已经变化
+    // 之后把发送重新打开。
+    if (canConnect().ok) {
+      const released: string[] = []
+      for (const [reason, hold] of ackHolds) {
+        if (hold.release === 'handshake') released.push(reason)
+      }
+      for (const reason of released) ackHolds.delete(reason)
+      if (released.length > 0) {
+        log(`[ack-outbox] handshake released ${released.join(',')}; holds=${describeHolds()}`)
+      }
+      if (ackRunning()) {
+        resumeAck()
+        startAckSweep()
+        void ackOutbox.drainOnce()
+      } else {
+        log(`[ack-outbox] handshake kept the worker paused; holds=${describeHolds()}`)
+      }
     } else {
-      const why = ackHold ? `held by ${ackHold.reason}` : 'gate not satisfied'
-      log(`[ack-outbox] handshake did not resume sending (${why})`)
+      log(`[ack-outbox] handshake ignored (gate not satisfied); holds=${describeHolds()}`)
     }
     startHeartbeat(helloOk.heartbeat_ms, helloOk.idle_timeout_ms)
     reportStatus()
@@ -2632,13 +2646,18 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    * 又曾经被公开的 `drainAckOutbox()` 调用。结果是：一次普通 IPC drain，
    * 只要此刻 `canConnect()` 恰好为真，就能把「登出进行中」的暂停重新打开。
    *
-   * 现在把「是否允许出站」从 Worker 内部搬到这里，作为唯一权威：
+   * 现在把「是否允许出站」从 Worker 内部搬到这里，作为唯一权威。
    *
-   * - `ackHold === null` → 授权出站；
-   * - `ackHold !== null` → 禁止出站，且**谁能解除由 `release` 决定**。
+   * P2-B2B-5.6.4：从「单个 hold」改成**原因集合**。
    *
-   * 写权限只有两处：`stopAck()` 设值、`handleHelloOk()` / `releaseAckHold()` 清值。
-   * `drainAckOutbox()` 只读不写。这是本阶段的核心不变量。
+   * 5.6.3 只存一个 `ackHold`，后到的暂停会覆盖前一个的 **reason**，而
+   * `release` 还留着 explicit。后果是所有权丢失：`contract_revoked` 被
+   * `reconcile_gate` 覆盖之后，`releaseAckHold('contract_revoked')` 再也匹配
+   * 不上——用户重新确认契约也解不开，Worker 可能永久停摆。
+   *
+   * 现在每个原因各自占一条，互不覆盖；`ackRunning()` 要求集合为空。
+   * 写权限只有三处：`stopAck()` 添加、`releaseAckHold()` 精确删除、
+   * `handleHelloOk()` 批量删除 handshake 类。`drainAckOutbox()` 只读不写。
    */
   type AckHold = {
     reason: string
@@ -2671,10 +2690,27 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     'shutdown'
   ])
 
-  let ackHold: AckHold | null = null
+  /**
+   * 当前生效的暂停原因，以 `reason` 为键。
+   *
+   * 用 Map 而不是 Set：`release` 是每个原因自己的属性，不是因为「集合里
+   * 有 explicit 所以全都 explicit」。同一 reason 重复 stop 是幂等的（覆盖
+   * 自己那一格），不影响其他格。
+   */
+  const ackHolds = new Map<string, AckHold>()
 
   /** 当前是否允许 ACK 出站。`drainAckOutbox()` 与 `shouldSend()` 共用这一个判据。 */
-  const ackRunning = (): boolean => ackHold === null
+  const ackRunning = (): boolean => ackHolds.size === 0
+
+  /** 只读快照：诊断与测试断言用。返回新数组 + 新对象，外部改不到内部。 */
+  const ackHoldSnapshot = (): AckHold[] =>
+    [...ackHolds.values()].map((hold) => ({ reason: hold.reason, release: hold.release }))
+
+  /** 日志用的紧凑描述：`contract_revoked(explicit),reconcile_gate(handshake)` 或 `none`。 */
+  const describeHolds = (): string =>
+    ackHolds.size === 0
+      ? 'none'
+      : [...ackHolds.values()].map((hold) => `${hold.reason}(${hold.release})`).join(',')
 
   /**
    * Lease 完成确认的发送器。
@@ -2710,7 +2746,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         // 处理：不改行，等授权恢复后重发。
         return {
           kind: 'retry',
-          reason: `ack_hold_${ackHold!.reason}`,
+          reason: `ack_hold_${[...ackHolds.keys()].join('+')}`,
           httpStatus: null,
           retryAfterMs: 30_000
         }
@@ -2774,11 +2810,15 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     //
     // 因此：已经 explicit 的暂停，后续任何原因都不能把它变成 handshake。
     // 反向（handshake → explicit）允许，那是收紧。
-    const release: AckHold['release'] = ackHold?.release === 'explicit' ? 'explicit' : next
-    ackHold = { reason, release }
+    //
+    // P2-B2B-5.6.4：只读写**自己那一格**。别的 reason 一字不动——它们各自
+    // 等着自己的解除动作。
+    const existing = ackHolds.get(reason)
+    const release: AckHold['release'] = existing?.release === 'explicit' ? 'explicit' : next
+    ackHolds.set(reason, { reason, release })
     stopAckSweep()
     ackOutbox.pause()
-    log(`[ack-outbox] stopped (${reason}, release=${release})`)
+    log(`[ack-outbox] stopped (${reason}, release=${release}); holds=${describeHolds()}`)
   }
 
   /**
@@ -2791,10 +2831,31 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    * 仍然是暂停的，要等下一次有效 `hello_ok` 才真正恢复发送。
    */
   const releaseAckHold = (reason: string): boolean => {
-    if (ackHold?.reason !== reason) return false
-    ackHold = null
-    log(`[ack-outbox] hold released (${reason}); waiting for handshake to resume`)
+    // `Map.delete` 返回「键原本存在」。这正是「精确匹配」的实现：不做前缀、
+    // 不做包含、不做大小写归一——`releaseAckHold('signed_out')` 碰不到
+    // `sign_out_pending`，也碰不到 `contract_revoked`。
+    if (!ackHolds.delete(reason)) return false
+    log(`[ack-outbox] hold released (${reason}); holds=${describeHolds()}`)
     return true
+  }
+
+  /**
+   * 原子换手：先建立新 hold，再解除旧 hold。
+   *
+   * 顺序不能反。先删后加会存在一个「两者都不在」的瞬时状态——那一刻若恰好
+   * 有 drain 或 sweep 在跑，`ackRunning()` 就为 true，积压的 ACK 会出去。
+   * 先加后删则始终至少有一个 hold 在，任何时刻观察到的都是「暂停中」。
+   *
+   * `from` 不存在时退化为纯 `stopAck(to)`：宁可多加一个约束，也不能因为
+   * 「没找到旧原因」就让状态变成无约束。
+   */
+  const transitionAckHold = (from: string, to: string): void => {
+    if (!ackHolds.has(from)) {
+      stopAck(to)
+      return
+    }
+    stopAck(to)
+    releaseAckHold(from)
   }
 
   /**
@@ -2802,8 +2863,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    *
    * | 调用点 | 何时 | 前置条件 |
    * |---|---|---|
-   * | `start()` | 新进程启动 | `ackHold` 恒为 null（进程内状态不继承），且启动门禁通过 |
-   * | `handleHelloOk()` | 连接建立成功 | `ackHold === null` 或 `ackHold.release === 'handshake'`，且 `canConnect().ok` |
+   * | `start()` | 新进程启动 | `ackHolds` 恒为空（进程内状态不继承），且启动门禁通过 |
+   * | `handleHelloOk()` | 连接建立成功 | 清掉 handshake holds 之后集合**恰好为空**，且 `canConnect().ok` |
    *
    * 不在此表内的任何地方（含 `drainAckOutbox()`）都无权调用。
    */
@@ -2924,11 +2985,11 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
      * 5.6.3 之前这里写的是 `if (canConnect().ok) resumeAck()`——一次 IPC 调用
      * 就能把「登出进行中」「已撤回确认」「设备已遗忘」这些生命周期暂停重新
      * 打开，只要此刻身份门禁恰好还是通的。现在它只驱动**已经获准运行**的
-     * Worker：授权由 `ackHold` 单独持有，而这里只读不写。
+     * Worker：授权由 `ackHolds` 单独持有，而这里只读不写。
      */
     async drainAckOutbox() {
       if (!ackRunning()) {
-        log(`[ack-outbox] drain skipped: held by ${ackHold!.reason}`)
+        log(`[ack-outbox] drain skipped: held by ${describeHolds()}`)
         return
       }
       await ackOutbox.drainOnce()
@@ -3045,7 +3106,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         cacheEntries: snapshot.entries,
         cacheBytes: snapshot.bytes,
         lastCloseCode: link.lastCloseCode,
-        lastCloseReason: link.lastCloseReason
+        lastCloseReason: link.lastCloseReason,
+        // P2-B2B-5.6.4：为什么 ACK 不发，必须在诊断面可见。
+        // 只读副本：调用方拿到的是新数组 + 新对象，改不到内部集合。
+        ackHolds: ackHoldSnapshot()
       }
     },
 
@@ -3360,10 +3424,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       transition(link, 'idle')
       // 过渡态收敛：`sign_out_pending` → `signed_out`。
       //
-      // 两者都是 `explicit`，所以这一行不改变任何行为；它改变的是**可诊断性**
-      // 与**解除路径**：`signed_out` 只能由 `reconcile()` 在「同账号重新登录」
-      // 那一步显式清掉，不会因为别的原因被顺手带走。
-      stopAck('signed_out')
+      // P2-B2B-5.6.4：用原子换手，而不是「先 stop 再 release」。后者中间存在
+      // 一个两者都缺席的同步瞬间；虽然单线程下不可观测，但顺序成本为零，
+      // 没有理由留这个缝隙。`releaseAckHold` 也只删精确匹配的那一条。
+      transitionAckHold('sign_out_pending', 'signed_out')
       publish()
     },
 
@@ -3432,12 +3496,25 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         // 这里让「任何一次 reconcile 判定失败」都不会留下一个还在发信的
         // Worker——包括 `disabled` 但 link 已是 idle 这种旧代码会跳过的情形。
         log(`[ack-outbox] reconcile gate failure: ${gate.code}`)
-        stopAck('reconcile_gate')
         // 从「已连上」变成「开关被关掉」时要收敛到 idle，否则会留着一个
         // 谁也不会去关的 socket。但 **blocked 不能碰**：它是需要用户处理的
         // 终态，把它降级成 idle 会让界面看起来「没事了」，而 needsReauth 还是 true。
         const live = link.state === 'online' || link.state === 'draining' || link.state === 'connecting' || link.state === 'handshaking'
-        if (gate.code === 'disabled' && live) applyGateFailure(gate.code)
+        // P2-B2B-5.6.4：同一次门禁失败**只记一条**。
+        //
+        // 5.6.3 在这里无条件 `stopAck('reconcile_gate')`，然后 disabled 且
+        // live 时又走 `applyGateFailure` 记一条 `gate_disabled`——同一件事被
+        // 记成两个 hold。多原因并存之后这会污染诊断（看起来像两个独立问题），
+        // 也会让 A 组用例无法区分「真的叠了两个原因」与「重复记账」。
+        // disabled 一律记 `gate_disabled`——不管 link 是 online 还是 idle。
+        // `disable()` 记的就是这个名字，两次 reconcile 之间不会因为「这次
+        // link 恰好是 idle」而多出一个同义不同名的 hold。
+        if (gate.code === 'disabled') {
+          if (live) applyGateFailure(gate.code)
+          else stopAck('gate_disabled')
+        } else {
+          stopAck('reconcile_gate')
+        }
         publish()
         return
       }

@@ -577,7 +577,20 @@ export const remoteDiagnosisSchema = remoteStatusSchema.extend({
   cacheEntries: z.number().int().nonnegative(),
   cacheBytes: z.number().int().nonnegative(),
   lastCloseCode: z.number().int().nullable,
-  lastCloseReason: z.string().nullable()
+  lastCloseReason: z.string().nullable(),
+  /**
+   * P2-B2B-5.6.4：当前生效的 ACK 暂停原因（只读诊断）。
+   *
+   * 5.6.3 时这里只能放一个原因，被覆盖后无法解释「解开了一个为什么还没恢复」。
+   * 现在每条原因各占一项，`release` 说明谁能清它。Renderer 只读——没有任何
+   * IPC 通道能让它修改这个集合。
+   */
+  ackHolds: z.array(
+    z.object({
+      reason: z.string(),
+      release: z.enum(['handshake', 'explicit'])
+    })
+  )
 })
 export type RemoteDiagnosis = z.infer<typeof remoteDiagnosisSchema>
 

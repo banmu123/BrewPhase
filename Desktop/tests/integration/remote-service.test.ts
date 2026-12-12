@@ -2344,7 +2344,7 @@ describe('ACK Outbox 的生命周期入口（P2-B2B-5.6.2）', () => {
     await service!.drainAckOutbox()
     expect(gateway!.leaseCompletions).toHaveLength(1)
     expect(outboxSnapshot()).toEqual(before)
-    expect(lines.some((line) => line.includes('drain skipped: held by no_user'))).toBe(true)
+    expect(lines.some((line) => line.includes('no_user(handshake)'))).toBe(true)
 
     // 身份恢复 → 重新连接 → 收到 hello_ok 之后才恢复 ACK 并补发。
     currentUserId = USER
@@ -2527,7 +2527,7 @@ describe('ACK 暂停权限（P2-B2B-5.6.3）', () => {
     gateway.dropLiveConnections()
     await waitFor(() => gateway!.connections > connectionsBefore, 15_000, 'reconnect after drop')
     await waitFor(
-      () => lines.some((l) => l.includes('handshake did not resume sending (held by sign_out_pending)')),
+      () => lines.some((l) => l.includes('handshake kept the worker paused; holds=sign_out_pending(explicit)')),
       15_000,
       'handshake rejected by explicit hold'
     )
@@ -2606,7 +2606,7 @@ describe('ACK 暂停权限（P2-B2B-5.6.3）', () => {
     service = makeService({ log: (line) => lines.push(line) })
     await service.start()
     await expectHeld(before)
-    expect(lines.some((l) => l.includes('drain skipped: held by no_user'))).toBe(true)
+    expect(lines.some((l) => l.includes('no_user(handshake)'))).toBe(true)
   }, 30_000)
 
   it('C-4 no_credentials：drain 不能解除', async () => {
@@ -2741,4 +2741,299 @@ describe('ACK 暂停权限（P2-B2B-5.6.3）', () => {
     expect(gateway.leaseCompletions[0]!.leaseId).toBe('lease-e1')
   }, 45_000)
 
+})
+
+
+/**
+ * P2-B2B-5.6.4：多暂停原因并存。
+ *
+ * 5.6.3 只存一个 `ackHold`。后到的暂停会覆盖前一个的 **reason**，`release`
+ * 却还是 explicit——于是所有权丢了：`contract_revoked` 被别的原因覆盖之后，
+ * `releaseAckHold('contract_revoked')` 永远匹配不上，用户重新确认契约也解不开。
+ *
+ * 这一组证明：原因可叠加、可独立解除、互不覆盖；解除一个不等于解除其他。
+ */
+describe('ACK 多原因暂停（P2-B2B-5.6.4）', () => {
+  const countOutbox = (): number =>
+    (handle.sqlite.prepare('select count(*) as n from mcp_ack_outbox').get() as { n: number }).n
+
+  const outboxSnapshot = (): Array<{ lease_id: string; attempts: number; next_attempt_at: number }> =>
+    handle.sqlite
+      .prepare('select lease_id, attempts, next_attempt_at from mcp_ack_outbox order by lease_id')
+      .all() as Array<{ lease_id: string; attempts: number; next_attempt_at: number }>
+
+  /** 当前 hold 集合，按 reason 排序，形如 `contract_revoked:explicit`。 */
+  const holds = (): string[] =>
+    service!
+      .diagnose()
+      .ackHolds.map((hold) => `${hold.reason}:${hold.release}`)
+      .sort()
+
+  async function waitFor(predicate: () => boolean, timeoutMs = 8_000, label = 'condition'): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) {
+        const rows = handle.sqlite
+          .prepare('select lease_id, attempts, next_attempt_at from mcp_ack_outbox')
+          .all()
+        throw new Error(
+          `timeout waiting for ${label}; rows=${JSON.stringify(rows)} completions=${gateway?.leaseCompletions.length ?? 'n/a'} rotations=${gateway?.rotations.length ?? 'n/a'} holds=${service?.diagnose().ackHolds.map((h) => h.reason).join('+')} link=${service?.status().linkState}`
+        )
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
+  async function enqueueAck(leaseId: string, proposalId: string): Promise<void> {
+    const { enqueueAckOutbox } = await import('../../src/main/database/repositories/ack-outbox')
+    enqueueAckOutbox(handle.db, { leaseId, proposalId, result: 'completed', operationStatus: 'executed' })
+  }
+
+  const realRegistrar = (): DeviceRegistrarFactory => () =>
+    createHttpDeviceRegistrar({ origin: gatewayUrl, userAccessToken: 'test-user-token' })
+
+  async function bootOnline(): Promise<void> {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+    service = makeService({ log: () => undefined })
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online', 8_000)
+  }
+
+  it('A. contract_revoked + 门禁关闭：解除前者不得带走后者', async () => {
+    await bootOnline()
+    await enqueueAck('lease-mh-a1', '11111111-1111-4111-8111-111111111111')
+    await enqueueAck('lease-mh-a2', '22222222-2222-4222-8222-222222222222')
+    const before = outboxSnapshot()
+
+    service!.revokeWriteContract()
+    expect(holds()).toEqual(['contract_revoked:explicit'])
+
+    // 撤回确认同时加了 `user` 暂停 ⇒ 这次 reconcile 会判 disabled 且 link 仍 online。
+    // 门禁失败与「撤回确认」是两个事实，各记一条。
+    await service!.reconcile()
+    expect(holds()).toEqual(['contract_revoked:explicit', 'gate_disabled:handshake'])
+
+    // 只解除契约：门禁那条必须还在，drain 仍被拦住。
+    expect(service!.acceptWriteContract().accepted).toBe(true)
+    expect(holds()).toEqual(['gate_disabled:handshake'])
+    await service!.drainAckOutbox()
+    expect(gateway!.leaseCompletions).toHaveLength(0)
+    expect(outboxSnapshot()).toEqual(before)
+
+    // 修好门禁 → 握手 → 此时才恢复。
+    await service!.enable()
+    await waitForStatus(service!, (s) => s.linkState === 'online', 10_000)
+    await waitFor(() => holds().length === 0, 8_000, 'all holds cleared')
+    await waitFor(() => countOutbox() === 0, 12_000, 'outbox drained after gate fixed')
+    expect(gateway!.leaseCompletions).toHaveLength(2)
+  }, 45_000)
+
+  it('B. signed_out + contract_revoked：依次解除，各自独立', async () => {
+    await bootOnline()
+    await enqueueAck('lease-mh-b1', '33333333-3333-4333-8333-333333333333')
+    const before = outboxSnapshot()
+
+    service!.revokeWriteContract()
+    await service!.prepareForSignOut()
+    expect(holds()).toEqual(['contract_revoked:explicit', 'signed_out:explicit'])
+
+    // 同账号登录：只解 signed_out。此时 gate 仍 disabled（`user` 暂停还在）且
+    // link 已是 idle，所以补记一条 reconcile_gate——同样是真实原因，不是残留。
+    currentUserId = USER
+    await service!.reconcile()
+    expect(holds()).toEqual(['contract_revoked:explicit', 'gate_disabled:handshake'])
+    await service!.drainAckOutbox()
+    expect(gateway!.leaseCompletions).toHaveLength(0)
+    expect(outboxSnapshot()).toEqual(before)
+
+    // 重新确认契约 → 只剩门禁那条；仍不能发。
+    expect(service!.acceptWriteContract().accepted).toBe(true)
+    expect(holds()).toEqual(['gate_disabled:handshake'])
+    await service!.drainAckOutbox()
+    expect(gateway!.leaseCompletions).toHaveLength(0)
+
+    // enable → 握手 → 清 gate hold → 恢复。
+    await service!.enable()
+    await waitForStatus(service!, (s) => s.linkState === 'online', 10_000)
+    await waitFor(() => countOutbox() === 0, 12_000, 'outbox drained after re-login and re-accept')
+    expect(holds()).toEqual([])
+    expect(gateway!.leaseCompletions).toHaveLength(1)
+  }, 45_000)
+
+  it('C. explicit 与 handshake 并存：握手只清 handshake', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice({ tokenExpiresAt: Date.now() - 1 })
+    await enableSwitch(paths)
+    gateway.holdRotations()
+
+    service = makeService({ registrar: realRegistrar(), log: () => undefined })
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online', 8_000)
+    await waitFor(() => gateway!.rotations.length === 1, 8_000, 'rotation in flight')
+
+    await enqueueAck('lease-mh-c1', '44444444-4444-4444-8444-444444444444')
+    const before = outboxSnapshot()
+
+    const signingOut = service.prepareForSignOut()
+    expect(holds()).toEqual(['sign_out_pending:explicit'])
+
+    // 叠加一个 handshake hold：用户关闭远程访问。
+    await service.disable()
+    expect(holds()).toEqual(['gate_disabled:handshake', 'sign_out_pending:explicit'])
+    await service.drainAckOutbox()
+    expect(gateway!.leaseCompletions).toHaveLength(0)
+
+    // 放行轮换 → 登出收尾：sign_out_pending 精确换手为 signed_out。
+    gateway.releaseRotations()
+    await signingOut
+    expect(holds()).toEqual(['gate_disabled:handshake', 'signed_out:explicit'])
+    expect(outboxSnapshot()).toEqual(before)
+
+    // 登录只解 signed_out，门禁那条留着。
+    currentUserId = USER
+    await service.reconcile()
+    expect(holds()).toEqual(['gate_disabled:handshake'])
+
+    // 开启 + 握手：此时集合里只有 handshake hold，握手应清干净。
+    expect(service!.acceptWriteContract().accepted).toBe(true)
+    await service!.enable()
+    await waitForStatus(service!, (s) => s.linkState === 'online', 10_000)
+    await waitFor(() => holds().length === 0, 8_000, 'handshake cleared the remaining hold')
+    await waitFor(() => countOutbox() === 0, 12_000, 'outbox drained at the end')
+    expect(gateway!.leaseCompletions).toHaveLength(1)
+  }, 60_000)
+
+  it('D. 两个 explicit 依次解除：任一残留都禁止出站', async () => {
+    await bootOnline()
+    await enqueueAck('lease-mh-d1', '66666666-6666-4666-8666-666666666666')
+    const before = outboxSnapshot()
+
+    service!.revokeWriteContract()
+    await service!.prepareForSignOut()
+    expect(holds()).toEqual(['contract_revoked:explicit', 'signed_out:explicit'])
+
+    // 第一步：只解 signed_out。contract_revoked 仍在。
+    currentUserId = USER
+    await service!.reconcile()
+    expect(holds()).toContain('contract_revoked:explicit')
+    expect(holds()).not.toContain('signed_out:explicit')
+    await service!.drainAckOutbox()
+    expect(gateway!.leaseCompletions).toHaveLength(0)
+
+    // 第二步：解 contract_revoked。此时 hold 集合只剩门禁那条，仍然不能发。
+    expect(service!.acceptWriteContract().accepted).toBe(true)
+    expect(holds()).not.toContain('contract_revoked:explicit')
+    await service!.drainAckOutbox()
+    expect(gateway!.leaseCompletions).toHaveLength(0)
+    expect(outboxSnapshot()).toEqual(before)
+
+    // 第三步：修好门禁 + 握手，才真正恢复。
+    await service!.enable()
+    await waitForStatus(service!, (s) => s.linkState === 'online', 10_000)
+    await waitFor(() => countOutbox() === 0, 12_000, 'outbox drained after both explicit holds cleared')
+    expect(holds()).toEqual([])
+    expect(gateway!.leaseCompletions).toHaveLength(1)
+  }, 45_000)
+
+  it('E. 同一原因重复 stop 幂等：一次 release 即可解除', async () => {
+    await bootOnline()
+    await enqueueAck('lease-mh-e1', '77777777-7777-4777-8777-777777777777')
+    const before = outboxSnapshot()
+
+    service!.revokeWriteContract()
+    service!.revokeWriteContract()
+    service!.revokeWriteContract()
+    expect(holds()).toEqual(['contract_revoked:explicit'])
+
+    expect(service!.acceptWriteContract().accepted).toBe(true)
+    expect(holds()).toEqual([])
+    await service!.drainAckOutbox()
+    expect(outboxSnapshot()).toEqual(before)
+
+    await service!.enable()
+    await waitForStatus(service!, (s) => s.linkState === 'online', 10_000)
+    await waitFor(() => countOutbox() === 0, 12_000, 'outbox drained after a single release')
+    expect(gateway!.leaseCompletions).toHaveLength(1)
+  }, 45_000)
+
+  it('F. explicit hold 存在时到达的握手不能解除它', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice({ tokenExpiresAt: Date.now() - 1 })
+    await enableSwitch(paths)
+    gateway.holdRotations()
+
+    const lines: string[] = []
+    service = makeService({ registrar: realRegistrar(), log: (line) => lines.push(line) })
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online', 8_000)
+    await waitFor(() => gateway!.rotations.length === 1, 8_000, 'rotation in flight')
+
+    await enqueueAck('lease-mh-f1', '88888888-8888-4888-8888-888888888888')
+    const before = outboxSnapshot()
+
+    const signingOut = service.prepareForSignOut()
+    expect(holds()).toEqual(['sign_out_pending:explicit'])
+
+    // 强制断连 → handleClose → scheduleReconnect → connect → 新握手 → hello_ok。
+    const connectionsBefore = gateway.connections
+    gateway.dropLiveConnections()
+    await waitFor(() => gateway!.connections > connectionsBefore, 15_000, 'reconnect after drop')
+    await waitFor(
+      () => lines.some((l) => l.includes('handshake kept the worker paused; holds=sign_out_pending(explicit)')),
+      15_000,
+      'handshake rejected by the explicit hold'
+    )
+
+    // 握手发生了，hold 没变，HTTP 没增加。
+    expect(holds()).toEqual(['sign_out_pending:explicit'])
+    expect(gateway!.leaseCompletions).toHaveLength(0)
+    expect(outboxSnapshot()).toEqual(before)
+
+    gateway.releaseRotations()
+    await signingOut
+    expect(holds()).toEqual(['signed_out:explicit'])
+  }, 60_000)
+
+  it('G. sign_out_pending → signed_out 原子换手，不存在空集瞬间', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice({ tokenExpiresAt: Date.now() - 1 })
+    await enableSwitch(paths)
+    gateway.holdRotations()
+
+    const lines: string[] = []
+    service = makeService({ registrar: realRegistrar(), log: (line) => lines.push(line) })
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online', 8_000)
+    await waitFor(() => gateway!.rotations.length === 1, 8_000, 'rotation in flight')
+
+    const signingOut = service.prepareForSignOut()
+    expect(holds()).toEqual(['sign_out_pending:explicit'])
+
+    gateway.releaseRotations()
+    await signingOut
+    expect(holds()).toEqual(['signed_out:explicit'])
+
+    // 原子性证据：先加后删。加 `signed_out` 的那行日志里，`sign_out_pending`
+    // 仍在集合中；随后才出现它的解除行。若顺序反过来，第一条日志会显示只有
+    // `signed_out`（或空集），那就是一个可观测的发送窗口。
+    expect(
+      lines.some(
+        (l) =>
+          l.includes('stopped (signed_out, release=explicit)') &&
+          l.includes('sign_out_pending(explicit),signed_out(explicit)')
+      )
+    ).toBe(true)
+    expect(lines.some((l) => l.includes('hold released (sign_out_pending); holds=signed_out(explicit)'))).toBe(true)
+
+    currentUserId = USER
+    await service.reconcile()
+    expect(holds()).toEqual([])
+    await waitForStatus(service, (s) => s.linkState === 'online', 10_000)
+  }, 60_000)
 })

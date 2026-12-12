@@ -542,6 +542,10 @@ describe('Renderer 拿不到任何用户凭证', () => {
       'switchPersistProblem',
       // R2K4 新增：只读暂停原因（user/session/security），不含任何凭据。
       'pauseReasons',
+      // P2-B2B-5.6.4：ACK 暂停原因（reason + release 枚举），同样只是只读标签。
+      // 它必须在这里登记——否则「状态契约多出字段」会失败，而这条断言正是
+      // 用来强制每个新诊断字段先证明自己不含凭据。
+      'ackHolds',
       'reconnectAttempt',
       'grants',
       'grantEpoch',
