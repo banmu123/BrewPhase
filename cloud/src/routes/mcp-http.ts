@@ -19,7 +19,9 @@ import {
   withBoundedBody,
 } from "../mcp-http/guards.js";
 import { createMcpHttpHandler } from "../mcp-http/handler.js";
-import { scopeForTool } from "../mcp-http/tools.js";
+import { evaluateRemoteWriteGate } from "../mcp-http/write-gate.js";
+import { readControlStatus } from "../mcp-leases/control.js";
+import { isRemoteWriteTool, scopeForTool } from "../mcp-http/tools.js";
 
 /**
  * `POST /mcp` —— Remote MCP Streamable HTTP 端点。
@@ -87,6 +89,56 @@ function missingScopeFromBoundedBody(
     if (!effectiveScopes.includes(required)) return required;
   }
   return null;
+}
+
+
+/**
+ * P2-B2B-5.3C：从已读取的有界正文里找出**写工具**的 `tools/call`。
+ *
+ * 与 `missingScopeFromBoundedBody` 同一套解析纪律：非法 JSON / 形状问题 /
+ * 未知工具一律 `null`，把分类权留给 SDK；只有「确定是写工具」才返回，
+ * 用于在派发前给出显式的 `WRITE_DISABLED`。
+ */
+function writeToolCallsFromBoundedBody(bytes: Uint8Array): Array<{ id: unknown; tool: string }> {
+  if (bytes.length === 0) return [];
+  let body: unknown;
+  try {
+    body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return [];
+  }
+  const messages = Array.isArray(body) ? body : [body];
+  const found: Array<{ id: unknown; tool: string }> = [];
+  for (const message of messages) {
+    if (typeof message !== "object" || message === null) continue;
+    const record = message as { id?: unknown; method?: unknown; params?: { name?: unknown } };
+    if (record.method !== "tools/call") continue;
+    const name = record.params?.name;
+    if (typeof name !== "string") continue;
+    if (!isRemoteWriteTool(name)) continue;
+    found.push({ id: record.id ?? null, tool: name });
+  }
+  return found;
+}
+
+/**
+ * 显式的 `WRITE_DISABLED` 响应（JSON-RPC，不是 HTTP 403）。
+ *
+ * 为什么不是让 SDK 报 `-32602 Tool not found`：写工具在关闭态**不注册**，
+ * 那会把「被策略关闭」伪装成「不存在」。这里在派发前拦下，给出稳定错误码，
+ * 客户端可以据此区分「工具不存在」与「写入被关闭」。
+ */
+function writeDisabledResponse(calls: Array<{ id: unknown; tool: string }>, batch: boolean): Response {
+  const one = (call: { id: unknown; tool: string }) => ({
+    jsonrpc: "2.0",
+    id: call.id,
+    error: { code: -32003, message: "WRITE_DISABLED", data: { tool: call.tool } },
+  });
+  const payload = batch ? calls.map(one) : one(calls[0] as { id: unknown; tool: string });
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 function unauthorized(c: Context, challenge: string): Response {
@@ -223,6 +275,23 @@ export function routeMcpHttp(app: AppHono, ctx: AppContext): void {
     const missingScope = missingScopeFromBoundedBody(read.bytes, outcome.auth.effectiveScopes);
     if (missingScope !== null) {
       return forbidden(c, challengeInsufficientScope(missingScope, resource));
+    }
+
+    // ---- 7b. 写工具预检（P2-B2B-5.3C）：DRAINING/DISABLED 一律显式 WRITE_DISABLED ----
+    const writeCalls = writeToolCallsFromBoundedBody(read.bytes);
+    if (writeCalls.length > 0) {
+      const envEnabled = evaluateRemoteWriteGate({
+        NODE_ENV: ctx.env.nodeEnv,
+        BASE_URL: ctx.env.baseUrl,
+        BREWPHASE_REMOTE_WRITE_ENABLE: ctx.env.remoteWriteEnable,
+        BREWPHASE_DEPLOYMENT_KIND: ctx.env.deploymentKind,
+        BREWPHASE_STAGING_BASE_URL: ctx.env.stagingBaseUrl,
+        BREWPHASE_REMOTE_WRITE_KILL_SWITCH: ctx.env.remoteWriteKillSwitch,
+      }).enabled;
+      const controlStatus = envEnabled ? await readControlStatus(ctx) : "disabled";
+      if (!envEnabled || controlStatus !== "enabled") {
+        return writeDisabledResponse(writeCalls, writeCalls.length > 1);
+      }
     }
 
     // ---- 8. 有界正文重建 Request → SDK（协议 / 时代 / 传输层响应全部由它产出）----

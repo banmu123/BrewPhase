@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { loadDesktopToolDefinitions, type DesktopToolDefinition } from "../helpers/desktop-tools.js";
-import { REMOTE_TOOLS, scopeForTool } from "../../src/mcp-http/tools.js";
+import { REMOTE_TOOLS, REMOTE_WRITE_TOOLS, REMOTE_STATUS_TOOLS, scopeForTool } from "../../src/mcp-http/tools.js";
 import { MCP_SCOPES } from "../../src/mcp-oauth/constants.js";
 
 /**
@@ -119,5 +119,52 @@ describe("Cloud / Desktop 八个工具深度一致", () => {
     expect(tool.description).toContain("relationship edges");
     // 读工具不得被描述成能审核、确认或修改关系（远程面没有这类工具）。
     expect(tool.description).not.toMatch(/confirm|approve|review|moderat|verif|edit|modify/i);
+  });
+});
+
+/**
+ * P2-B2B-5.5A：撤销语义必须出现在 **MCP 客户端实际读到的地方**。
+ *
+ * 只改 UI 不算——AI 客户端决策依据是 tools/list 里的 description。这组断言
+ * 钉住三件事：写工具说明了两步确认与 Lease、说明「过期/超时/ACK 丢失不等于
+ * 失败」、并且明确禁止因 Lease 过期而重建同一业务操作。
+ */
+describe("写工具的撤销语义（P2-B2B-5.5A）", () => {
+  const writeTools = REMOTE_WRITE_TOOLS;
+
+  it("三个写工具都说明了 Lease 与两步确认", () => {
+    for (const tool of writeTools) {
+      expect(tool.description, tool.name).toMatch(/two-step approval/);
+      expect(tool.description, tool.name).toMatch(/execution lease/);
+    }
+  });
+
+  it("三个写工具都说明「过期/超时/ACK 丢失 ≠ 失败，且可能仍会提交」", () => {
+    for (const tool of writeTools) {
+      expect(tool.description, tool.name).toMatch(/does NOT mean/);
+      expect(tool.description, tool.name).toMatch(/may still commit/);
+    }
+  });
+
+  it("三个写工具都禁止因 Lease 过期而自动重建同一操作", () => {
+    for (const tool of writeTools) {
+      expect(tool.description, tool.name).toMatch(/get_write_status first/);
+      expect(tool.description, tool.name).toMatch(/Do not/);
+    }
+  });
+
+  it("get_write_status 区分 Proposal 与 Lease，并给出 outcome_unknown 的四个字段", () => {
+    const tool = REMOTE_STATUS_TOOLS.find((t) => t.name === "get_write_status");
+    expect(tool).toBeDefined();
+    const d = tool!.description;
+    expect(d).toContain("proposal state, not the lease state");
+    expect(d).toContain("does not mean the write failed");
+    expect(d).toContain("ok:true");
+    expect(d).toContain("may_have_committed:true");
+    expect(d).toContain("retryable:false");
+    expect(d).toContain("next_action:verify_business_state");
+    // 不得出现 exactly-once 之类的强承诺
+    expect(d.toLowerCase()).not.toContain("exactly-once");
+    expect(d.toLowerCase()).not.toContain("exactly once");
   });
 });

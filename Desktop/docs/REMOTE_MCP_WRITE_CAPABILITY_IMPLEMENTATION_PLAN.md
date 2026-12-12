@@ -5,16 +5,25 @@
 
 ---
 
-## 阶段总览
+## 阶段总览（R2K14 幂等复核后重排）
 
 | 阶段 | 目标 | 是否可独立上线 | 预计涉及面 |
 |---|---|---|---|
-| P0 | 权限边界与常量放开（只放行，不加业务） | 否（放行即有写，必须与 P1/P2 同批） | 4 个常量文件 + 测试 |
-| P1 | Records 三个写工具 + 确认卡 | 否（依赖 P0、P2） | 工具注册、handlers、UI 确认组件 |
-| P2 | 幂等与超时硬化 | 否 | request-handler、tool-executor、mcp_idempotency |
+| **P0** | **跨重试幂等方案与安全边界冻结（纯文档，不改码）** | — | 本设计稿 + 审计稿 |
+| **P1** | **持久幂等 + 事务原子性 + 故障恢复**（先于任何写工具）——**基础设施已落地（migration 21）** | 否 | operation 表、仓储、事务编排、启动扫描 |
+| P2 | 权限常量放开 + 确认机制 + Records 三工具 | 否（依赖 P1） | 4 个常量文件、确认卡、handlers |
 | P3 | Canvas 五个写工具 + 配额 | 是 | 工具注册、CanvasService、配额 |
 | P4 | 三客户端兼容验证 | 是 | 无代码，纯验收 |
-| P5 | 自动批准策略 / Work Context / Journey | 待决策 | 设置页 + 策略引擎 |
+| P5 | 自动批准策略（默认关闭）/ Work Context / Journey | 待决策 | 设置页 + 策略引擎 |
+
+### 与上一版的关键差异及依据
+
+| 变更 | 依据 |
+|---|---|
+| 原 P0（权限放开）降级并入 P2 | 放开权限之前必须先有幂等，否则一上线就有"重试写入重复数据"的真实风险 |
+| 原 P2（幂等）提升为 P1 并前置 | `request-router.ts:119-131` 显示业务写与幂等落表非原子；Remote 路径根本不写幂等表（`request-handler.ts:347`） |
+| 新增「operation 表 + 事务」为 P1 交付物 | 三个根因：delivery_id 每次新生成、缓存不持久、写入与幂等非原子 |
+| P2 明确"确认状态与幂等状态分离" | 确认只在进程内；幂等元数据必须持久化（见设计稿 §7） |
 
 ---
 
@@ -189,3 +198,119 @@ P0（空放行 + 契约测试）
 ```
 
 每个阶段结束都必须跑一遍只读回归（R2K13 的六表哈希对比），确认写能力没有破坏只读语义。
+
+
+---
+
+## 幂等验收标准（P1 门槛，来自幂等设计稿 §12）
+
+| 场景 | 通过标准 |
+|---|---|
+| 写成功但响应丢失后重试 | `records` 行数只 +1，第二次返回首次结果 |
+| 重试带来新 `delivery_id` | 仍能按 operation/digest 识别（120s 窗口内） |
+| 确认后执行中崩溃 | 事务回滚，重试后仍只 +1 |
+| 两个相同请求并发 | 串行化，只 +1 |
+| 同 key 异参数 | `IDEMPOTENCY_KEY_REUSE`，零写入 |
+| 用户主动再存同 URL（超窗口） | 允许新增（不得被去重拦截） |
+
+**未满足以上任一项，P2 不得开始。**
+
+
+---
+
+## P1 冻结后的执行细则（与幂等设计稿一致）
+
+### 顺序（不可调换）
+
+1. **Migration**：新增 `mcp_write_operations`（纯新增表，不动既有表）；
+2. **事务改造**：把 `recordIdempotency` 从 handler 之后移入事务（先改 Local 路径）；
+3. **写入编排**：operation 状态机 + 条件更新（`UPDATE ... WHERE status='approved'`）；
+4. **启动扫描**：只处理 `pending_approval`/`approved`（TTL 置 expired）；持久 `executing` 视为实现偏离，告警不自动失败；
+5. **故障注入**：覆盖设计稿 §8 的第 3–7 项；
+6. 上述全部通过后，**才允许** P2 接确认卡与三个工具。
+
+### 事务实现约束（已核实的能力）
+
+| 约束 | 依据 |
+|---|---|
+| 单 `better-sqlite3` 连接，Service 与仓储共用 | `database/client.ts:26`、`record-service.ts:142` |
+| WAL + `busy_timeout=5000` | `client.ts:27-31` |
+| 写事务用 `BEGIN IMMEDIATE` | 避免读后升级写锁 |
+| 仓储层 `db.transaction` 在已有事务内应为 SAVEPOINT | 需单测确认 drizzle better-sqlite3 行为 |
+
+### P1 不包含
+
+- 不注册任何写工具（`REMOTE_TOOLS` 仍为 8）；
+- 不新增 Scope；
+- 不改确认 UI；
+- 不动 Cloud。
+
+### P1 完成判据
+
+| 项 | 判据 |
+|---|---|
+| 原子性 | 提交前注入异常 → `records` 行数不变 |
+| 单次执行 | 同 proposal 并发确认 → 仅 1 行业务数据 |
+| 崩溃恢复 | 提交后崩溃 + 重启重试 → 返回首次结果 |
+| 回归 | 原 8 只读工具行为不变（R2K13 六表哈希基线） |
+
+
+---
+
+## P1 前置校验结论（见 `REMOTE_MCP_WRITE_P1_PREIMPLEMENTATION_CHECKLIST.md`）
+
+| 结论 | 值 |
+|---|---|
+| 事务原子性 | **具备**（单连接 + WAL；嵌套已实测降级为 SAVEPOINT，外层回滚带走内层） |
+| 并发抢占 | **可落在 SQL 层**（条件更新 changes=1/0 已实测） |
+| `executing` 崩溃残留 | **不会**（事务内写）→ 启动扫描不得无条件置 failed |
+| Remote L1 | **NOT IMPLEMENTED**（Remote 从不写幂等表）→ P1 只做 L2 |
+| Migration | 1 张新表 `mcp_write_operations`，纯新增 |
+| 故障注入测试 | 未实现 → P1 的验收项 |
+
+**P1 READY FOR IMPLEMENTATION**（范围：Migration + 事务改造 + operation 表；不含写工具上线）。
+
+---
+
+## P1 基础设施实施结果（已完成）
+
+| 交付物 | 落地 |
+|---|---|
+| Migration | **21 `mcp-write-operations`**（`proposal_id` 主键 + CHECK 8 态 + 两索引，纯新增） |
+| 仓储 | `database/repositories/mcp-write-operations.ts`（create/get/approve/reject/expire/claim/succeed/fail/outcomeUnknown + 过期与中断查询） |
+| 事务编排 | `application/mcp-tools/write-operation-runner.ts`（`BEGIN IMMEDIATE`，抢占/执行/落结果同一事务） |
+| 启动扫描 | `recoverInterruptedWriteOperations`（只过期 pending/approved；持久 executing → outcome_unknown 告警） |
+| 测试 | `tests/integration/mcp-write-operations.test.ts` **23 项通过**；全量 **2354 passed / 6 skipped / 0 failed** |
+
+**状态：`P1 FOUNDATION IMPLEMENTED`**。仍然：`REMOTE_TOOLS` 8 个只读、`REMOTE_SCOPES` 未变、
+Cloud `allowed_tools` 未动、consent 文案未动、无 Migration 之外的 Cloud 改动。
+
+### 与计划的偏离（需在 P2 前确认）
+
+原 P1 第 2 步「把 `recordIdempotency` 移进事务（先改 Local 路径）」**本轮未做**：
+它改变 17 个 Local 写工具的事务边界，属于行为变更而非基础设施。Local 现有语义已用
+回归测试锁定（同 key 同摘要回读、异摘要不覆盖、跨工具区分），搬迁建议单列 P1.1。
+
+
+---
+
+## P2-A 实施结果（已完成，权限仍关闭）
+
+| 交付物 | 落地 |
+|---|---|
+| 提案生命周期 | `RemoteWriteService`（propose / list / confirm / reject / recoverOnStartup） |
+| 确认 UI | `renderer/features/remote-write/RemoteWriteApproval.tsx` + 两种语言文案 |
+| IPC | `remote-write:list / confirm / reject`（**没有 propose**） |
+| 三个工具 | `create_record` / `update_record` / `create_tag`，复用 `TOOL_HANDLERS` |
+| 事务 | 全部经 P1 `runClaimedWriteOperation`（BEGIN IMMEDIATE + 条件抢占） |
+| 测试 | `remote-write-service.test.ts` **35 项通过**；全量 **2389 passed / 6 skipped** |
+
+**`REMOTE WRITE PERMISSION: CLOSED`**：`REMOTE_TOOLS` 仍 8 个只读、
+`REMOTE_SCOPES` 仍 4 个只读、Cloud `allowed_tools` 未动、consent 文案未动。
+
+### P2-B 才做的事（未开始）
+
+1. Cloud `allowed_tools` 增三个写工具 + consent 页写入分区文案；
+2. Desktop `REMOTE_TOOLS` / `REMOTE_SCOPES` / `LOCAL_ALLOWED_REMOTE_SCOPES` 增写权限；
+3. 远程请求 → `RemoteWriteService.propose()` 的接线（含 grant 校验来源）；
+4. 真实客户端（Claude / Grok / ChatGPT）端到端验收。

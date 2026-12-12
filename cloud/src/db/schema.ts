@@ -307,6 +307,8 @@ export const mcpGrants = pgTable(
      * 排障时可直接读——0 会被误认为「未初始化」。
      */
     epoch: integer("epoch").notNull().default(1),
+    /** P2-B2B-5.3B：撤销的三态。revoked_at 记录「撤销开始」，不是「已完成」。 */
+    status: text("status").notNull().default("active"),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),
@@ -321,7 +323,76 @@ export const mcpGrants = pgTable(
     // epoch 从 1 起算。约束放在库里而不是只放应用层：这是协议语义
     // （「版本号」），不是一个可以被任意写入的计数器。
     check("mcp_grants_epoch_check", sql`${t.epoch} >= 1`),
+    check("mcp_grants_status_check", sql`${t.status} in ('active','revoking','revoked')`),
   ],
+);
+
+/**
+ * P2-B2B-5.3B：在线执行授权。
+ *
+ * 一条 Lease = 一次被批准的具体写操作；状态全部落在 PostgreSQL，
+ * 因此 Cloud 重启不会忘记在途授权，撤销排空也能以库为准。
+ */
+/**
+ * P2-B2B-5.3C：Kill Switch 的持久化状态（单行、全局）。
+ *
+ * 为什么不是进程内布尔：Cloud 会重启、会多进程；「已经停止签发」这个事实
+ * 必须与 Lease 同库，否则重启后 DRAINING 会被当成 ENABLED。
+ */
+export const mcpRemoteWriteControl = pgTable(
+  "mcp_remote_write_control",
+  {
+    scope: text("scope").primaryKey(),
+    status: text("status").notNull().default("enabled"),
+    generation: integer("generation").notNull().default(1),
+    activatedAtMs: bigint("activated_at_ms", { mode: "number" }),
+    drainedAtMs: bigint("drained_at_ms", { mode: "number" }),
+    reason: text("reason"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check("mcp_remote_write_control_status_check", sql`${t.status} in ('enabled','draining','disabled')`),
+    check("mcp_remote_write_control_generation_check", sql`${t.generation} >= 1`),
+  ],
+);
+
+export const mcpExecutionLeases = pgTable(
+  "mcp_execution_leases",
+  {
+    leaseId: uuid("lease_id").primaryKey().defaultRandom(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => mcpGrants.id, { onDelete: "cascade" }),
+    clientId: text("client_id").notNull(),
+    deviceId: uuid("device_id")
+      .notNull()
+      .references(() => mcpDevices.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    proposalId: text("proposal_id").notNull(),
+    toolName: text("tool_name").notNull(),
+    paramsDigest: text("params_digest").notNull(),
+    grantEpoch: integer("grant_epoch").notNull(),
+    /** issued | completed | aborted | expired */
+    status: text("status").notNull().default("issued"),
+    issuedAtMs: bigint("issued_at_ms", { mode: "number" }).notNull(),
+    expiresAtMs: bigint("expires_at_ms", { mode: "number" }).notNull(),
+    completedAtMs: bigint("completed_at_ms", { mode: "number" }),
+    result: text("result"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow()
+  },
+  (t) => [
+    uniqueIndex("mcp_leases_proposal_active_uq")
+      .on(t.proposalId)
+      .where(sql`${t.status} = 'issued'`),
+    index("mcp_leases_grant_status_idx").on(t.grantId, t.status),
+    check("mcp_leases_status_check", sql`${t.status} in ('issued','completed','aborted','expired')`)
+  ]
 );
 
 // ---------------------------------------------------------------------------

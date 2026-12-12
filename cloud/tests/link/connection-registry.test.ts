@@ -16,6 +16,8 @@ function entry(overrides: Partial<Parameters<ReturnType<typeof createMemoryConne
     connectionId: "c1",
     instanceId: "gw_test",
     serviceable: true,
+    // P2-B2B-3.2：`write.v1` 是写派发的前提；这里给全量能力，避免每个用例重复。
+    capabilities: ["tools.call", "cancel", "drain", "write.v1"],
     ...overrides,
   };
 }

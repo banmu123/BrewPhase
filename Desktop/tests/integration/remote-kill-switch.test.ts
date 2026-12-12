@@ -217,10 +217,27 @@ async function seedDevice(): Promise<void> {
   expect(saved.ok).toBe(true)
 }
 
-/** 打开开关（等价于用户上次已经在设置页里启用过）。 */
+/**
+ * 打开开关（等价于用户上次已经在设置页里启用过）。
+ *
+ * P2-B2B-5.5A：同时写入当前版本的撤销契约确认——`enable()` 现在要求它。
+ * 这一组用例考的是开关与落盘，不是确认流程（确认见 remote-service 的
+ * 「撤销契约确认门禁」与 device-identity 的单测）。
+ */
 async function writeEnabledState(enabled: boolean): Promise<void> {
   const { writeRemoteState } = await import('../../src/main/remote/device-identity')
-  writeRemoteState(deviceStorePaths(dir), { version: 3, autoConnect: enabled, pauseReasons: [], cloudOrigin: 'https://cloud.test' })
+  const { REMOTE_WRITE_CONTRACT_VERSION } = await import('../../src/shared/contracts/remote-write')
+  writeRemoteState(deviceStorePaths(dir), {
+    version: 3,
+    autoConnect: enabled,
+    pauseReasons: [],
+    cloudOrigin: 'https://cloud.test',
+    writeContract: {
+      version: REMOTE_WRITE_CONTRACT_VERSION,
+      acceptedAtMs: Date.now(),
+      userId: USER
+    }
+  })
 }
 
 function helloOkFrame(): string {
@@ -268,9 +285,21 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
   }
 }
 
+/**
+ * P2-B2B-5.5A：显式启用。
+ *
+ * `enable()` 现在要求当前账户已确认当前版本的撤销契约。这一组用例的焦点是
+ * 开关与连接状态机，所以统一在这里补上确认（走真实的落盘路径），而不是把
+ * 13 个调用点各自改写。
+ */
+async function enableWithAck(): ReturnType<NonNullable<typeof service>['enable']> {
+  service!.acceptWriteContract()
+  return service!.enable()
+}
+
 /** 开启 → 建 socket → 握手 → online。 */
 async function goOnline(): Promise<ControlledSocket> {
-  await service!.enable()
+  await enableWithAck()
   const socket = harness.latest()
   socket.open()
   socket.deliver(helloOkFrame())
@@ -324,7 +353,7 @@ describe('P2-A 开关的单一权威与 fail-closed', () => {
     expect(service.status().stateProblem).toBe('corrupt')
 
     // 用户重新开启：写回一份合法 state.json，启动时的诊断不再成立。
-    const status = await service.enable()
+    const status = await enableWithAck()
     expect(status.enabled).toBe(true)
     expect(status.stateProblem).toBe('none')
     expect(status.switchPersistProblem).toBe('none')
@@ -366,7 +395,7 @@ describe('P2-A 开关的单一权威与 fail-closed', () => {
 
     // 反过来：一旦用户显式开启（IPC 是唯一入口），主进程照常建连——
     // 说明决策权在主进程的 enabled，而不在这个可见性常量。
-    await service.enable()
+    await enableWithAck()
     expect(harness.sockets).toHaveLength(1)
     expect(service.status().enabled).toBe(true)
   })
@@ -455,7 +484,7 @@ describe('P2-B 关闭必须真正断开', () => {
     service = makeService()
     await service.start()
 
-    await service.enable()
+    await enableWithAck()
     const socket = harness.latest()
     expect(socket.readyState).toBe(0)
     const lateOpen = socket.onopen
@@ -517,7 +546,7 @@ describe('P2-D 重新开启与快速切换', () => {
     await goOnline()
     await service.disable()
 
-    await service.enable()
+    await enableWithAck()
     const socket = harness.latest()
     expect(harness.sockets).toHaveLength(2)
     socket.open()
@@ -535,7 +564,7 @@ describe('P2-D 重新开启与快速切换', () => {
 
     const first = await goOnline()
     await service.disable()
-    await service.enable()
+    await enableWithAck()
 
     const second = harness.latest()
     expect(second).not.toBe(first)
@@ -557,7 +586,7 @@ describe('P2-D 重新开启与快速切换', () => {
     // disable() 在返回前会 `await` 在途配对收尾。这段等待期间用户可以再次
     // 点开启：那次收尾绝不能把新连接的状态按回 idle（socket 会一直开着）。
     const pendingDisable = service.disable()
-    await service.enable()
+    await enableWithAck()
 
     expect(service.status().enabled).toBe(true)
     expect(service.status().linkState).toBe('connecting')
@@ -593,6 +622,10 @@ describe('开关落盘失败：本机一律 fail-closed', () => {
     await service.start()
     expect(harness.sockets).toHaveLength(0)
 
+    // P2-B2B-5.5A：确认必须**先**在可写状态下完成——否则 enable() 会先被
+    // 确认门禁拒绝（那也是一条 fail-closed，但测不到「落盘失败」这一条）。
+    // 这里刻意不复用 enableWithAck()：它会在目录已被破坏之后再补确认。
+    expect(service.acceptWriteContract().accepted).toBe(true)
     breakStateDirectory()
     const status = await service.enable()
 
@@ -652,7 +685,7 @@ describe('Local MCP 与远程开关解耦', () => {
     await service.start()
     await goOnline()
     await service.disable()
-    await service.enable()
+    await enableWithAck()
 
     expect([...REMOTE_TOOLS].sort()).toEqual(before)
     expect(REMOTE_TOOLS).toHaveLength(8)
@@ -693,7 +726,7 @@ describe('R2K2 Stage A：停止类写盘失败必须 fail-closed', () => {
     }
 
     // 4) 文件系统恢复后，必须通过**明确的用户操作**才能重连
-    await service.enable()
+    await enableWithAck()
     const reopened = harness.latest()
     reopened.open()
     reopened.deliver(helloOkFrame())
@@ -757,7 +790,7 @@ describe('R2K4 Stage A：enterBlocked 与连接意愿写盘失败', () => {
     }
 
     // 普通恢复不能绕过 blocked：needsReauth 仍然拦着
-    await service.enable()
+    await enableWithAck()
     expect(service.status().linkState).toBe('blocked')
     expect(service.status().needsReauth).toBe(true)
     expect(harness.sockets.length).toBeGreaterThanOrEqual(1)
@@ -773,7 +806,7 @@ describe('R2K4 Stage A：enterBlocked 与连接意愿写盘失败', () => {
 
     chmodSync(deviceStorePaths(dir).dir, 0o500)
     try {
-      const status = await service.enable()
+      const status = await enableWithAck()
       // fail-closed：意愿没有可靠落盘 → 不允许连接，且整体回滚
       expect(status.enabled).toBe(false)
       expect(status.linkState).toBe('idle')
@@ -787,7 +820,7 @@ describe('R2K4 Stage A：enterBlocked 与连接意愿写盘失败', () => {
     }
 
     // 文件系统恢复后：明确操作可以重新设置意愿
-    const ok = await service.enable()
+    const ok = await enableWithAck()
     expect(ok.enabled).toBe(true)
     expect(readRemoteState(deviceStorePaths(dir)).autoConnect).toBe(true)
   })

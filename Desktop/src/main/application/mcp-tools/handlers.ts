@@ -40,6 +40,11 @@ export type HandlerResult = {
   data: unknown
   entityType?: string
   entityId?: string
+  /**
+   * 业务结果类型（P2-B2B-4.2）。只有**确实能区分**新建与复用既有实体的工具
+   * 才给值（目前是 create_tag）；其余工具留空，绝不填一个猜测值。
+   */
+  resultKind?: 'created' | 'existing_reused'
 }
 
 export type ToolHandler = (
@@ -104,11 +109,13 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
   },
 
   create_tag: (services, params) => {
-    const tag = services.records.createTagForMcp(params.name as string)
+    const { tag, outcome } = services.records.createTagForMcpWithOutcome(params.name as string)
     return {
-      data: { tag_id: tag.id, name: tag.name, created_at: tag.createdAt },
+      // result_kind 同时进 data（供本地调用方）与提案结果（供 get_write_status）。
+      data: { tag_id: tag.id, name: tag.name, created_at: tag.createdAt, result_kind: outcome },
       entityType: 'tag',
-      entityId: tag.id
+      entityId: tag.id,
+      resultKind: outcome
     }
   },
 

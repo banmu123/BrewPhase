@@ -24,6 +24,12 @@ export function makeTestEnv(overrides: TestEnvOverrides = {}): Env {
     port: 3999,
     baseUrl: "http://127.0.0.1:3999",
     databaseUrl: TEST_DATABASE_URL,
+    // P2-B2B-3：默认关闭写能力（测试 helper 不意外开写）。
+    remoteWriteEnable: undefined,
+    deploymentKind: undefined,
+    stagingBaseUrl: undefined,
+    remoteWriteKillSwitch: undefined,
+    operatorToken: undefined,
 
     googleClientId: "test-google-client-id",
     googleClientSecret: "test-google-client-secret",

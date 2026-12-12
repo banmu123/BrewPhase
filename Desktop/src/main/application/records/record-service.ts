@@ -18,6 +18,7 @@ import type { Db } from '../../database/client'
 import {
   createRecord,
   createTag,
+  createTagWithOutcome,
   deleteRecord,
   getRecord,
   listRecords,
@@ -393,12 +394,26 @@ export class RecordService {
   }
 
   createTagForMcp(name: string): RecordTag {
+    return this.createTagForMcpWithOutcome(name).tag
+  }
+
+  /**
+   * 与 `createTagForMcp` 同一条写入路径，额外返回「是否真的新建」。
+   *
+   * 结果直接来自仓储判定（同名命中即复用），供 MCP 写提案把
+   * `created` / `existing_reused` 落进提案结果——AI 否则无法区分
+   * 「我新建了标签」与「我指向了既有标签」。
+   */
+  createTagForMcpWithOutcome(name: string): {
+    tag: RecordTag
+    outcome: 'created' | 'existing_reused'
+  } {
     const trimmed = name.trim()
     if (!trimmed) throw new ApplicationError('VALIDATION_ERROR', 'tag name must not be empty')
     if (trimmed.length > 40) throw new ApplicationError('VALIDATION_ERROR', 'tag name is limited to 40 characters')
-    const tag = createTag(this.db, this.deviceId, trimmed)
+    const { tag, created } = createTagWithOutcome(this.db, this.deviceId, trimmed)
     this.events.emit('records')
-    return tag
+    return { tag, outcome: created ? 'created' : 'existing_reused' }
   }
 
   /** 标签必须全部存在——外键会在事务里报 SQLITE_CONSTRAINT，那太晚也太丑。 */

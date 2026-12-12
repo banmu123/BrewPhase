@@ -177,6 +177,8 @@ export interface ForwarderDeps {
   logger: Logger;
   /** `gatewayResource(env.baseUrl)`，用于 grant 的 resource 绑定校验。 */
   resource: string;
+  /** P2-B2B-3：写能力开关（默认 false，未传即关闭）。 */
+  writeEnabled?: boolean;
   registry: ConnectionRegistry;
   /** 写出一帧。返回 false 表示连接已不可写（已关闭 / 正在关闭）。 */
   send(connectionId: string, text: string): boolean;
@@ -994,6 +996,7 @@ export function createForwarder(deps: ForwarderDeps): Forwarder {
       tool: input.tool,
       expectedResource: deps.resource,
       connection,
+      writeEnabled: deps.writeEnabled ?? false,
       now: new Date(now()),
     });
     if (!admission.ok) {

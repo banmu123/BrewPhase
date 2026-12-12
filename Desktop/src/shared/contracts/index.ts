@@ -11,6 +11,14 @@ import type {
 } from './entities/coffee'
 import type { WorkContextStudioItem } from './work-context'
 import type {
+  RemoteWriteDecision,
+  RemoteWriteInvalidatedEvent,
+  RemoteWriteFinishedNotice,
+  RemoteWriteControlResult,
+  RemoteWriteContractState,
+  RemoteWriteProposal
+} from './remote-write'
+import type {
   AgentApplyOutcome,
   AgentConfigPlan,
   AgentDetection,
@@ -581,6 +589,51 @@ export interface RendererApi {
     unbind: () => Promise<RemoteStatus>
     diagnose: () => Promise<RemoteDiagnosis>
     onChanged: (listener: (status: RemoteStatus) => void) => () => void
+  }
+  /**
+   * Remote 写入提案（P2-A）。
+   *
+   * 只有「看 / 确认 / 拒绝」三件事，**没有 propose**：提案只能由 Cloud
+   * 转发的远程写入请求产生，渲染层造不出来。`confirm` 也只传 proposalId，
+   * 待写入内容留在主进程内存，界面改不了。
+   */
+  remoteWrite: {
+    list: () => Promise<RemoteWriteProposal[]>
+    /**
+     * 最近结束（终态）的提案摘要（P2-B2B-4.3）。
+     *
+     * 只读、无参数、不含 payload。失败卡片要靠它切成终态，重载后也要能恢复；
+     * 不能用「list() 里没了」代替——那正好是这一轮要修的缺陷。
+     */
+    listRecent: () => Promise<RemoteWriteFinishedNotice[]>
+    /**
+     * 只读控制面状态（P2-B2B-5.3C.1）：ENABLED / DRAINING / DISABLED / UNKNOWN。
+     * 失败时返回结构化原因，界面据此显示 UNKNOWN，绝不推断为“已关闭”。
+     */
+    control: () => Promise<RemoteWriteControlResult>
+    /**
+     * 撤销语义知情确认的当前状态（P2-B2B-5.5A）。
+     *
+     * 这是一个**和 RemoteStatus 无关**的只读投影：确认只决定「能否开启远程
+     * 访问」，不影响连接状态机。`accepted=false` 时界面必须给出确认入口，
+     * 而不是把开关当成可以点。
+     */
+    contract: () => Promise<RemoteWriteContractState>
+    /** 用户主动确认当前版本；返回写盘后的真实状态（写盘失败则仍为未确认）。 */
+    acceptContract: () => Promise<RemoteWriteContractState>
+    /** 撤回确认：清记录并把远程访问暂停（fail-closed）。 */
+    revokeContract: () => Promise<RemoteWriteContractState>
+    confirm: (proposalId: string) => Promise<RemoteWriteDecision>
+    reject: (proposalId: string) => Promise<RemoteWriteDecision>
+    onProposal: (listener: (proposal: RemoteWriteProposal) => void) => () => void
+    /**
+     * 提案失效推送（P2-B2B-3.2）。
+     *
+     * 失效来源：Cloud 关闭远程写入、Grant 撤销、设备撤销、账号切换。渲染层
+     * 收到后必须立刻锁死确认按钮并显示原因——**不**以「下次 list() 里没了」
+     * 代替，那样用户会把「被作废」误读成「已经写入」。
+     */
+    onInvalidated: (listener: (event: RemoteWriteInvalidatedEvent) => void) => () => void
   }
   /**
    * 内置浏览器。

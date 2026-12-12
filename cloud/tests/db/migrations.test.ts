@@ -460,13 +460,14 @@ describe("Phase 1.2B.1 migration (mcp_grants.epoch)", () => {
       expect(await snapshotColumns(handle, "mcp_devices")).toEqual(devicesBefore);
 
       const grantsAfter = await snapshotColumns(handle, "mcp_grants");
-      // 只多一列，且正是 epoch。
-      expect(grantsAfter).toHaveLength(grantsBefore.length + 1);
+      // P2-B2B-5.3B：0002 加 epoch，0007 加撤销状态列 status，共两列。
+      expect(grantsAfter).toHaveLength(grantsBefore.length + 2);
       const added = grantsAfter.filter((col) => !grantsBefore.includes(col));
-      expect(added).toHaveLength(1);
-      expect(added[0]).toContain("epoch|integer|NO|1");
+      expect(added).toHaveLength(2);
+      expect(added.some((col) => col.includes("epoch|integer|NO|1"))).toBe(true);
+      expect(added.some((col) => col.startsWith("status|"))).toBe(true);
       // 原有列逐字不变（顺序无关：snapshotColumns 已按列名排序）。
-      expect(grantsAfter.filter((col) => col.includes("epoch") === false)).toEqual(grantsBefore);
+      expect(grantsAfter.filter((col) => !added.includes(col))).toEqual(grantsBefore);
     } finally {
       await handle.close();
       rmSync(partialDir, { recursive: true, force: true });

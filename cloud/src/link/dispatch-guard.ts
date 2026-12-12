@@ -4,11 +4,18 @@ import { mcpDevices, mcpGrants } from "../db/schema.js";
 import type { ConnectionInfo } from "./connection-registry.js";
 import {
   filterScopes,
-  isRemoteTool,
   isRetryableRemoteError,
-  scopeForTool,
   type RemoteErrorCode,
 } from "./schemas.js";
+/**
+ * P2-B2B-3：工具名/scope 判定改用 mcp-http/tools.ts 的统一注册表
+ * （8 只读 + 3 写），避免 WSS 层与 MCP 层出现两套不一致的白名单。
+ */
+import {
+  isRemoteTool,
+  isRemoteWriteTool,
+  scopeForTool,
+} from "../mcp-http/tools.js";
 
 /**
  * 派发前的**准入判定**（协议 §6.2 的 Cloud 侧对应物，安全运维 §4.1.1）。
@@ -82,9 +89,40 @@ export type DispatchGuardInput = {
   /** 本次服务对外声明的 resource，用来拒绝「为别的服务签发的授权」。 */
   expectedResource: string;
   /** 已经由 registry 解析出的目标连接（调用方负责 `lookupByUser`）。 */
-  connection: Pick<ConnectionInfo, "userId" | "deviceId" | "connectionId" | "rotating">;
+  connection: Pick<
+    ConnectionInfo,
+    "userId" | "deviceId" | "connectionId" | "rotating" | "capabilities"
+  >;
+  /** P2-B2B-3：写能力开关；与 tools/list、handler 回调各自独立判定。 */
+  writeEnabled: boolean;
   now: Date;
 };
+
+/**
+ * 写工具派发的**结构前提**（P2-B2B-3.2，纯函数，可单测）。
+ *
+ * 返回 `null` = 允许；否则是拒绝理由（进日志/错误消息，不含配置值）。
+ *
+ * 两条独立条件，缺一不可：
+ * 1. Cloud 的写能力开关（`writeEnabled`）；
+ * 2. 设备在**签名覆盖**的 hello 里声明了 `write.v1`——旧 Desktop 不认识
+ *    `write_policy` 帧，策略关闭时无法作废本地待确认提案，派给它就是 fail-open。
+ *
+ * 刻意不看 `tools/list`：工具是否被列出是"发现层"，这里是"执行层"，两者
+ * 必须各自判定（旧客户端缓存工具定义后直接 tools/call 是最常见绕过）。
+ */
+export function writeDispatchRefusal(input: {
+  tool: string;
+  writeEnabled: boolean;
+  capabilities: readonly string[];
+}): string | null {
+  if (!isRemoteWriteTool(input.tool)) return null;
+  if (!input.writeEnabled) return "remote write is disabled on this gateway";
+  if (!input.capabilities.includes("write.v1")) {
+    return "this device does not support remote write policy (write.v1)";
+  }
+  return null;
+}
 
 const reject = (
   code: RemoteErrorCode,
@@ -148,13 +186,22 @@ export async function admitDispatch(
     return reject("GRANT_CONTEXT_INVALID", "grant resource does not match this service", true);
   }
 
-  // ---- 4. 工具白名单与 scope ----
+  // ---- 4. 工具白名单与 scope（P2-B2B-3：写工具独立 gate） ----
+  // 即使客户端缓存了旧的工具定义并直接 tools/call，未开启写能力时也拒。
+  const writeRefusal = writeDispatchRefusal({
+    tool: input.tool,
+    writeEnabled: input.writeEnabled,
+    capabilities: input.connection.capabilities,
+  });
+  if (writeRefusal) return reject("TOOL_NOT_ALLOWED", writeRefusal, true);
   if (!isRemoteTool(input.tool)) {
     return reject("TOOL_NOT_ALLOWED", `tool ${input.tool} is not in the remote surface`);
   }
   const required = scopeForTool(input.tool);
-  const scopes = filterScopes(grant.scopes);
-  if (required === null || !scopes.includes(required)) {
+  // P2-B2B-3：派发准入必须看 **grant 的原始 scopes**（7 个 MCP scope），
+  // 不能用 `filterScopes`（那是给 WSS 下发 grant_ctx 用的 4 只读过滤器）——
+  // 否则写 scope 会在准入前被抹掉，写工具永远 SCOPE_DENIED。
+  if (required === undefined || !(grant.scopes as readonly string[]).includes(required)) {
     return reject("SCOPE_DENIED", `grant does not include ${required ?? "the required scope"}`);
   }
 

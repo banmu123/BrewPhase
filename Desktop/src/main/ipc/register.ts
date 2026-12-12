@@ -50,6 +50,7 @@ import { resolveRecordMetadata } from '../metadata'
 import type { SyncService } from '../sync/sync-service'
 import type { AccountService } from '../account/account-service'
 import type { RemoteService } from '../remote/remote-service'
+import type { RemoteWriteService } from '../application/remote-write/remote-write-service'
 import type { BrowserManager } from '../browser/browser-manager'
 import type { BookmarkService } from '../browser/bookmark-service'
 import type { RoundtableService } from '../roundtable/roundtable-service'
@@ -109,6 +110,8 @@ export function registerIpc(params: {
   account: AccountService
   /** Remote MCP：远程访问状态与启停（**不含任何凭据**）。 */
   remote: RemoteService
+  /** Remote 写入提案：只有「看 / 确认 / 拒绝」，没有 propose。 */
+  remoteWrite: RemoteWriteService
   /** Application Service：Renderer 与 MCP 共用（记录写路径）。 */
   services: {
     records: RecordService
@@ -167,6 +170,7 @@ export function registerIpc(params: {
     sync,
     account,
     remote,
+    remoteWrite,
     services,
     bridgeStatus,
     aiChat,
@@ -543,6 +547,22 @@ export function registerIpc(params: {
   handle(IPC.remoteForget, () => remote.forget())
   handle(IPC.remoteUnbind, () => remote.unbind())
   handle(IPC.remoteDiagnose, () => remote.diagnose())
+
+  // Remote 写入提案。三个通道都只传 proposalId——待写入内容留在主进程，
+  // 渲染层既改不了内容，也没法用参数表示「已经批准」。
+  handle(IPC.remoteWriteList, () => remoteWrite.list())
+  handle(IPC.remoteWriteListRecent, () => remoteWrite.listRecent())
+  handle(IPC.remoteWriteControl, () => remote.remoteWriteControl())
+  handle(IPC.remoteWriteContract, () => remote.writeContractState())
+  handle(IPC.remoteWriteAcceptContract, () => remote.acceptWriteContract())
+  handle(IPC.remoteWriteRevokeContract, () => remote.revokeWriteContract())
+  // P2-B2B-5.3B：确认必须先拿到 Cloud 在线执行 Lease；旧客户端不会调用此路径。
+  handle(IPC.remoteWriteConfirm, (input) =>
+    remote.confirmWriteWithLease((input as { proposalId: string }).proposalId)
+  )
+  handle(IPC.remoteWriteReject, (input) =>
+    remoteWrite.reject((input as { proposalId: string }).proposalId)
+  )
 
   // MARK: - AI Agent 自动配置
   //

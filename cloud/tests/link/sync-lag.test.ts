@@ -124,6 +124,7 @@ function createRig(options: { ackTimeoutMs?: number; queueBudgetMs?: number } = 
         deviceId: connDeviceId,
         connectionId: input.connectionId,
         instanceId: "gw_test",
+        capabilities: ["tools.call", "cancel", "drain", "write.v1"],
         serviceable: true,
       },
       0,

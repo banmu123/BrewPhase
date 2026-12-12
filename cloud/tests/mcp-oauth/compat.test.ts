@@ -52,6 +52,9 @@ const NEW_TABLES = [
   "mcp_auth_codes",
   "mcp_sessions",
   "mcp_refresh_tokens",
+  "mcp_execution_leases",
+  // P2-B2B-5.3C
+  "mcp_remote_write_control",
 ];
 
 const DB = "brewphase_cloud_0003_compat_test";
@@ -164,7 +167,16 @@ describe("migration 0003 的兼容性", () => {
 
       for (const table of EXISTING_TABLES) {
         const before = baseline[table]!;
-        const after = await snapshotTable(handle, table);
+        const rawAfter = await snapshotTable(handle, table);
+        // 0007（P2-B2B-5.3B）有意给 mcp_grants 加撤销状态列与 CHECK。
+        const after =
+          table === "mcp_grants"
+            ? {
+                ...rawAfter,
+                columns: rawAfter.columns.filter((col) => !col.includes("status|text")),
+                constraints: rawAfter.constraints.filter((c) => !c.includes("mcp_grants_status_check"))
+              }
+            : rawAfter;
         expect(after.columns, `${table} 的列被后续迁移改动了`).toEqual(before.columns);
         expect(after.constraints, `${table} 的约束被后续迁移改动了`).toEqual(before.constraints);
         // 索引：允许「登记过的新增」（0006 的设备公钥唯一索引）；删除、改名、
@@ -217,7 +229,8 @@ describe("migration 0003 的兼容性", () => {
           from information_schema.table_constraints
          where table_schema = 'public' and constraint_type = 'FOREIGN KEY'
            and table_name = any(${NEW_TABLES}::text[])`;
-      expect(fks[0]?.count).toBe("6");
+      // P2-B2B-5.3B：0007 的 mcp_execution_leases 新增 3 条外键（grant/device/user）。
+       expect(fks[0]?.count).toBe("9");
 
       const cardinality = await handle.sql<{ def: string }[]>`
         select pg_get_constraintdef(oid) as def from pg_constraint

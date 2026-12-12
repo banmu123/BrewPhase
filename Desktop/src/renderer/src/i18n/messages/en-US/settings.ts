@@ -49,6 +49,57 @@ export const remote = {
   safetyLead:
     'Remote access is currently on. Review its status here and turn it off; when off, no outbound connection is made.',
   /** Switch persist failure: the only state where memory says off but disk says on. */
+  /** P2-B2B-5.3C.1: remote write control plane (kill switch) — four states. */
+  controlTitle: 'Remote write status',
+  // P2-B2B-5.5A: wording is governed by REMOTE_MCP_WRITE_REVOCATION_CONTRACT.md.
+  // "fully stopped" is forbidden here — 5.4 proved a transaction that already
+  // passed its local authorization check can COMMIT after Cloud is DISABLED.
+  controlEnabled: 'Remote write is enabled: new operations can be issued a write lease.',
+  controlDraining:
+    'Stopping new write authorizations. Operations that already received a lease may still complete.',
+  controlDrainingNote:
+    'If a device is offline or its process is suspended, the result may take longer to confirm.',
+  controlDisabled: 'Issuing new write authorizations has stopped.',
+  controlDisabledNote:
+    'The server-side lease window has closed, but an operation that already passed its local authorization check may still commit after the device resumes.',
+  controlUnknown:
+    'Remote write status cannot be confirmed right now (offline or the query failed). This does not mean remote write is stopped.',
+  controlOutstanding: (count: number) => `In flight: ${count}`,
+  controlGeneration: (value: number) => `State generation: ${value}`,
+  controlLastSync: (at: string) => `Last synced: ${at}`,
+  controlNeverSynced: 'Never synced successfully',
+  controlReasonUnavailable: 'Not connected to Cloud, or the request failed',
+  controlReasonUnauthorized: 'Device authorization is no longer valid',
+  controlReasonMalformed: 'Cloud returned an incomplete payload',
+  controlReasonTimeout: 'The query timed out',
+  /** P2-B2B-5.5A: versioned risk acknowledgement before enabling. */
+  contractCalloutTitle: 'Confirm the revocation limits before enabling',
+  contractCalloutBody:
+    'Revocation stops new authorizations; it cannot instantly undo a write that is already in progress. Please read and confirm before enabling.',
+  contractCalloutAction: 'Review and confirm',
+  contractTitle: 'Remote write revocation limits',
+  contractIntro:
+    'Read each item. These are the real capability boundaries of the system, not a disclaimer.',
+  contractPoint1:
+    'Remote writes use a time-limited execution lease, and every write needs your confirmation on this device.',
+  contractPoint2:
+    'The kill switch only stops **new** leases; it does not withdraw a lease that was already issued.',
+  contractPoint3:
+    'A device can be suspended after it passed the authorization check (sleep, stall, suspended process).',
+  contractPoint4:
+    'After it resumes, the old transaction may still commit — even when Cloud already reports DISABLED.',
+  contractPoint5:
+    'DISABLED therefore does not provide an immediate, absolute revocation guarantee.',
+  contractPoint6:
+    'If a write times out, do not simply repeat it: call get_write_status to learn the business outcome first.',
+  contractCheckbox: 'I have read and understand these limits',
+  contractAccept: 'Accept and enable remote access',
+  contractCancel: 'Cancel',
+  contractVersionNote: (version: number) => `Acknowledged version: v${version}`,
+  contractAccountNote: 'The record is bound to the account signed in on this device.',
+  contractAcceptedNote: 'You have acknowledged the current revocation limits.',
+  contractRevoke: 'Withdraw and pause remote access',
+  contractSaveFailed: 'The acknowledgement could not be saved. Check disk/permissions and retry.',
   switchPersistTitle: 'The switch state may not have been saved',
   switchPersistDisableBody:
     'Remote access is off for this run, but the off state could not be written to the local config. After restarting the app it may come back on — if so, turn it off here again.',

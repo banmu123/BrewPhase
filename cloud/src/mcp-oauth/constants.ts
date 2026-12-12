@@ -15,7 +15,34 @@
  *
  * 1.3.2 必须加一条一致性测试把两处钉死（设计 §12 K 组）。
  */
-export const MCP_SCOPES = ["records:read", "tags:read", "coffee:read", "canvas:read"] as const;
+/**
+ * P2-B2B-3：新增三个**写 scope**。它们只在 Cloud MCP 授权面有效
+ * （OAuth grant / JWT / tools-call 权限判定）；WSS 下发给 Desktop 的
+ * `grant_ctx.scopes` 仍由 `link/schemas.ts` 的 4 个只读 `REMOTE_SCOPES`
+ * 过滤——Desktop 不需要知道写 scope，写请求的授权已由 Cloud 判定，
+ * Desktop 自己的真实 Grant Guard 仍独立运行。
+ */
+export const MCP_SCOPES = [
+  "records:read",
+  "tags:read",
+  "coffee:read",
+  "canvas:read",
+  "records:create",
+  "records:update",
+  "tags:create",
+  /**
+   * P2-B2B-4.1：查询**自己发起的**远程写入请求状态。
+   *
+   * 独立 scope 而不是复用 `records:read`：只有 `records:create` 的 Grant
+   * 未必带读权限，若状态查询依赖读 scope，写入方就无法得知结果（工具失去
+   * 意义）；同时也不做成「任意写 scope 即可查」的 any-of——那会破坏
+   * 「一个工具一个 scope」的单值判定，让路由/处理器/派发三处各自维护例外。
+   *
+   * 权限边界：只返回**当前 Grant 自己创建**的提案状态，归属不符与不存在
+   * 统一 NOT_FOUND。它不带来任何记录内容的读取能力。
+   */
+  "proposals:read",
+] as const;
 
 export type McpScope = (typeof MCP_SCOPES)[number];
 

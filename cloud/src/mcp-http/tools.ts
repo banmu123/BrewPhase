@@ -129,7 +129,119 @@ export const REMOTE_TOOLS: readonly RemoteToolDefinition[] = [
   },
 ] as const;
 
-const BY_NAME = new Map(REMOTE_TOOLS.map((tool) => [tool.name, tool]));
+/**
+ * 三个受控写工具（P2-B2B-3）。参数 shape 与 Desktop
+ * `src/shared/mcp/tool-schemas.ts` 的权威定义逐字段一致，并由
+ * `tests/mcp-http/write-tools.test.ts` 用 `z.toJSONSchema` 深比较钉死——
+ * 不允许出现两套不一致的 JSON Schema。
+ *
+ * **默认不可用**：只有 `toolsForScopes(scopes, writeGateEnabled=true)` 才会
+ * 把它们列入 tools/list；handler 的 tools/call 回调与 dispatch 准入各自
+ * 独立复查 gate（见 handler.ts / dispatch-guard.ts）。
+ */
+export const REMOTE_WRITE_TOOLS: readonly RemoteToolDefinition[] = [
+  {
+    name: 'create_record',
+    scope: 'records:create',
+    description:
+      'Create a text or link record. For links the platform (YouTube/Bilibili/X/GitHub/generic) ' +
+      'is detected by BrewPhase — do not provide provider or canonical fields. Media upload is ' +
+      'not supported in V1. Requires a two-step approval: the user approves in BrewPhase ' +
+      'Desktop, then Cloud issues a short-lived execution lease. A lease that expires, a ' +
+      'request timeout, or a lost completion ACK does NOT mean the write failed: a previously ' +
+      'authorized operation may still commit after the device resumes. Do not retry by creating ' +
+      'the same record again — call get_write_status first.',
+    input: z.object({
+      carrier: z.enum(['link', 'text']),
+      title: z.string().max(500).optional(),
+      note: z.string().max(20_000).optional().describe('Free-form body / personal note'),
+      url: z.string().max(2_000).optional().describe('Required for carrier=link, must be a valid http(s) URL'),
+      tag_ids: z.array(uuid).max(20).optional(),
+      idempotency_key: z
+        .string()
+        .min(1)
+        .max(200)
+        .describe('Stable key so a retried create does not duplicate the record')
+    })
+  },
+  {
+    name: 'update_record',
+    scope: 'records:update',
+    description:
+      'Update title/note/url/tags of an existing record. expected_updated_at is optional and ' +
+      'deprecated: the desktop reads the current version itself, so a concurrent edit is ' +
+      'rejected with STALE_RECORD instead of being overwritten. Cannot change carrier or media. ' +
+      'Requires a two-step approval and a short-lived execution lease. A lease that expires, a ' +
+      'request timeout, or a lost completion ACK does NOT mean the update failed: a previously ' +
+      'authorized operation may still commit after the device resumes. Do not retry blindly — ' +
+      'call get_write_status first.',
+    input: z.object({
+      record_id: uuid,
+      // P2-B2B-4.3：可选、已废弃。版本快照由 Desktop 读取，调用方传值会被覆盖。
+      expected_updated_at: z.number().int().optional(),
+      patch: z
+        .object({
+          title: z.string().max(500).optional().describe('Empty string clears the title'),
+          note: z.string().max(20_000).optional().describe('Empty string clears the note'),
+          url: z.string().max(2_000).optional().describe('New URL; old fetched metadata is invalidated'),
+          tag_ids: z.array(uuid).max(20).optional().describe('Replaces the full tag set')
+        })
+        .refine((value) => Object.keys(value).length > 0, { message: 'patch must contain at least one field' })
+    })
+  },
+  {
+    name: 'create_tag',
+    scope: 'tags:create',
+    description:
+      'Create a tag (1-40 chars). If a tag with the same name already exists it is reused ' +
+      'instead of duplicated; the write status reports result_kind "created" or ' +
+      '"existing_reused". Requires a two-step approval and a short-lived execution lease. A ' +
+      'lease that expires, a request timeout, or a lost completion ACK does NOT mean the tag ' +
+      'was not created: a previously authorized operation may still commit after the device ' +
+      'resumes. Do not retry blindly — call get_write_status first.',
+    input: z.object({ name: z.string().trim().min(1).max(40) })
+  }
+] as const;
+
+/** 写工具名集合（与只读面分离，便于 gate 与 dispatch 各自判定）。 */
+export const REMOTE_WRITE_TOOL_NAMES = REMOTE_WRITE_TOOLS.map((tool) => tool.name);
+
+/**
+ * 状态查询工具（P2-B2B-4.1）。
+ *
+ * 三个「不」：
+ * - **不**随写 Gate 开关：Kill Switch 关闭新写之后，用户仍需要能查此前
+ *   已创建提案的结果；把查询一起关掉等于让在途请求失联。
+ * - **不**进 `REMOTE_WRITE_TOOLS`：那一组的语义是「会创建提案」，会被
+ *   `writeDispatchRefusal` 拦在 gate 之后；查询不走那条路。
+ * - **不**接受身份参数：grantId 只来自已认证上下文，见 Desktop 侧实现。
+ */
+export const REMOTE_STATUS_TOOLS = [
+  {
+    name: "get_write_status",
+    scope: "proposals:read",
+    description:
+      "Read the current status of a write proposal you created earlier (pending_approval / " +
+      "succeeded / rejected / expired / failed / outcome_unknown). status is the effective " +
+      "state: once expires_at has passed, the proposal reports expired even if the desktop has " +
+      "not rewritten its row yet. This is the proposal state, not the lease state: an expired " +
+      "lease, a timed-out request or a lost completion ACK does not mean the write failed, and " +
+      "an executed write may exist while Cloud still lists its lease as open. outcome_unknown " +
+      "means the device could not confirm the result (ok:true, may_have_committed:true, " +
+      "retryable:false, next_action:verify_business_state) — verify the business record before " +
+      "deciding, and never re-issue the same write merely because a lease expired. On " +
+      "succeeded, create_tag also reports result_kind = created | existing_reused. Read-only: " +
+      "it never creates, approves or retries a write.",
+    input: z.object({ proposal_id: uuid }),
+  },
+] as const;
+
+/** 状态查询工具名集合。 */
+export const REMOTE_STATUS_TOOL_NAMES = REMOTE_STATUS_TOOLS.map((tool) => tool.name);
+
+const BY_NAME = new Map(
+  [...REMOTE_TOOLS, ...REMOTE_WRITE_TOOLS, ...REMOTE_STATUS_TOOLS].map((tool) => [tool.name, tool]),
+);
 
 /** 工具名 → 所需 scope；未知工具名返回 `undefined`（调用方 fail-closed）。 */
 export function scopeForTool(tool: string): McpScope | undefined {
@@ -140,8 +252,24 @@ export function isRemoteTool(tool: string): boolean {
   return BY_NAME.has(tool);
 }
 
-/** 按有效 scope 过滤 `tools/list` 返回的子集（无 scope → 空数组，不是 403）。 */
-export function toolsForScopes(scopes: readonly string[]): RemoteToolDefinition[] {
+export function isRemoteWriteTool(tool: string): boolean {
+  return (REMOTE_WRITE_TOOL_NAMES as readonly string[]).includes(tool);
+}
+
+/**
+ * 工具面过滤：
+ * - 8 个只读**恒定**可见（按 scope）；
+ * - `get_write_status` 只要有 `proposals:read` 就可见，**与写 Gate 无关**；
+ * - 三个写工具仅在 `writeEnabled=true` 且 grant 含对应 scope 时列出。
+ */
+export function toolsForScopes(scopes: readonly string[], writeEnabled = false): RemoteToolDefinition[] {
   const granted = new Set(scopes);
-  return REMOTE_TOOLS.filter((tool) => granted.has(tool.scope));
+  const readOnly = REMOTE_TOOLS.filter((tool) => granted.has(tool.scope));
+  const status = REMOTE_STATUS_TOOLS.filter((tool) => granted.has(tool.scope));
+  if (!writeEnabled) return [...readOnly, ...status];
+  return [
+    ...readOnly,
+    ...status,
+    ...REMOTE_WRITE_TOOLS.filter((tool) => granted.has(tool.scope)),
+  ];
 }

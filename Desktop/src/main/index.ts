@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, net, powerMonitor, protocol, safeStorage, screen, session, shell } from 'electron'
@@ -27,6 +28,19 @@ import { ContextBuilder } from './application/local-workspace/context-builder'
 import { ReplyIntelligenceService } from './application/reply-intelligence/reply-intelligence-service'
 import { PersonalDirectionService } from './application/personal-direction/personal-direction-service'
 import { AgentJourneyService } from './application/agent-journey/agent-journey-service'
+import { RemoteWriteService, type RemoteWriteGrantGuard } from './application/remote-write/remote-write-service'
+import {
+  SEED_ISOLATION_FLAG,
+  defaultUserDataDir,
+  evaluateSeedGuard,
+  seedRemoteWrite
+} from './dev/remote-write-seed'
+import {
+  REMOTE_WRITE_INVALIDATED_CHANNEL,
+  REMOTE_WRITE_PROPOSAL_CHANNEL,
+  UNKNOWN_WRITE_POLICY,
+  type RemoteWritePolicyState
+} from '../shared/contracts/remote-write'
 import { CoffeeService } from './application/coffee/coffee-service'
 import { CoffeeLogService } from './application/coffee/coffee-log-service'
 import { CanvasService } from './application/canvas/canvas-service'
@@ -365,6 +379,95 @@ async function bootstrap(): Promise<void> {
       return info ? { url: info.url, title: info.title } : null
     }
   )
+
+  /**
+   * Remote 写入提案（P2-A 内闭环，P2-B2B-2 接真实 Grant Guard）。
+   *
+   * `REMOTE_TOOLS` / `REMOTE_SCOPES` / Cloud `allowed_tools` 仍未动，Cloud
+   * 当前 8 个只读工具不会下发写请求；本服务只在 Desktop 内部具备处理
+   * 写请求的能力（供隔离测试），不开放生产远程写权限。
+   *
+   * ## Grant Guard 桥接（fail-closed）
+   *
+   * RemoteWriteService 构造早于 RemoteService（`createRemoteService` 在下方
+   * 约 780 行）：前者持有提案状态机，后者持有 grant 上下文/revokedContexts/
+   * boundUserId 这三个**唯一真实撤销状态源**。用一个桥接槽连接：
+   * - 构造时槽为 `null` → 所有 guard 查询返回 false（默认拒绝）；
+   * - RemoteService 构造时把真实判定闭包写进槽（`grantGuardRef`），
+   *   之后按引用读取当前快照，撤销/断线/换账号即时生效。
+   */
+  const remoteWriteGuardRef: { current: RemoteWriteGrantGuard | null } = { current: null }
+  /**
+   * 远程写入策略装配槽（P2-B2B-3.2）。槽未装配 → `known:false` → 确认一律
+   * 拒绝（`AUTHORIZATION_UNAVAILABLE`）。RemoteService 构造时写入真实读取闭包。
+   */
+  const remoteWritePolicyRef: { current: (() => RemoteWritePolicyState) | null } = { current: null }
+  /**
+   * 开发期验收种子的策略覆盖（P2-B2B-3.2）。
+   *
+   * 只有**四道门全部通过**（未打包 + 场景名 + 隔离声明 + 目录确在临时根内）
+   * 时才会被赋值；正常启动、打包版、真实用户数据目录下它永远是 null，
+   * 此时策略只能来自 Cloud 的 `write_policy`。用途只有一个：让 Seed 的确认卡
+   * 能在真机上被人工点击验收（没有 Cloud 连接就没有策略帧）。
+   */
+  let devSeedPolicy: RemoteWritePolicyState | null = null
+  const remoteWrite = new RemoteWriteService(
+    db.db,
+    db.deviceId,
+    events,
+    { records, coffee, canvas, workContexts, personalDirection, agentJourneys },
+    {
+      grantGuard: (grantId) =>
+        remoteWriteGuardRef.current?.(grantId) ?? { ok: false as const, reason: 'context_not_ready' as const },
+      writePolicy: () =>
+        devSeedPolicy ?? remoteWritePolicyRef.current?.() ?? UNKNOWN_WRITE_POLICY,
+      onProposal: (proposal) => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          window.webContents.send(REMOTE_WRITE_PROPOSAL_CHANNEL, proposal)
+        }
+      },
+      onInvalidated: (event) => {
+        // 失效事件推给渲染层：卡片切终态（禁用确认 + 显示原因），不静默消失。
+        for (const window of BrowserWindow.getAllWindows()) {
+          window.webContents.send(REMOTE_WRITE_INVALIDATED_CHANNEL, event)
+        }
+      },
+      scheduleMetadata: scheduleMetadataFor
+    }
+  )
+  // 启动扫描：上一个进程留下的待确认提案无法执行（正文只在内存里），
+  // 一律作废，让客户端重发；持久 executing 记 outcome_unknown 而不重试。
+  const writeRecovery = remoteWrite.recoverOnStartup()
+  if (writeRecovery.expired.length > 0 || writeRecovery.outcomeUnknown.length > 0) {
+    console.warn('[remote-write] startup scan', writeRecovery)
+  }
+
+  /**
+   * 开发期验收种子（P2-B1）：P2-A 没有渲染层 propose 入口，P2-B2 接通远程
+   * 链路前，真实 Electron 里不会自然出现待确认提案。这段只在**未打包**且
+   * 显式设置环境变量时执行，且只调 `propose()`——确认仍必须由人点。
+   */
+  if (!app.isPackaged) {
+    const guard = evaluateSeedGuard({
+      isPackaged: app.isPackaged,
+      scenario: process.env.BREWPHASE_REMOTE_WRITE_SEED,
+      isolationFlag: process.env[SEED_ISOLATION_FLAG],
+      userDataDir: app.getPath('userData'),
+      // appData 不受 userData 覆盖影响，能拿到真正的默认基准。
+      defaultUserDataDir: defaultUserDataDir(app.getPath('appData'), app.getName()),
+      tempRoots: [tmpdir(), '/tmp'],
+      realpath: (target) => realpathSync.native(target)
+    })
+    if (guard.ok || process.env.BREWPHASE_REMOTE_WRITE_SEED) {
+      // 四道门通过才给 Seed 场景一份「允许写入」的本地策略；否则 seed 自己会
+      // 拒绝执行，这里也不该改变任何策略状态。
+      if (guard.ok) {
+        devSeedPolicy = { known: true, enabled: true, epoch: 0, source: 'dev_seed' }
+      }
+      // 只有显式要求过种子才打印；正常启动不产生任何日志噪音。
+      seedRemoteWrite(guard, { remoteWrite, records })
+    }
+  }
 
   const bridgeStatus = (): McpBridgeStatus => ({
     running: bridgeServer?.isRunning() ?? false,
@@ -714,6 +817,8 @@ async function bootstrap(): Promise<void> {
   })
   accountService = account
   account.restore()
+  // P2-B2B-5.3B：账户与云地址就绪后注入 Lease 绑定校验源（缺失即 fail-closed）。
+  remoteWrite.setLeaseBinding(cloudBaseUrl, () => account.snapshot().user?.id ?? null)
 
   // Remote MCP：**在主进程内**，与数据库同属一个进程。
   //
@@ -723,6 +828,10 @@ async function bootstrap(): Promise<void> {
   remoteService = createRemoteService({
     db: db.db,
     services: { records, coffee, canvas, workContexts, personalDirection, agentJourneys },
+    // P2-B2B-2：写工具分流到提案服务；Guard 槽由本函数内部装真实撤销状态源。
+    remoteWrite,
+    grantGuardRef: remoteWriteGuardRef,
+    writePolicyRef: remoteWritePolicyRef,
     currentUserId: () => account.snapshot().user?.id ?? null,
     /**
      * 确认页要回答「这台设备会绑到哪个账号」——用账号的展示名（通常就是邮箱
@@ -784,6 +893,7 @@ async function bootstrap(): Promise<void> {
     sync: syncService,
     account,
     remote: remoteService,
+    remoteWrite,
     // canvas 与 agentJourneys 必须是**同一个实例**——它们同时被
     // MCP Bridge（下方 BridgeServer）与 Remote 拿走，共享同一个 ApplicationEvents。
     services: { records, clients, workContexts, personalDirection, canvas, agentJourneys, coffeeLogs },

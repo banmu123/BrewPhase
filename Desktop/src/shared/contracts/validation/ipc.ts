@@ -116,6 +116,21 @@ export const IPC = {
   remoteUnbind: 'remote:unbind',
   remoteDiagnose: 'remote:diagnose',
 
+  // ---- Remote 写入提案（P2-A）----
+  // 同样**没有** propose：提案只能由 Cloud 转发的远程请求产生。
+  // confirm / reject 只接受 proposalId——待写入内容在主进程内存里，
+  // 界面既改不了内容，也没法用参数表示「已经批准」。
+  remoteWriteList: 'remote-write:list',
+  // P2-B2B-4.3：只读的「最近终态」摘要，供卡片呈现失败终态与重载恢复。
+  remoteWriteListRecent: 'remote-write:list-recent',
+  remoteWriteConfirm: 'remote-write:confirm',
+  remoteWriteControl: 'remote-write:control',
+  // P2-B2B-5.5A：撤销语义知情确认（只读查询 + 用户主动确认）。
+  remoteWriteContract: 'remote-write:contract',
+  remoteWriteAcceptContract: 'remote-write:accept-contract',
+  remoteWriteRevokeContract: 'remote-write:revoke-contract',
+  remoteWriteReject: 'remote-write:reject',
+
   canvasesList: 'canvas:list',
   canvasCreate: 'canvas:create',
   canvasDelete: 'canvas:delete',
@@ -735,7 +750,18 @@ export const ipcRequestSchemas = {
   [IPC.remoteCancelRegistration]: z.void(),
   [IPC.remoteForget]: z.void(),
   [IPC.remoteUnbind]: z.void(),
-  [IPC.remoteDiagnose]: z.void()
+  [IPC.remoteDiagnose]: z.void(),
+
+  // 只收 id：内容与「是否批准」都不来自渲染层。
+  [IPC.remoteWriteList]: z.void(),
+  [IPC.remoteWriteListRecent]: z.void(),
+  [IPC.remoteWriteConfirm]: z.object({ proposalId: z.string().min(1).max(128) }),
+  [IPC.remoteWriteControl]: z.void(),
+  // 确认不接受任何参数：版本号由主进程决定，渲染层不能声明「我确认的是 v7」。
+  [IPC.remoteWriteContract]: z.void(),
+  [IPC.remoteWriteAcceptContract]: z.void(),
+  [IPC.remoteWriteRevokeContract]: z.void(),
+  [IPC.remoteWriteReject]: z.object({ proposalId: z.string().min(1).max(128) })
 } as const
 
 export type IpcChannel = keyof typeof ipcRequestSchemas

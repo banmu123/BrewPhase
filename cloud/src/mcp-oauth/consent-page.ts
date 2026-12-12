@@ -36,19 +36,33 @@ import type { McpScope } from "./constants.js";
  */
 
 /**
- * 每个 scope 的用户可理解说明。
+ * 每个 scope 的用户可理解说明（P2-B2B-3：只读/写入分列，逐条授权）。
  *
- * **只描述读取**。这四个 scope 都是只读的；文案里出现「修改」「删除」会
- * 让用户以为应用能写数据——那是最严重的一类误导。
- *
- * 文案按逐条给出（卡片式、可分条读），与 `SCOPE_TITLES` 的卡片标题
- * 分工：标题用于一眼认出是哪类数据，卡片文案用于逐条确认读到什么。
+ * 四个只读 scope 只描述读取；三个写入 scope 明确说明「只是发起待确认请求，
+ * 必须本人在 BrewPhase Desktop 二次确认后才写入」——不能让用户以为 AI
+ * 可以无确认地改动数据。
  */
 const SCOPE_DESCRIPTIONS: Record<McpScope, readonly string[]> = {
   "records:read": ["读取已保存的记录。", "读取标题、正文、笔记和标签。"],
   "tags:read": ["读取个人记录中的标签列表。"],
   "coffee:read": ["读取咖啡豆、烘焙信息。", "读取冲煮记录。", "读取品鉴记录。"],
   "canvas:read": ["读取画布与画布节点。", "读取对应节点的关联摘要和位置。"],
+  "records:create": [
+    "请求新建一条记录（文字或链接）。",
+    "需要在 BrewPhase 桌面端二次确认后才会真正写入。",
+  ],
+  "records:update": [
+    "请求修改已有记录的标题、正文、链接或标签。",
+    "需要在 BrewPhase 桌面端二次确认后才会真正写入。",
+  ],
+  "tags:create": [
+    "请求新建一个标签。",
+    "需要在 BrewPhase 桌面端二次确认后才会真正写入。",
+  ],
+  "proposals:read": [
+    "查看本应用自己发起的写入请求处于什么状态（待确认 / 已写入 / 已拒绝 / 已失效）。",
+    "只能看到本应用创建的那些请求，且不含记录正文。",
+  ],
 };
 
 /**
@@ -58,10 +72,17 @@ const SCOPE_DESCRIPTIONS: Record<McpScope, readonly string[]> = {
  * 用户却要一眼认出这是哪类数据，两个名字并排最省一次心智转换。
  */
 const SCOPE_TITLES: Record<McpScope, { zh: string; en: string }> = {
-  "records:read": { zh: "Records — 个人记录", en: "Records — personal records" },
-  "tags:read": { zh: "Tags — 标签", en: "Tags" },
-  "coffee:read": { zh: "Coffee — 咖啡数据", en: "Coffee data" },
-  "canvas:read": { zh: "Canvas — 个人画布", en: "Canvas — personal canvases" },
+  "records:read": { zh: "Records Read — 读取个人记录", en: "Records Read — read personal records" },
+  "tags:read": { zh: "Tags Read — 读取标签", en: "Tags Read — read tags" },
+  "coffee:read": { zh: "Coffee Read — 读取咖啡数据", en: "Coffee Read — read coffee data" },
+  "canvas:read": { zh: "Canvas Read — 读取个人画布", en: "Canvas Read — read personal canvases" },
+  "records:create": { zh: "Records Create — 新建记录", en: "Records Create — create records" },
+  "records:update": { zh: "Records Update — 修改记录", en: "Records Update — update records" },
+  "tags:create": { zh: "Tags Create — 新建标签", en: "Tags Create — create tags" },
+  "proposals:read": {
+    zh: "Proposals Read — 查看写入请求状态",
+    en: "Proposals Read — read write request status",
+  },
 };
 
 /**
@@ -92,6 +113,24 @@ const SCOPE_ICONS: Record<McpScope, string> = {
   <circle cx="15.2" cy="14.4" r="1.6" fill="currentColor"/>
   <path d="M10.2 11.2l3.8 2.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
 </svg>`,
+  // 写 scope 用「文档 + 加号/铅笔/标签」区分于只读的同类图标；纯几何、无外链。
+  "records:create": `<svg class="card-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+  <path d="M6 3.5h8.2L18.5 8v12.5H6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M12 11v6M9 14h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+</svg>`,
+  "records:update": `<svg class="card-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+  <path d="M5 18.5h14M6.5 15.5l9.3-9.3 2 2-9.3 9.3-2.6.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>`,
+  "tags:create": `<svg class="card-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+  <path d="M4 4.8h7.4l8.1 7.2-7.4 7.2L4 11.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M8.5 8.6v4.6M6.2 10.9h4.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+</svg>`,
+  // 状态查询：清单 + 勾，区别于「新建」的加号与「修改」的铅笔。
+  "proposals:read": `<svg class="card-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+  <rect x="4.6" y="4.2" width="14.8" height="15.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <path d="M8 9.2l1.5 1.5 2.6-2.6M8 15.2l1.5 1.5 2.6-2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M14.4 9.6h2.2M14.4 15.6h2.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+</svg>`,
 };
 
 interface ConsentCopy {
@@ -103,6 +142,12 @@ interface ConsentCopy {
   readOnlyBadge: string;
   readOnlyLead: string;
   readOnlyBullets: readonly string[];
+  /** P2-B2B-3：请求里含写 scope 时的替代文案（不声称「只能读取」）。 */
+  writeBadge: string;
+  writeLead: string;
+  writeBullets: readonly string[];
+  writeHeading: string;
+  writePermissionsTitle: string;
   permissionsTitle: string;
   flowTitle: string;
   flowLead: string;
@@ -129,6 +174,16 @@ const CONSENT_COPY: Record<AuthLocale, ConsentCopy> = {
       "不能修改或删除 Canvas。",
       "最终实际权限仍以你的勾选与 Cloud 授权为准。",
     ],
+    writeBadge: "读取 + 需确认的写入权限",
+    writeLead: "READ + CONFIRMED WRITE — 写入类权限只表示 AI 可以发起请求；每一笔写入都必须在 BrewPhase 桌面端由你二次确认。",
+    writeBullets: [
+      "读取类权限按你勾选的范围生效。",
+      "新建记录 / 修改记录 / 新建标签分别授权，互不自动包含。",
+      "AI 不能直接写入：待确认卡片需要你点两次才会执行。",
+      "拒绝或忽略请求不会产生任何写入。",
+    ],
+    writeHeading: "授权应用读取你的数据，并请求确认型写入权限",
+    writePermissionsTitle: "这个应用申请以下权限（写入需你逐笔确认）",
     permissionsTitle: "这个应用将可以读取",
     flowTitle: "你的数据怎么流动",
     flowLead: "你的数据保存在 BrewPhase Desktop 本地。当 ChatGPT 发起读取请求时：",
@@ -158,6 +213,17 @@ const CONSENT_COPY: Record<AuthLocale, ConsentCopy> = {
       "It cannot modify or delete Canvas.",
       "Your final permissions are the ones you tick and Cloud authorizes.",
     ],
+    writeBadge: "Read + write (each write confirmed)",
+    writeLead:
+      "READ + CONFIRMED WRITE — write scopes only let the AI propose a change; every write still needs your second confirmation in BrewPhase Desktop.",
+    writeBullets: [
+      "Read scopes apply to the data you tick.",
+      "Create record / update record / create tag are granted separately — never bundled.",
+      "The AI cannot write directly: a pending card needs two explicit clicks from you.",
+      "Rejecting or ignoring a request produces no write at all.",
+    ],
+    writeHeading: "Authorize read access and request confirmation-based write scopes",
+    writePermissionsTitle: "This app requests the following (each write needs your confirmation)",
     permissionsTitle: "This app will be able to read",
     flowTitle: "How your data moves",
     flowLead: "Your data stays on your BrewPhase Desktop. When ChatGPT asks to read it:",
@@ -315,6 +381,15 @@ export interface ConsentPageInput {
 export function renderConsentPage(input: ConsentPageInput): string {
   const locale = input.locale ?? DEFAULT_AUTH_LOCALE;
   const copy = CONSENT_COPY[locale];
+  // P2-B2B-3：页面里出现任一写 scope 时，整页不再声称「只读」。
+  const hasWriteScope = input.scopes.some((row) =>
+    ["records:create", "records:update", "tags:create"].includes(row.scope),
+  );
+  const heading = hasWriteScope ? copy.writeHeading : copy.heading;
+  const accessBadge = hasWriteScope ? copy.writeBadge : copy.readOnlyBadge;
+  const accessLead = hasWriteScope ? copy.writeLead : copy.readOnlyLead;
+  const accessBullets = hasWriteScope ? copy.writeBullets : copy.readOnlyBullets;
+  const permissionsTitle = hasWriteScope ? copy.writePermissionsTitle : copy.permissionsTitle;
 
   const permissions = input.scopes
     .map((row) => {
@@ -359,7 +434,7 @@ export function renderConsentPage(input: ConsentPageInput): string {
   <dd>${escapeHtml(input.redirectHost || (locale === "en" ? "the app that started this" : "发起授权的应用"))}</dd>
 </div>`;
 
-  const readOnlyBullets = copy.readOnlyBullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("");
+  const accessBulletsHtml = accessBullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("");
   const flowSteps = copy.flowSteps
     .map((s, i) =>
       i === 0
@@ -380,17 +455,17 @@ export function renderConsentPage(input: ConsentPageInput): string {
     <p class="sub" style="margin:.15rem 0 0">${escapeHtml(copy.appLabel)}</p>
   </span>
 </div>
-<h1>${escapeHtml(copy.heading)}</h1>
+<h1>${escapeHtml(heading)}</h1>
 ${identityFact}
 ${callbackFact}
 
 <div class="readonly" style="margin-top:1.35rem">
-  <span class="badge-readonly">${escapeHtml(copy.readOnlyBadge)}</span>
-  <p class="sub" style="margin:.5rem 0 0">${escapeHtml(copy.readOnlyLead)}</p>
-  <ul>${readOnlyBullets}</ul>
+  <span class="badge-readonly">${escapeHtml(accessBadge)}</span>
+  <p class="sub" style="margin:.5rem 0 0">${escapeHtml(accessLead)}</p>
+  <ul>${accessBulletsHtml}</ul>
 </div>
 
-<h2>${escapeHtml(copy.permissionsTitle)}</h2>
+<h2>${escapeHtml(permissionsTitle)}</h2>
 <form method="post" action="/mcp/oauth/consent">
   <input type="hidden" name="rid" value="${escapeHtml(input.rid)}">
   <input type="hidden" name="csrf" value="${escapeHtml(input.csrf)}">

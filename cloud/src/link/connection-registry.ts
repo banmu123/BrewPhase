@@ -35,6 +35,14 @@ export interface ConnectionInfo {
   /** Desktop 自报的服务能力（`hello.serviceable` / `status` 帧）。提示，不是授权。 */
   serviceable: boolean;
   /**
+   * 握手时**签名覆盖**的能力列表（`hello.capabilities`）。
+   *
+   * 只有一个用途：决定能不能向这台设备派发**远程写入**。旧 Desktop 不认识
+   * `write_policy` 帧，也就不具备"策略关闭时作废 pending 提案"的能力；把写
+   * 请求派给它是 fail-open，所以 `write.v1` 是写派发的硬前提。
+   */
+  capabilities: readonly string[];
+  /**
    * 凭据已轮换、这条连接正在退场（协议 §11.6）。
    *
    * 语义只有一句话：**不能作为路由目标**。`lookup()` 对它返回 `null`，

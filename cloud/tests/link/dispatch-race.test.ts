@@ -484,7 +484,14 @@ describe("AbortSignal 与正常 res 的竞态（矩阵 #10）", () => {
     /** 绑定在线连接并装入快照（hello_ok 的等价物：装入即 installed）。 */
     const connect = async (targetGrantId: string): Promise<void> => {
       await registry.bind(
-        { userId, deviceId, connectionId, instanceId: "gw_test", serviceable: true },
+        {
+          userId,
+          deviceId,
+          connectionId,
+          instanceId: "gw_test",
+          serviceable: true,
+          capabilities: ["tools.call", "cancel", "drain", "write.v1"],
+        },
         0,
       );
       forwarder.onConnectionReady({

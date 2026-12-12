@@ -16,6 +16,10 @@ import { routeMcpDevices } from "./mcp-devices/index.js";
 import { routeMcpGrants } from "./mcp-grants/index.js";
 import { routeMcpOAuth } from "./routes/mcp-oauth.js";
 import { routeMcpHttp } from "./routes/mcp-http.js";
+import { routeExecutionLeases } from "./mcp-leases/index.js";
+import { sweepExpired } from "./mcp-leases/service.js";
+import { routeRemoteWriteControl } from "./mcp-leases/control-routes.js";
+import { initializeControl, settleControl } from "./mcp-leases/control.js";
 import { routeMcpDiscovery } from "./routes/mcp-discovery.js";
 import { resolveMcpOAuthEnablement } from "./mcp-oauth/enablement.js";
 
@@ -105,6 +109,8 @@ export function createApp(ctx: AppContext): AppHono {
   // Remote MCP 设备管理。挂在这里而不是混进 routeAuth：
   // 设备面的路由与账号面的路由有各自的限流桶与错误码域。
   routeMcpDevices(app, ctx);
+  routeExecutionLeases(app, ctx);
+  routeRemoteWriteControl(app, ctx);
   // Remote MCP 用户级 Grant 管理（Phase 3.1）：撤销自己名下的授权。
   // 与设备面同样只认用户 JWT；`/mcp/grants/*` 与 `POST /mcp` 数据端点
   // 是不同路径（前者是子路径资源，后者是根端点），互不冲突。
@@ -208,6 +214,11 @@ export function startSweep(ctx: AppContext, intervalMs = 60_000): SweepHandle {
       .delete(mcpAuthCodes)
       .where(lt(mcpAuthCodes.expiresAt, now))
       .returning({ codeHash: mcpAuthCodes.codeHash });
+    // P2-B2B-5.3B.1：Lease 到期物化 + revoking → revoked 的收敛。
+    // 状态全部在 PostgreSQL，这里只是**驱动**，进程重启不会丢任何判定依据。
+    // 请求路径（签发 / 完成 / 状态查询 / 撤销）都会各自触发一次，不依赖本定时器。
+    await sweepExpired(ctx);
+    await settleControl(ctx);
     if (
       transactions.length > 0 ||
       codes.length > 0 ||

@@ -169,7 +169,9 @@ describe("成功撤销与幂等", () => {
 
     const second = await revoke(token);
     expect(second.status).toBe(200);
-    expect(await second.json()).toEqual({ grant_id: grantId, status: "already_revoked", revoked_session_count: 0 });
+    // P2-B2B-5.3B：status 现在是状态机（active/revoking/revoked），
+    // 不再是 outcome kind；重复撤销仍幂等（epoch / revoked_at / 审计不变）。
+    expect(await second.json()).toEqual({ grant_id: grantId, status: "revoked", revoked_session_count: 0 });
 
     expect((await grantState()).epoch).toBe(epochAfterFirst);
     expect((await grantState()).revoked_at).toBe(revokedAtAfterFirst);

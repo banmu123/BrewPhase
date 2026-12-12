@@ -459,6 +459,72 @@ export const mcpIdempotency = sqliteTable(
   (table) => [primaryKey({ columns: [table.clientId, table.idempotencyKey] })]
 )
 
+/**
+ * Remote MCP **写入提案**的状态记录（L2 持久幂等，migration 021）。
+ *
+ * 与 `mcp_idempotency` 的分工：
+ * - `mcp_idempotency` 是 **Local 请求级**幂等，键由客户端提供（`(client_id, key)`）；
+ * - 本表是 **Remote 提案级**幂等，键是 Desktop 自己生成的 `proposal_id`。
+ *
+ * 为什么 `proposal_id` 直接做主键（方案 A）：它是这张表唯一的业务身份，
+ * 另造一个内部 id 只会多一层 join，且必须再加 `proposal_id UNIQUE` 才能
+ * 防重复插入——同一件事两列约束不如一列主键。**唯一性由数据库保证，
+ * 不靠应用层先查后写。**
+ *
+ * 只存 `params_digest` / `result_digest`（sha256），**不存正文与完整参数**：
+ * 幂等需要的是「是不是同一次操作」，不是把用户内容再存一份。
+ */
+export const mcpWriteOperations = sqliteTable(
+  'mcp_write_operations',
+  {
+    proposalId: text('proposal_id').primaryKey(),
+    grantId: text('grant_id').notNull(),
+    clientId: text('client_id').notNull(),
+    toolName: text('tool_name').notNull(),
+    paramsDigest: text('params_digest').notNull(),
+    /** pending_approval | approved | executing | succeeded | failed | rejected | expired | outcome_unknown */
+    status: text('status').notNull(),
+    entityType: text('entity_type'),
+    entityId: text('entity_id'),
+    resultDigest: text('result_digest'),
+    /**
+     * 最后一层拒绝/失败时的稳定错误码（P2-B2B-2，migration 22）。
+     * CHECK 由 migration SQL 建立；未失败为 null，终态行不再清空它。
+     */
+    lastErrorCode: text('last_error_code'),
+    /**
+     * 提案被**失效**的原因（P2-B2B-3.2，migration 23）。
+     *
+     * 与 `last_error_code` 分工不同：那个记录「执行时如何失败」，这个记录
+     * 「谁在什么时候把还没执行的提案作废」。一行最多有其中一个。
+     */
+    invalidationReason: text('invalidation_reason'),
+    /**
+     * 业务层对「这次到底新建了实体还是复用既有实体」的**确定结论**
+     * （P2-B2B-4.2，migration 24）。
+     *
+     * 只有需要区分的工具才写：`create_tag` 同名复用是合法成功，但 AI 必须
+     * 知道「没产生新标签」。无此概念的工具（create_record/update_record）
+     * 保持 null，不做伪枚举。
+     */
+    resultKind: text('result_kind'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    /** 毫秒时间戳；null 表示不过期（例如已进入终态的行）。 */
+    expiresAt: integer('expires_at')
+  },
+  (table) => [
+    // 仅用于「相似内容提示」的窗口查询，**不是**唯一约束。
+    index('mcp_write_ops_window_idx').on(
+      table.grantId,
+      table.toolName,
+      table.paramsDigest,
+      table.createdAt
+    ),
+    index('mcp_write_ops_status_idx').on(table.status, table.updatedAt)
+  ]
+)
+
 export const syncBaseline = sqliteTable('sync_baseline', {
   entityType: text('entity_type').notNull(),
   entityId: text('entity_id').notNull(),
@@ -498,7 +564,8 @@ export const schema = {
   localState,
   mcpClients,
   mcpOperationLog,
-  mcpIdempotency
+  mcpIdempotency,
+  mcpWriteOperations
 }
 
 
@@ -1225,4 +1292,61 @@ export const journeySnapshotFiles = sqliteTable(
     attributionConfidence: text('attribution_confidence')
   },
   (table) => [uniqueIndex('uq_journey_snapshot_file').on(table.snapshotId, table.repoRelativePath)]
+)
+
+/**
+ * P2-B2B-5.6：Lease 完成确认的持久发件箱（ACK Outbox）。
+ *
+ * ## 为什么需要一张表
+ *
+ * 业务 COMMIT 之后，Desktop 还要向 Cloud 发一次 `POST /device/leases/:id/complete`。
+ * 旧实现是 `void client.complete(...)`——进程在「已 COMMIT、未发 ACK」之间
+ * 退出，这次完成确认就**永久消失**：Cloud 只能等 `expires_at + 3s` 把租约
+ * 物化成 expired，而业务其实已经提交。表现是「Business succeeded / Lease expired」。
+ *
+ * 把「要发 ACK」这件事写进**同一个业务事务**，就得到与业务数据同生共死的一条
+ * 待办：COMMIT 成功则它必然存在，COMMIT 失败则它随之消失。
+ *
+ * ## 与四个状态域的关系（禁止混用）
+ *
+ * | 域 | 存在哪里 | 谁维护 |
+ * |---|---|---|
+ * | 业务数据 | records / record_tags … | 业务服务（同一事务） |
+ * | Proposal 状态 | `mcp_write_operations.status` | 状态机（同一事务） |
+ * | Execution Lease 状态 | **Cloud** 的 `mcp_execution_leases` | Cloud（ACK 驱动） |
+ * | ACK 交付状态 | **本表** | 本机 Worker（重试/退避） |
+ *
+ * 本表的 `permanent_error` 只表示「这条 ACK 再也送不出去了」，**不**表示业务失败。
+ */
+export const mcpAckOutbox = sqliteTable(
+  'mcp_ack_outbox',
+  {
+    outboxId: text('outbox_id').primaryKey(),
+    /**
+     * 一个 Lease 只允许一条完成确认。唯一索引让「重复入队」变成
+     * `on conflict do nothing`，而不是两条并发 ACK。
+     */
+    leaseId: text('lease_id').notNull(),
+    proposalId: text('proposal_id').notNull(),
+    /** `completed` | `aborted`（与 Cloud 的 complete schema 一致）。 */
+    result: text('result').notNull(),
+    /** 传给 Cloud 的 operation_status（本次实现固定 `executed`）。 */
+    operationStatus: text('operation_status').notNull(),
+    createdAt: integer('created_at').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: integer('next_attempt_at').notNull(),
+    lastAttemptAt: integer('last_attempt_at'),
+    /** 最近一次失败原因（只存分类/短码，不存 token 与业务内容）。 */
+    lastError: text('last_error'),
+    lastHttpStatus: integer('last_http_status'),
+    /**
+     * 非空 = 永久失败（例如 Cloud 明确回 `NOT_FOUND` / `BINDING_MISMATCH`，
+     * 或请求体不合法）。保留行以便诊断，但不再重试。**不代表业务失败**。
+     */
+    permanentError: text('permanent_error')
+  },
+  (table) => [
+    uniqueIndex('uq_ack_outbox_lease').on(table.leaseId),
+    index('idx_ack_outbox_due').on(table.nextAttemptAt)
+  ]
 )
