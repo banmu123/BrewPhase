@@ -1009,6 +1009,37 @@ alter table mcp_write_operations add column result_kind text
   ));
 `
 
+/**
+ * Migration 25（P2-B2B-5.6）：ACK Outbox。
+ *
+ * - `lease_id` 唯一：同一个 Lease 只允许一条完成确认，重复入队是 no-op；
+ * - `next_attempt_at` 单列索引：Worker 只按「到期的」扫描，不扫全表；
+ * - 不存任何凭据：设备 token 每次从内存取，绝不落库；
+ * - 不存业务参数：这一行只说「哪个 Lease 的完成确认还没送到」，
+ *   没有任何可以重放业务写入的信息。
+ */
+const ACK_OUTBOX_SQL = `
+create table if not exists mcp_ack_outbox (
+  outbox_id text primary key not null,
+  lease_id text not null,
+  proposal_id text not null,
+  result text not null,
+  operation_status text not null,
+  created_at integer not null,
+  attempts integer not null default 0,
+  next_attempt_at integer not null,
+  last_attempt_at integer,
+  last_error text,
+  last_http_status integer,
+  permanent_error text,
+  check (result in ('completed', 'aborted'))
+);
+create unique index if not exists uq_ack_outbox_lease
+  on mcp_ack_outbox (lease_id);
+create index if not exists idx_ack_outbox_due
+  on mcp_ack_outbox (next_attempt_at);
+`
+
 export const migrations: Migration[] = [
   { version: 1, name: 'init', sql: INIT_SQL },
   { version: 2, name: 'sync-align-ios', sql: SYNC_ALIGN_SQL },
@@ -1041,6 +1072,11 @@ export const migrations: Migration[] = [
     version: 24,
     name: 'mcp-write-operations-result-kind',
     sql: MCP_WRITE_OPERATIONS_RESULT_KIND_SQL
+  },
+  {
+    version: 25,
+    name: 'mcp-ack-outbox',
+    sql: ACK_OUTBOX_SQL
   }
 ]
 

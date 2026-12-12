@@ -1845,3 +1845,95 @@ describe('撤销契约确认门禁（P2-B2B-5.5A）', () => {
     currentUserId = USER
   })
 })
+
+/**
+ * P2-B2B-5.6：Worker 与 Service 的**接线**验证。
+ *
+ * 仓储与 Worker 的单测证明「怎么发、怎么留」；这一条证明**真实的 service
+ * 生命周期**确实会把遗留待办送出去——否则实现再正确，没接上也等于没有。
+ */
+describe('ACK Outbox 的启动/上线投递（P2-B2B-5.6）', () => {
+  const countOutbox = (): number =>
+    (handle.sqlite.prepare('select count(*) as n from mcp_ack_outbox').get() as { n: number }).n
+
+  async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) {
+        const rows = handle.sqlite.prepare('select * from mcp_ack_outbox').all()
+        throw new Error(
+          `timeout waiting for ACK delivery; rows=${JSON.stringify(rows)} completions=${gateway?.leaseCompletions.length ?? 'n/a'} link=${service?.status().linkState} err=${service?.status().lastError}`
+        )
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
+  it('启动时遗留的 ACK 会在上线后发送，并在成功后删除待办', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+
+    // 模拟「上一次进程 COMMIT 成功、ACK 还没发就退出」：库里躺着一条待办。
+    const { enqueueAckOutbox } = await import('../../src/main/database/repositories/ack-outbox')
+    enqueueAckOutbox(handle.db, {
+      leaseId: 'lease-left-behind',
+      proposalId: '11111111-1111-4111-8111-111111111111',
+      result: 'completed',
+      operationStatus: 'executed'
+    })
+    expect(countOutbox()).toBe(1)
+
+    service = makeService()
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+
+    await waitFor(() => gateway!.leaseCompletions.length === 1, 10_000)
+    expect(gateway.leaseCompletions[0]).toMatchObject({
+      leaseId: 'lease-left-behind',
+      proposalId: '11111111-1111-4111-8111-111111111111',
+      result: 'completed',
+      operationStatus: 'executed'
+    })
+    // ACK 必须带设备凭据（走 Authorization 头，不进 URL）。
+    expect(gateway.leaseCompletions[0]!.authorization).toBe(`Bearer ${MOCK_DEVICE_TOKEN}`)
+    await waitFor(() => countOutbox() === 0)
+  }, 20_000)
+
+  it('Cloud 返回 500 时保留待办（不删、不重放业务）', async () => {
+    gateway = await startMockGateway({
+      allowedTools: ALL_TOOLS,
+      grantEpoch: 1,
+      leaseCompleteStatus: 500
+    })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    await enableSwitch(paths)
+
+    const { enqueueAckOutbox } = await import('../../src/main/database/repositories/ack-outbox')
+    enqueueAckOutbox(handle.db, {
+      leaseId: 'lease-fails',
+      proposalId: '22222222-2222-4222-8222-222222222222',
+      result: 'completed',
+      operationStatus: 'executed'
+    })
+
+    service = makeService()
+    await service.start()
+    await waitForStatus(service, (s) => s.linkState === 'online')
+    await waitFor(() => gateway!.leaseCompletions.length >= 1, 10_000)
+
+    // 失败一次后仍然留着，且业务表没有任何变化（此处没有业务行可写）。
+    const row = handle.sqlite
+      .prepare('select attempts, last_http_status from mcp_ack_outbox where lease_id = ?')
+      .get('lease-fails') as { attempts: number; last_http_status: number } | undefined
+    expect(row).toBeDefined()
+    expect(row!.last_http_status).toBe(500)
+    expect(row!.attempts).toBeGreaterThanOrEqual(1)
+    const records = (
+      handle.sqlite.prepare('select count(*) as n from records').get() as { n: number }
+    ).n
+    expect(records).toBe(0)
+  }, 20_000)
+})

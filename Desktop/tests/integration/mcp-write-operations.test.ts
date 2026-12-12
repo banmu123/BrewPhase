@@ -78,7 +78,7 @@ const baseProposal = {
 describe('Migration 021：mcp_write_operations', () => {
   it('空库升级并建出表与索引（P2-B2B-4.2 后最新版本为 24）', () => {
     const version = handle.sqlite.pragma('user_version', { simple: true }) as number
-    expect(version).toBe(24)
+    expect(version).toBe(25)
 
     const table = handle.sqlite
       .prepare("select name from sqlite_master where type='table' and name='mcp_write_operations'")
@@ -94,7 +94,7 @@ describe('Migration 021：mcp_write_operations', () => {
     expect(indexes).toContain('mcp_write_ops_status_idx')
   })
 
-  it('已有库（user_version=20）顺序补跑 21、22、23、24，可重复执行', () => {
+  it('已有库（user_version=20）顺序补跑 21–25，可重复执行', () => {
     const file = join(dir, 'legacy.db')
     const raw = new Database(file)
     raw.pragma('user_version = 20')
@@ -103,7 +103,7 @@ describe('Migration 021：mcp_write_operations', () => {
     ).toBeUndefined()
 
     migrate(raw)
-    expect(raw.pragma('user_version', { simple: true })).toBe(24)
+    expect(raw.pragma('user_version', { simple: true })).toBe(25)
     expect(
       raw.prepare("select name from sqlite_master where name='mcp_write_operations'").get()
     ).toBeTruthy()
@@ -121,9 +121,14 @@ describe('Migration 021：mcp_write_operations', () => {
     expect(columns).toContain('invalidation_reason')
     expect(columns).toContain('result_kind')
 
+    // 25 的新表也必须由顺序迁移建出（升级到最新库）。
+    expect(
+      raw.prepare("select name from sqlite_master where name='mcp_ack_outbox'").get()
+    ).toBeTruthy()
+
     // 重复启动：不应抛错，也不应改版本。
     expect(() => migrate(raw)).not.toThrow()
-    expect(raw.pragma('user_version', { simple: true })).toBe(24)
+    expect(raw.pragma('user_version', { simple: true })).toBe(25)
     raw.close()
   })
 

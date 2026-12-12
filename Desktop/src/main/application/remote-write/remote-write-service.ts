@@ -20,6 +20,7 @@ import {
 import type { Db } from '../../database/client'
 import type { RemoteWriteGuardResult } from '../../remote/remote-write-guard'
 import { digestParams } from '../../database/repositories/mcp-idempotency'
+import { enqueueAckOutbox } from '../../database/repositories/ack-outbox'
 import {
   approveProposal,
   createProposal,
@@ -264,6 +265,14 @@ export class RemoteWriteService {
   private readonly ttlMs: number
   /** 本次确认的 Lease 单调截止时间；事务内每次业务写入前复核。 */
   private activeLeaseDeadlineMono: number | null = null
+  /**
+   * P2-B2B-5.6：本次确认所用的 Lease id。
+   *
+   * 只为了在**业务事务内**写一条 ACK 待办：`lease_id` 是 Cloud 侧完成确认的
+   * 唯一键。它与 `activeLeaseDeadlineMono` 同生共死——`confirm()` 入口清零，
+   * `leaseRefusal()` 校验通过后赋值。
+   */
+  private activeLeaseId: string | null = null
   /**
    * Lease 的 issuer / user 绑定。默认是**空串**：真实 Cloud 签发的 Lease 一定
    * 带非空 issuer 与 uuid 用户，因此「装配层忘了注入」的结果是 LEASE_INVALID
@@ -854,11 +863,13 @@ export class RemoteWriteService {
       )
     }
     this.activeLeaseDeadlineMono = performance.now() + remainingMs
+    this.activeLeaseId = lease.lease_id
     return null
   }
 
   confirm(proposalId: string, lease?: ExecutionLease): RemoteWriteDecision {
     this.activeLeaseDeadlineMono = null
+    this.activeLeaseId = null
     const now = this.now()
     const row = getProposal(this.db, proposalId)
     if (!row) return this.refuseDecision(proposalId, 'NOT_FOUND', 'unknown proposal')
@@ -1083,7 +1094,7 @@ export class RemoteWriteService {
           }
           return this.runHandler(scoped, row, payload, buffered)
         },
-        () => {
+        (scoped) => {
           // markSucceeded 已执行、事务即将 COMMIT：授权窗口的最后一次校验。
           // 留出 COMMIT 余量，过期就整笔回滚，绝不让越权写入落盘。
           if (
@@ -1091,6 +1102,23 @@ export class RemoteWriteService {
             performance.now() + LEASE_COMMIT_MARGIN_MS >= this.activeLeaseDeadlineMono
           ) {
             throw new LeaseExpiredError('execution lease expired before commit')
+          }
+          // P2-B2B-5.6：把「这次 Lease 的完成确认」写进**同一个事务**。
+          //
+          // 位置是刻意的：在 markSucceeded 之后、COMMIT 之前，且在任何
+          // HTTP 之前。事务提交 ⇒ 业务数据 + succeeded + ACK 待办同时存在；
+          // 事务回滚（含这里的 INSERT 失败）⇒ 三者一起消失。
+          //
+          // 不在这里发 HTTP、不在这里 await：SQLite 事务里不允许异步，
+          // 发送由 COMMIT 之后的 Worker 负责。
+          if (this.activeLeaseId !== null) {
+            enqueueAckOutbox(scoped, {
+              leaseId: this.activeLeaseId,
+              proposalId: row.proposalId,
+              result: 'completed',
+              operationStatus: 'executed',
+              now: this.now()
+            })
           }
         }
       )
@@ -1114,6 +1142,10 @@ export class RemoteWriteService {
       const refusal: RemoteWriteRefusalCode =
         error instanceof LeaseExpiredError ? 'LEASE_EXPIRED' : code
       return this.refuseDecision(row.proposalId, refusal, (error as Error).message)
+    } finally {
+      // 无论提交还是回滚，本次 Lease 都已完成它的使命：清掉绑定，
+      // 避免下一次执行误用一条已经用过（或已作废）的 lease_id。
+      this.activeLeaseId = null
     }
 
     if (outcome.kind === 'executed') {

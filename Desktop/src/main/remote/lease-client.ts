@@ -31,16 +31,61 @@ export type LeaseContext = {
   grantEpoch: number
 }
 
+/** 单次 ACK 的硬超时。Worker 串行发送，不能让一条请求挂住整个队列。 */
+const ACK_TIMEOUT_MS = 3_000
+
 export type LeaseFailure = 'OFFLINE' | 'INVALID' | 'REVOKING' | 'EPOCH_MISMATCH' | 'BINDING_MISMATCH' | 'EXPIRED'
+
+/**
+ * 一次 completion ACK 的结构化结果（P2-B2B-5.6）。
+ *
+ * 与 `complete()` 的区别：那个是「发了就算」的火忘式调用，返回值是 void；
+ * Outbox Worker 必须知道**该不该删掉这条待办**，所以需要三分类：
+ *
+ * - `delivered`：Cloud 已确认（200，含幂等的「已是终态」）；
+ * - `retry`：不确定或暂时性失败（网络、超时、401/403、5xx）→ 保留并退避；
+ * - `permanent`：Cloud 明确说这条 ACK 永远不会被接受（404 NOT_FOUND /
+ *   BINDING_MISMATCH、400 参数不合法）→ 保留行以便诊断，不再重试。
+ *
+ * **任何 4xx 都不默认算成功**：只有 2xx 才是 delivered。
+ */
+export type LeaseCompleteOutcome =
+  | { kind: 'delivered' }
+  | { kind: 'retry'; reason: string; httpStatus: number | null }
+  | { kind: 'permanent'; reason: string; httpStatus: number | null }
 
 export type LeaseClient = {
   acquire(context: LeaseContext): Promise<{ ok: true; lease: ExecutionLease } | { ok: false; code: LeaseFailure }>
   complete(lease: ExecutionLease, result: 'completed' | 'aborted', operationStatus: string): Promise<void>
+  /** Outbox Worker 专用：按 lease_id 发送，带超时与结构化结果。 */
+  completeById(
+    leaseId: string,
+    proposalId: string,
+    result: 'completed' | 'aborted',
+    operationStatus: string
+  ): Promise<LeaseCompleteOutcome>
   status(grantId: string): Promise<{ status: string; outstanding: number } | null>
 }
 
+/**
+ * 把连接用的 origin 归一化成 HTTPS 语义。
+ *
+ * 为什么需要：`cloudOrigin` 是**链接**（WSS）与 **API**（HTTPS）共用的一个值，
+ * 在 Desktop 内部有时以 `ws://` / `wss://` 形态出现（测试与部分配置）。
+ * `fetch` 只认 http(s)，直接把 `ws://` 传进去会抛 `unknown scheme`——
+ * 表现为 ACK 永远 `retry network`，而日志里看不出原因。
+ *
+ * 生产两者同主机同端口，`ws→http` / `wss→https` 是安全且等价的映射。
+ */
+function httpOriginOf(origin: string): string {
+  const trimmed = origin.replace(/\/$/, '')
+  if (trimmed.startsWith('wss://')) return `https://${trimmed.slice('wss://'.length)}`
+  if (trimmed.startsWith('ws://')) return `http://${trimmed.slice('ws://'.length)}`
+  return trimmed
+}
+
 export function createLeaseClient(origin: string, deviceToken: () => string | null): LeaseClient {
-  const base = origin.replace(/\/$/, '')
+  const base = httpOriginOf(origin)
   const authHeaders = (): Record<string, string> => {
     const token = deviceToken()
     if (!token) return {}
@@ -93,6 +138,42 @@ export function createLeaseClient(origin: string, deviceToken: () => string | nu
         })
       } catch {
         /* ACK 丢失由 Cloud 的 Lease 到期排空负责，不重放业务 */
+      }
+    },
+    async completeById(leaseId, proposalId, result, operationStatus) {
+      if (!deviceToken()) return { kind: 'retry', reason: 'no_credentials', httpStatus: null }
+      // ACK 不能无限挂起：Worker 是单循环，一次卡死会拖住后面所有待办。
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), ACK_TIMEOUT_MS)
+      try {
+        const res = await fetch(`${base}/device/leases/${encodeURIComponent(leaseId)}/complete`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ result, operation_status: operationStatus, proposal_id: proposalId }),
+          signal: controller.signal
+        })
+        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+        if (res.ok) return { kind: 'delivered' }
+        const code = typeof body.error === 'string' ? body.error : `HTTP_${res.status}`
+        // 401/403：凭据问题，等身份恢复后重试——**不**删待办。
+        if (res.status === 401 || res.status === 403) {
+          return { kind: 'retry', reason: code, httpStatus: res.status }
+        }
+        // 404：Lease 不存在 / 不属于本设备 / proposal 绑定不符 → 永不会再成功。
+        if (res.status === 404) {
+          return { kind: 'permanent', reason: code, httpStatus: res.status }
+        }
+        // 400：请求体不合法（我们的数据有问题）→ 重试一万次也一样。
+        if (res.status === 400) {
+          return { kind: 'permanent', reason: code, httpStatus: res.status }
+        }
+        // 其余（5xx 等）：暂时性，保留重试。
+        return { kind: 'retry', reason: code, httpStatus: res.status }
+      } catch (error) {
+        const aborted = error instanceof Error && error.name === 'AbortError'
+        return { kind: 'retry', reason: aborted ? 'timeout' : 'network', httpStatus: null }
+      } finally {
+        clearTimeout(timer)
       }
     },
     async status(grantId) {

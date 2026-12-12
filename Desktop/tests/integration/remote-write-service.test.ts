@@ -1278,3 +1278,97 @@ describe('P2-B2B-5.3B.1 Lease 时间边界', () => {
     return { service, proposalId: proposed.proposal.proposalId }
   }
 })
+
+/**
+ * P2-B2B-5.6：Service 层的 ACK Outbox 原子性。
+ *
+ * 单测已经证明「事务里一起写、一起回滚」；这里证明**真实 confirm 路径**
+ * 确实在同一个事务里落了待办——而不是实现者忘了接上那个钩子。
+ */
+describe('ACK Outbox 与业务事务（Service 层）', () => {
+  const countOutbox = (): number =>
+    (
+      handle.sqlite.prepare('select count(*) as n from mcp_ack_outbox').get() as {
+        n: number
+      }
+    ).n
+
+  it('确认执行成功 → 业务、succeeded、outbox 三者同时存在', () => {
+    const { service } = makeHarness()
+    const proposed = service.propose({
+      grantId: GRANT,
+      clientId: CLIENT,
+      toolName: 'create_record',
+      params: createRecordParams
+    })
+    if (!proposed.ok) throw new Error('propose failed')
+
+    const lease = testLease(handle.db, proposed.proposal.proposalId, handle.deviceId)
+    const decision = service.confirm(proposed.proposal.proposalId, lease)
+    expect(decision.kind).toBe('executed')
+    expect(countRecords()).toBe(1)
+    expect(getProposal(handle.db, proposed.proposal.proposalId)!.status).toBe('succeeded')
+
+    const outbox = handle.sqlite
+      .prepare('select lease_id, proposal_id, result, operation_status from mcp_ack_outbox')
+      .all() as {
+      lease_id: string
+      proposal_id: string
+      result: string
+      operation_status: string
+    }[]
+    expect(outbox).toHaveLength(1)
+    expect(outbox[0]).toMatchObject({
+      lease_id: lease.lease_id,
+      proposal_id: proposed.proposal.proposalId,
+      result: 'completed',
+      operation_status: 'executed'
+    })
+  })
+
+  it('执行失败（业务异常）→ 事务回滚：没有业务行，也没有 outbox', () => {
+    const { service, records } = makeHarness()
+    // 提案时记录还在（propose 会校验引用），确认前删掉——让业务 SQL 在
+    // 事务内抛 MISSING_REFERENCE，从而验证「回滚会带走 outbox」。
+    const item = records.createFromDraft({
+      carrier: 'text',
+      title: '稍后删除',
+      note: 'x',
+      url: '',
+      tagIds: []
+    } as never)
+    const proposed = service.propose({
+      grantId: GRANT,
+      clientId: CLIENT,
+      toolName: 'update_record',
+      params: { record_id: item.id, patch: { note: 'x' } }
+    })
+    if (!proposed.ok) throw new Error(proposed.message)
+    handle.sqlite.prepare('delete from records where id = ?').run(item.id)
+
+    const decision = service.confirm(
+      proposed.proposal.proposalId,
+      testLease(handle.db, proposed.proposal.proposalId, handle.deviceId)
+    )
+    expect(decision.kind).toBe('refused')
+    expect(countOutbox()).toBe(0)
+    expect(getProposal(handle.db, proposed.proposal.proposalId)!.status).toBe('failed')
+  })
+
+  it('重放确认不会新增第二条 outbox（同一 lease 唯一）', () => {
+    const { service } = makeHarness()
+    const proposed = service.propose({
+      grantId: GRANT,
+      clientId: CLIENT,
+      toolName: 'create_record',
+      params: createRecordParams
+    })
+    if (!proposed.ok) throw new Error('propose failed')
+
+    const lease = testLease(handle.db, proposed.proposal.proposalId, handle.deviceId)
+    expect(service.confirm(proposed.proposal.proposalId, lease).kind).toBe('executed')
+    expect(service.confirm(proposed.proposal.proposalId, lease).kind).toBe('replayed')
+    expect(countOutbox()).toBe(1)
+    expect(countRecords()).toBe(1)
+  })
+})

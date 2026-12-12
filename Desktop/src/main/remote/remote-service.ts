@@ -11,6 +11,7 @@ import {
 } from '../../shared/contracts/remote-write'
 import type { RemoteWriteDecision } from '../../shared/contracts/remote-write'
 import { createLeaseClient } from './lease-client'
+import { createAckOutboxWorker } from './ack-outbox-worker'
 import { fetchRemoteWriteControl } from './control-client'
 import {
   REMOTE_HELLO_CAPABILITIES,
@@ -1343,6 +1344,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     link.lastError = null
     link.reportedServiceable = null
     transition(link, 'online')
+    // P2-B2B-5.6：连接恢复 = ACK 投递条件恢复。先立刻扫一次，再开后台清扫。
+    startAckSweep()
+    void ackOutbox.drainOnce()
     startHeartbeat(helloOk.heartbeat_ms, helloOk.idle_timeout_ms)
     reportStatus()
     log(`[remote] online: ${helloOk.grants.length} grant(s), epoch ${helloOk.grant_epoch}`)
@@ -1783,6 +1787,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         // 建立的 socket。只改状态会留下「界面已关闭、Cloud 仍看到一条连接」
         // 的假死连接，且没有任何定时器会去收拾它。
         clearTimers()
+        stopAckSweep()
         abortAttempt()
         transport?.close(1000, 'disabled')
         if (link.state !== 'idle') transition(link, 'idle')
@@ -2580,6 +2585,48 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
 
   // MARK: - 生命周期
 
+  // MARK: - ACK Outbox（P2-B2B-5.6）
+
+  /**
+   * Lease 完成确认的发送器。
+   *
+   * 只走 HTTPS，与 WSS 是否在线无关；凭据每次从内存里的 `deviceToken` 取，
+   * **绝不落库**。没有凭据时返回 retry，待办保留，等身份恢复。
+   */
+  const ackOutbox = createAckOutboxWorker({
+    db: deps.db,
+    now: () => Date.now(),
+    log,
+    send: async (item) => {
+      const origin = deps.cloudOrigin ?? ''
+      if (!origin || !deviceToken) {
+        return { kind: 'retry', reason: 'no_credentials', httpStatus: null }
+      }
+      const client = createLeaseClient(origin.replace(/\/$/, ''), () => deviceToken)
+      return await client.completeById(item.leaseId, item.proposalId, item.result, item.operationStatus)
+    }
+  })
+
+  /**
+   * 在线期间的后台清扫。30s 一次；每行自己的 `next_attempt_at` 决定是否真的
+   * 发送，所以这个定时器只是「闹钟」，不是重试频率。
+   */
+  const ACK_SWEEP_INTERVAL_MS = 30_000
+  let ackSweepTimer: ReturnType<typeof setInterval> | null = null
+  const startAckSweep = (): void => {
+    if (ackSweepTimer) return
+    ackSweepTimer = setInterval(() => {
+      void ackOutbox.drainOnce()
+    }, ACK_SWEEP_INTERVAL_MS)
+    // 后台定时器不应阻止进程退出。
+    ackSweepTimer.unref?.()
+  }
+  const stopAckSweep = (): void => {
+    if (!ackSweepTimer) return
+    clearInterval(ackSweepTimer)
+    ackSweepTimer = null
+  }
+
   const serviceApi: RemoteService = {
     async start() {
       if (started) return
@@ -2657,6 +2704,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         applyGateFailure(gate.code)
         return
       }
+      // P2-B2B-5.6：启动扫描。身份可用且用户允许远程访问时才尝试——
+      // 网络不通就失败保留，等 WSS 在线时再补。
+      void ackOutbox.drainOnce()
       await connect()
     },
 
@@ -2670,6 +2720,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       await invalidateAndDrainPairing('shutdown')
       clearTimers()
       clearRotationTimer()
+      stopAckSweep()
       resetConnectionState()
       transport?.close(1000, 'shutdown')
       transport = null
@@ -2749,8 +2800,19 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       const acquired = await client.acquire(context)
       if (!acquired.ok) return writer.confirm(proposalId) // LEASE_REQUIRED，绝不降级执行
       const decision = writer.confirm(proposalId, acquired.lease)
-      const completed = decision.kind === 'executed' || decision.kind === 'replayed' || decision.kind === 'already_applied'
-      void client.complete(acquired.lease, completed ? 'completed' : 'aborted', decision.kind)
+      const completed =
+        decision.kind === 'executed' || decision.kind === 'replayed' || decision.kind === 'already_applied'
+      if (completed) {
+        // P2-B2B-5.6：完成确认不再「发出去就不管」。
+        //
+        // 业务事务里已经写入了 outbox 行；这里只是**立即尝试**一次投递，
+        // 失败也有持久待办兜底。刻意不 await：业务已经 COMMIT，IPC 的
+        // 返回不该被网络往返拖住（旧实现是 void 火忘，丢失后无人知晓）。
+        void ackOutbox.drainOnce()
+      } else {
+        // aborted 没有业务提交，不需要持久化：租约到期会自行收敛。
+        void client.complete(acquired.lease, 'aborted', decision.kind)
+      }
       return decision
     },
 
@@ -2823,6 +2885,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     async disable() {
       // 先推进代际：从这一刻起，任何在途的旧收尾都不再能改动状态。
       const epoch = ++accessEpoch
+      // P2-B2B-5.6：关闭远程访问 = 停止出站，包括 ACK 投递。
+      // 待办**不删除**，下次开启或重启后会继续；这里只停后台闹钟。
+      stopAckSweep()
       // 「关闭」= 用户主动暂停：保留 autoConnect（意愿未撤回），
       // 只加 `user` 原因，不碰 session / security。恢复仍走 enable()。
       addPause('user')

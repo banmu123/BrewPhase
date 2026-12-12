@@ -1293,3 +1293,60 @@ export const journeySnapshotFiles = sqliteTable(
   },
   (table) => [uniqueIndex('uq_journey_snapshot_file').on(table.snapshotId, table.repoRelativePath)]
 )
+
+/**
+ * P2-B2B-5.6：Lease 完成确认的持久发件箱（ACK Outbox）。
+ *
+ * ## 为什么需要一张表
+ *
+ * 业务 COMMIT 之后，Desktop 还要向 Cloud 发一次 `POST /device/leases/:id/complete`。
+ * 旧实现是 `void client.complete(...)`——进程在「已 COMMIT、未发 ACK」之间
+ * 退出，这次完成确认就**永久消失**：Cloud 只能等 `expires_at + 3s` 把租约
+ * 物化成 expired，而业务其实已经提交。表现是「Business succeeded / Lease expired」。
+ *
+ * 把「要发 ACK」这件事写进**同一个业务事务**，就得到与业务数据同生共死的一条
+ * 待办：COMMIT 成功则它必然存在，COMMIT 失败则它随之消失。
+ *
+ * ## 与四个状态域的关系（禁止混用）
+ *
+ * | 域 | 存在哪里 | 谁维护 |
+ * |---|---|---|
+ * | 业务数据 | records / record_tags … | 业务服务（同一事务） |
+ * | Proposal 状态 | `mcp_write_operations.status` | 状态机（同一事务） |
+ * | Execution Lease 状态 | **Cloud** 的 `mcp_execution_leases` | Cloud（ACK 驱动） |
+ * | ACK 交付状态 | **本表** | 本机 Worker（重试/退避） |
+ *
+ * 本表的 `permanent_error` 只表示「这条 ACK 再也送不出去了」，**不**表示业务失败。
+ */
+export const mcpAckOutbox = sqliteTable(
+  'mcp_ack_outbox',
+  {
+    outboxId: text('outbox_id').primaryKey(),
+    /**
+     * 一个 Lease 只允许一条完成确认。唯一索引让「重复入队」变成
+     * `on conflict do nothing`，而不是两条并发 ACK。
+     */
+    leaseId: text('lease_id').notNull(),
+    proposalId: text('proposal_id').notNull(),
+    /** `completed` | `aborted`（与 Cloud 的 complete schema 一致）。 */
+    result: text('result').notNull(),
+    /** 传给 Cloud 的 operation_status（本次实现固定 `executed`）。 */
+    operationStatus: text('operation_status').notNull(),
+    createdAt: integer('created_at').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: integer('next_attempt_at').notNull(),
+    lastAttemptAt: integer('last_attempt_at'),
+    /** 最近一次失败原因（只存分类/短码，不存 token 与业务内容）。 */
+    lastError: text('last_error'),
+    lastHttpStatus: integer('last_http_status'),
+    /**
+     * 非空 = 永久失败（例如 Cloud 明确回 `NOT_FOUND` / `BINDING_MISMATCH`，
+     * 或请求体不合法）。保留行以便诊断，但不再重试。**不代表业务失败**。
+     */
+    permanentError: text('permanent_error')
+  },
+  (table) => [
+    uniqueIndex('uq_ack_outbox_lease').on(table.leaseId),
+    index('idx_ack_outbox_due').on(table.nextAttemptAt)
+  ]
+)

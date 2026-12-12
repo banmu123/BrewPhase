@@ -162,6 +162,11 @@ export type MockRegistrationResult = {
 }
 
 export type MockGatewayOptions = {
+  /**
+   * P2-B2B-5.6：Lease 完成确认端点的失败注入。
+   * 设置后 `/device/leases/:id/complete` 返回该状态码（用于测「失败保留待办」）。
+   */
+  leaseCompleteStatus?: number
   /** 设备公钥（Desktop 侧生成的 SPKI DER）。用于 hello 验签。 */
   devicePublicKey?: KeyObject
   /** 设备表。缺省为 `dev-1` + `bp_dev_test` + active（既有测试沿用的默认值）。 */
@@ -211,6 +216,14 @@ export type MockGateway = {
   lastUpgradeHeaders: Record<string, string | string[] | undefined> | null
   /** claim 请求次数（验证「原子一次性领取」与轮询行为）。 */
   claimAttempts: number
+  /** P2-B2B-5.6：收到的 Lease 完成确认（ACK），按序。 */
+  leaseCompletions: Array<{
+    leaseId: string
+    proposalId: string | null
+    result: string | null
+    operationStatus: string | null
+    authorization: string | undefined
+  }>
   /** 注册过的设备（测试断言用）。 */
   devices: Map<string, { deviceId: string; status: string; token: string | null }>
   /**
@@ -342,6 +355,19 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
   let lastRejectReason: string | null = null
   let lastUpgradeHeaders: Record<string, string | string[] | undefined> | null = null
   let claimAttempts = 0
+  /**
+   * P2-B2B-5.6：收到的 Lease 完成确认（ACK）。
+   *
+   * 只记录，不模拟 Cloud 的完整状态机——这里要证明的是「Desktop 真的把
+   * ACK 发出去了、发的是哪条 Lease」，幂等与终态由 Cloud 侧测试覆盖。
+   */
+  const leaseCompletions: Array<{
+    leaseId: string
+    proposalId: string | null
+    result: string | null
+    operationStatus: string | null
+    authorization: string | undefined
+  }> = []
   let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0)
 
   const rejectUpgrade = (
@@ -388,6 +414,31 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
       return json(200, { device_id: device.deviceId, status: 'revoked' })
     }
     if (req.method !== 'POST') return fail(405, 'method_not_allowed')
+
+    // P2-B2B-5.6：Lease 完成确认。返回 200 即「已接受」——与 Cloud 一致，
+    // 重复 ACK 也是 200（幂等）。
+    {
+      const completeMatch = /^\/device\/leases\/([^/]+)\/complete$/.exec(url.pathname)
+      if (completeMatch) {
+        let body: Record<string, unknown> = {}
+        try {
+          body = JSON.parse(await readBody(req)) as Record<string, unknown>
+        } catch {
+          return fail(400, 'invalid_arguments')
+        }
+        leaseCompletions.push({
+          leaseId: decodeURIComponent(completeMatch[1]),
+          proposalId: typeof body.proposal_id === 'string' ? body.proposal_id : null,
+          result: typeof body.result === 'string' ? body.result : null,
+          operationStatus: typeof body.operation_status === 'string' ? body.operation_status : null,
+          authorization: req.headers.authorization
+        })
+        if (options.leaseCompleteStatus !== undefined) {
+          return fail(options.leaseCompleteStatus, 'injected_failure')
+        }
+        return json(200, { ok: true, grant_status: 'active' })
+      }
+    }
 
     // register：需要用户 Bearer（协议 §3.2）。Mock 不校验 token 内容，只校验存在。
     if (url.pathname === '/mcp-devices/register') {
@@ -811,6 +862,9 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
     },
     get claimAttempts() {
       return claimAttempts
+    },
+    get leaseCompletions() {
+      return leaseCompletions
     },
     send(frame) {
       sendRaw(JSON.stringify(frame))
