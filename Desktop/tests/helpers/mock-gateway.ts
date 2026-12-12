@@ -220,6 +220,26 @@ export type MockGateway = {
   holdLeaseCompletions(): void
   /** 释放所有被扣留的 complete 响应。 */
   releaseLeaseCompletions(): void
+  /**
+   * P2-B2B-5.6.3：扣留 `/rotate` 响应，用来制造**可控的轮换窗口**。
+   *
+   * 请求已经抵达服务端（`rotations` 已记账），但响应不发——Desktop 的
+   * `performRotation()` 会停在 `await registrar.rotate(...)` 上，于是
+   * `rotation.promise` 一直挂着。这是 `prepareForSignOut()` 里那段
+   * `await rotation.promise` 的真实来源：不能用同步 Mock 让竞态消失。
+   */
+  holdRotations(): void
+  /** 释放所有被扣留的轮换响应。 */
+  releaseRotations(): void
+  /**
+   * P2-B2B-5.6.3：强制断开所有**已建立**的 socket（异常断开，非关闭握手）。
+   *
+   * 用来在「session transition 进行中」制造一次真实重连：客户端会走
+   * `handleClose` → `scheduleReconnect` → `connect()` → 新握手 → `hello_ok`。
+   * 这是验证「显式暂停不被 hello_ok 解除」唯一可信的入口——直接调内部函数
+   * 等于绕过真实路径。
+   */
+  dropLiveConnections(): void
   /** P2-B2B-5.6：收到的 Lease 完成确认（ACK），按序。 */
   leaseCompletions: Array<{
     leaseId: string
@@ -368,6 +388,11 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
   /** P2-B2B-5.6.1：扣留 complete 响应，用来构造「第一条在途」的竞态。 */
   let completionHold: Promise<void> | null = null
   let releaseCompletionHold: (() => void) | null = null
+  /** P2-B2B-5.6.3：扣留 rotate 响应，构造「轮换尚未落定」的窗口。 */
+  let rotateHold: Promise<void> | null = null
+  let releaseRotateHold: (() => void) | null = null
+  /** P2-B2B-5.6.3：当前活着的服务端 socket，供 `dropLiveConnections()` 使用。 */
+  const liveSockets = new Set<import('node:stream').Duplex>()
   const leaseCompletions: Array<{
     leaseId: string
     proposalId: string | null
@@ -524,6 +549,9 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
         rejected: null
       }
       rotations.push(record)
+      // 扣留响应：请求已记账，客户端还在等。用来在 `prepareForSignOut()`
+      // 的 `await rotation.promise` 上开一个可控的时间窗。
+      if (rotateHold) await rotateHold
 
       if (nextRotateFailure) {
         const injected = nextRotateFailure
@@ -742,6 +770,8 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
     socket = netSocket
     connections += 1
     buffer = Buffer.alloc(0)
+    liveSockets.add(netSocket)
+    netSocket.on('close', () => liveSockets.delete(netSocket))
 
     /** 服务端设备公钥：优先设备表里的裸公钥，其次 options 的 SPKI。 */
     const deviceKey = resolveDeviceKey(device, options.devicePublicKey)
@@ -886,6 +916,22 @@ export async function startMockGateway(options: MockGatewayOptions = {}): Promis
       releaseCompletionHold?.()
       completionHold = null
       releaseCompletionHold = null
+    },
+    holdRotations() {
+      if (rotateHold) return
+      rotateHold = new Promise<void>((resolve) => {
+        releaseRotateHold = resolve
+      })
+    },
+    releaseRotations() {
+      releaseRotateHold?.()
+      rotateHold = null
+      releaseRotateHold = null
+    },
+    dropLiveConnections() {
+      const all = [...liveSockets]
+      liveSockets.clear()
+      for (const live of all) live.destroy()
     },
     send(frame) {
       sendRaw(JSON.stringify(frame))

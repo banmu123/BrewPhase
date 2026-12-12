@@ -1362,13 +1362,21 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     transition(link, 'online')
     // P2-B2B-5.6：连接恢复 = ACK 投递条件恢复。先解除暂停，再扫一次。
     //
-    // P2-B2B-5.6.2：这里也是**唯一**允许解除睡眠暂停的地方。唤醒后必须先
-    // 重新握手成功（本函数），`ackSuspended` 才会归零——在此之前 `resume()`
-    // 只是发起连接，`drainAckOutbox()` 会直接返回，积压的 ACK 一条都发不出去。
-    ackSuspended = false
-    resumeAck()
-    startAckSweep()
-    void ackOutbox.drainOnce()
+    // P2-B2B-5.6.3：这里是**唯一**允许按握手解除 hold 的地方，且有两道前置：
+    //   1. 当前 hold 必须是 `release === 'handshake'`——登出进行中、已登出、
+    //      已撤回写入确认、进程退出这四种不受理握手；
+    //   2. `canConnect()` 必须为真——挡住「旧连接迟到的 hello_ok」在身份已经
+    //      变化之后把发送重新打开。
+    // 任一不满足就保持暂停，并把原因写进日志（否则「连上了但 ACK 不发」无法排障）。
+    if (canConnect().ok && (ackHold === null || ackHold.release === 'handshake')) {
+      ackHold = null
+      resumeAck()
+      startAckSweep()
+      void ackOutbox.drainOnce()
+    } else {
+      const why = ackHold ? `held by ${ackHold.reason}` : 'gate not satisfied'
+      log(`[ack-outbox] handshake did not resume sending (${why})`)
+    }
     startHeartbeat(helloOk.heartbeat_ms, helloOk.idle_timeout_ms)
     reportStatus()
     log(`[remote] online: ${helloOk.grants.length} grant(s), epoch ${helloOk.grant_epoch}`)
@@ -1802,7 +1810,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   const applyGateFailure = (code: Extract<ConnectGate, { ok: false }>['code']): void => {
     switch (code) {
       case 'shutting_down':
-        stopAck('shutting_down')
+        stopAck('shutdown')
         return
       case 'disabled':
         // 门禁判为「开关关闭」时，本地必须**收敛到零出站**，而不只是改一个
@@ -1818,7 +1826,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         return
       case 'blocked':
         // 需要重新授权：本地同样必须零出站，包括 ACK。
-        stopAck('gate_blocked')
+        stopAck('blocked')
         if (link.state !== 'blocked') transition(link, 'blocked', 'reauthentication required')
         publish()
         return
@@ -2617,17 +2625,56 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   // MARK: - ACK Outbox（P2-B2B-5.6）
 
   /**
-   * P2-B2B-5.6.2：系统睡眠标志。
+   * P2-B2B-5.6.3：ACK 出站的**生命周期授权**（唯一权威）。
    *
-   * 与 `pauseReasons` 的区别是它**不进 state.json**：睡一觉不需要持久化，
-   * 也不该在重启后被继承（重启后进程会重新走 `start()` 的完整门禁）。
+   * 5.6.2 用一个 `ackSuspended` 布尔值挡住了睡眠，但其余暂停只存在 Worker
+   * 内部的 `paused` 标志里，而那个标志是可被 `resumeAck()` 清掉的——`resumeAck()`
+   * 又曾经被公开的 `drainAckOutbox()` 调用。结果是：一次普通 IPC drain，
+   * 只要此刻 `canConnect()` 恰好为真，就能把「登出进行中」的暂停重新打开。
    *
-   * 它约束的只有 ACK 出站：睡眠期间即使身份门禁全部通过、`canConnect()`
-   * 返回 ok，也不允许发送。**清除点只有一个**——`handleHelloOk()`，也就是
-   * 「唤醒后重新握手成功」。这样 `resume()`、`drainAckOutbox()` 都不可能
-   * 绕过握手把积压的 ACK 放出去。
+   * 现在把「是否允许出站」从 Worker 内部搬到这里，作为唯一权威：
+   *
+   * - `ackHold === null` → 授权出站；
+   * - `ackHold !== null` → 禁止出站，且**谁能解除由 `release` 决定**。
+   *
+   * 写权限只有两处：`stopAck()` 设值、`handleHelloOk()` / `releaseAckHold()` 清值。
+   * `drainAckOutbox()` 只读不写。这是本阶段的核心不变量。
    */
-  let ackSuspended = false
+  type AckHold = {
+    reason: string
+    /**
+     * `handshake`：下一次**有效**的 `hello_ok` 可以解除。
+     * `explicit`：握手也不解除，只能由对应的生命周期动作显式清。
+     */
+    release: 'handshake' | 'explicit'
+  }
+
+  /**
+   * 只有这四种暂停不接受「握手成功」作为解除理由。
+   *
+   * 判据不是「严重程度」，而是**握手成功能否证明该恢复**：
+   *
+   * - `sign_out_pending`：登出还没收敛，期间任何握手都属于即将被拆掉的那一代；
+   * - `signed_out`：用户已不在登录态，握手成功不代表他愿意让 ACK 出站；
+   * - `contract_revoked`：用户撤回了写入同意，连接正常 ≠ 同意恢复写入；
+   * - `shutdown`：进程正在退出。
+   *
+   * 其余原因（`no_user` / `no_credentials` / `blocked` / `origin_mismatch` /
+   * `device_revoked` / `reauth_required` / `gate_disabled`）本身就写在
+   * `canConnect()` 里：它们存在时握手根本不可能成功，所以 `handshake` 策略
+   * 等于「先修好门禁，再连上」。这是自洽，不是放水。
+   */
+  const EXPLICIT_ACK_HOLDS = new Set<string>([
+    'sign_out_pending',
+    'signed_out',
+    'contract_revoked',
+    'shutdown'
+  ])
+
+  let ackHold: AckHold | null = null
+
+  /** 当前是否允许 ACK 出站。`drainAckOutbox()` 与 `shouldSend()` 共用这一个判据。 */
+  const ackRunning = (): boolean => ackHold === null
 
   /**
    * Lease 完成确认的发送器。
@@ -2641,9 +2688,12 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     log,
     // 每一条发送前都重新过门禁：账户切换 / origin 变更 / 开关关闭 / 凭据失效
     // 都可能发生在两条之间。返回 false 时 Worker 立即停手且不改任何行。
-    // P2-B2B-5.6.2：睡眠期间 `canConnect()` 可能仍然为真（开关与身份都没变），
-    // 所以必须单独看 `ackSuspended`——否则睡眠中积压的 ACK 会被发出去。
-    shouldSend: () => canConnect().ok && !ackSuspended,
+    // P2-B2B-5.6.3：两道判据缺一不可。
+    //
+    // `canConnect()` 回答「现在允不允许连接」；`ackRunning()` 回答「生命周期
+    // 允不允许出站」。后者握在 `ackHold` 里，只有 `stopAck()` 设值、只有
+    // 握手成功或对应生命周期动作清值——任何 IPC 调用都碰不到它。
+    shouldSend: () => ackRunning() && canConnect().ok,
     send: async (item, signal) => {
       // 第二道检查：`shouldSend` 通过之后到这里仍可能被并发收紧。
       const gate = canConnect()
@@ -2655,8 +2705,15 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
           retryAfterMs: 30_000
         }
       }
-      if (ackSuspended) {
-        return { kind: 'retry', reason: 'suspended', httpStatus: null, retryAfterMs: 30_000 }
+      if (!ackRunning()) {
+        // shouldSend 通过之后被并发收紧（例如刚好停发）。按「未完成的尝试」
+        // 处理：不改行，等授权恢复后重发。
+        return {
+          kind: 'retry',
+          reason: `ack_hold_${ackHold!.reason}`,
+          httpStatus: null,
+          retryAfterMs: 30_000
+        }
       }
       const origin = deps.cloudOrigin ?? ''
       if (!origin || !deviceToken) {
@@ -2695,22 +2752,61 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
 
 
   /**
-   * 收紧 ACK 出站：停闹钟 + 暂停 Worker + 中止在途请求。
+   * 收紧 ACK 出站：登记暂停原因 + 停闹钟 + 暂停 Worker + 中止在途请求。
    *
    * 所有「本地必须收敛到零出站」的路径都走这一个函数——账户不匹配、
    * origin 不匹配、凭据不可用、安全阻断、用户关闭、登出、忘记设备、
-   * 撤回确认、系统睡眠、退出。**不改 Outbox 行**：这些待办等门禁恢复后继续。
+   * 撤回确认、系统睡眠、退出。**不改 Outbox 行**：这些待办等授权恢复后继续。
    *
-   * `reason` 只用于日志：出问题时要能一眼看出「是哪条生命周期路径停的」，
-   * 否则「ACK 不发」这件事在五种原因下长得完全一样。
+   * 它与 5.6.2 的关键差异：**暂停原因本身被记下来了**，而不只是把 Worker
+   * 的 `paused` 翻成 true。原因决定「谁能解除」，这件事必须由生命周期说了算，
+   * 不能由「此刻 `canConnect()` 恰好为真」说了算。
    */
   const stopAck = (reason: string): void => {
+    const next: AckHold['release'] = EXPLICIT_ACK_HOLDS.has(reason) ? 'explicit' : 'handshake'
+    // **release 只升不降**。
+    //
+    // 反例说明为什么必须这样：`prepareForSignOut()` 登记了 `sign_out_pending`
+    // （explicit），登出进行中 `reconcile()` 恰好发现 `currentUserId === null`
+    // 又登记了 `signed_out`——这两个都是 explicit，没问题。但如果它登记的是
+    // `no_user`（handshake），一次覆盖就会把「登出进行中」降级成「握手即可
+    // 解除」，于是轮换自己那次重连的 `hello_ok` 就能把暂停打开。
+    //
+    // 因此：已经 explicit 的暂停，后续任何原因都不能把它变成 handshake。
+    // 反向（handshake → explicit）允许，那是收紧。
+    const release: AckHold['release'] = ackHold?.release === 'explicit' ? 'explicit' : next
+    ackHold = { reason, release }
     stopAckSweep()
     ackOutbox.pause()
-    log(`[ack-outbox] stopped (${reason})`)
+    log(`[ack-outbox] stopped (${reason}, release=${release})`)
   }
 
-  /** 门禁恢复：只清暂停标志，真正发送由 drain 触发。 */
+  /**
+   * 显式解除一个**指定原因**的暂停。
+   *
+   * 只在当前 hold 的 reason 完全匹配时才清——「登录回来」的代码不会顺手
+   * 把 `contract_revoked` 或 `forgotten` 一起清了。不匹配返回 false 且无副作用。
+   *
+   * 注意它**不** `resumeAck()`：授权与执行是两道闸。清掉 hold 之后 Worker
+   * 仍然是暂停的，要等下一次有效 `hello_ok` 才真正恢复发送。
+   */
+  const releaseAckHold = (reason: string): boolean => {
+    if (ackHold?.reason !== reason) return false
+    ackHold = null
+    log(`[ack-outbox] hold released (${reason}); waiting for handshake to resume`)
+    return true
+  }
+
+  /**
+   * 恢复 Worker 的执行。**调用权限只有两处**：
+   *
+   * | 调用点 | 何时 | 前置条件 |
+   * |---|---|---|
+   * | `start()` | 新进程启动 | `ackHold` 恒为 null（进程内状态不继承），且启动门禁通过 |
+   * | `handleHelloOk()` | 连接建立成功 | `ackHold === null` 或 `ackHold.release === 'handshake'`，且 `canConnect().ok` |
+   *
+   * 不在此表内的任何地方（含 `drainAckOutbox()`）都无权调用。
+   */
   const resumeAck = (): void => {
     ackOutbox.resume()
     log('[ack-outbox] resumed')
@@ -2796,8 +2892,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // P2-B2B-5.6：启动扫描。身份可用且用户允许远程访问时才尝试——
       // 网络不通就失败保留，等 WSS 在线时再补。
       //
-      // 这里不需要检查 `ackSuspended`：它是进程内标志，新进程恒为 false
-      // （睡眠状态不会跨进程继承）。
+      // 这里不需要检查 `ackHold`：它是进程内状态，新进程恒为 null
+      // （睡眠 / 登出 / 撤回确认都不跨进程继承）——这也是 §P0-4 的边界：
+      // 旧进程的暂停原因绝不能泄漏到新进程。
       resumeAck()
       void ackOutbox.drainOnce()
       await connect()
@@ -2821,18 +2918,19 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       publish()
     },
 
+    /**
+     * 手动触发一次投递。**没有任何恢复权限。**
+     *
+     * 5.6.3 之前这里写的是 `if (canConnect().ok) resumeAck()`——一次 IPC 调用
+     * 就能把「登出进行中」「已撤回确认」「设备已遗忘」这些生命周期暂停重新
+     * 打开，只要此刻身份门禁恰好还是通的。现在它只驱动**已经获准运行**的
+     * Worker：授权由 `ackHold` 单独持有，而这里只读不写。
+     */
     async drainAckOutbox() {
-      // P2-B2B-5.6.2：睡眠期间即使身份门禁全过也不发。
-      //
-      // 没有这一条，一个 IPC 调用就能把 `resume()` 里的「等握手」绕过去：
-      // `canConnect()` 只看开关与身份，睡眠并不改变它们，于是它会判 ok、
-      // 解除暂停并立刻把积压的 ACK 发出去——而连接可能早就断了。
-      if (ackSuspended) {
-        log('[ack-outbox] drain skipped: system is suspended')
+      if (!ackRunning()) {
+        log(`[ack-outbox] drain skipped: held by ${ackHold!.reason}`)
         return
       }
-      // 门禁不通过时不要「先 resume 再发」：resume 只应在确知身份可用时调用。
-      if (canConnect().ok) resumeAck()
       await ackOutbox.drainOnce()
     },
 
@@ -2874,6 +2972,11 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         publish()
         return contractState()
       }
+      // 重新接受同一版本的契约：解除「撤回」造成的暂停。
+      //
+      // 只清 `contract_revoked` 这一个原因，且**不** resume Worker——真正恢复
+      // 发送仍要等 enable 之后的下一次 `hello_ok`。两道闸各自独立。
+      releaseAckHold('contract_revoked')
       publish()
       return contractState()
     },
@@ -2885,7 +2988,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 在途的那条 ACK 就算已经抵达 Cloud 也撤不回来，但**本地**不能继续
       // 用这份已经失效的同意往下发。待办行原样保留（含 attempts 与
       // next_attempt_at），重新启用时必须重新走 5.5A 的确认流程。
-      stopAck('write_contract_revoked')
+      stopAck('contract_revoked')
       // 先收紧内存再落盘：即使写盘失败，本次运行也已经不再满足确认条件。
       localState = { ...localState, writeContract: null }
       addPause('user')
@@ -3002,7 +3105,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       const epoch = ++accessEpoch
       // P2-B2B-5.6：关闭远程访问 = 停止出站，包括 ACK 投递。
       // 待办**不删除**，下次开启或重启后会继续；这里停闹钟并中止在途请求。
-      stopAck('disabled')
+      stopAck('gate_disabled')
       // 「关闭」= 用户主动暂停：保留 autoConnect（意愿未撤回），
       // 只加 `user` 原因，不碰 session / security。恢复仍走 enable()。
       addPause('user')
@@ -3165,7 +3268,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 请求仍然带着旧 token 在飞；如果等到 `store.forget()` 之后才停，中间
       // 这段窗口足以让批次里剩下的行带着「这台已经不存在的设备」的凭据出站。
       // 放在函数第一行，窗口为零。
-      stopAck('forget')
+      stopAck('forgotten')
       // 顺序：先停路由（关开关）→ 清缓存/上下文 → **等在途配对收敛** →
       // 代际号 +1 并删凭据。
       accessEpoch += 1
@@ -3207,11 +3310,16 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     async prepareForSignOut() {
       // P2-B2B-5.6.2（P0-1）：**入口第一件事**是停 ACK，早于下面那次 await。
       //
-      // 轮换可能正卡在一次 HTTP 往返上（最长数秒），而登出已经开始。等到
-      // 轮换落定再停，中间这段时间 Worker 仍会带着旧 deviceToken 把积压的
-      // ACK 发出去——那正是「已经登出、却还在以该账户的设备身份出站」。
-      // 停止与轮换互不依赖：停止只动 ACK 的发送循环，不碰凭据。
-      stopAck('sign_out')
+      // P2-B2B-5.6.3（P0-2）：这里登记的是 `sign_out_pending` 而不是泛泛的
+      // 「停一下」——它是一个**有名字、有释放策略**的状态：
+      //
+      // - `release = 'explicit'`，所以下面 `await rotation.promise` 期间如果
+      //   轮换自己重连成功并收到 `hello_ok`，那个握手**不能**解除暂停；
+      // - 它只描述「登出进行中」，与「已经登出（`signed_out`）」是两个状态，
+      //   后者要等本函数跑完才登记。
+      //
+      // 停止与轮换互不依赖：停止只动 ACK 的发送循环，不碰凭据与一次性 token。
+      stopAck('sign_out_pending')
       // 轮换可能正卡在 HTTP 上。**等它落定**再让账户侧清凭据：
       // 中途放手会让新 token（Cloud 已下发、只出现一次）永久丢失，
       // 而这台设备下次启动就会带着已作废的旧 token 撞 401。
@@ -3250,6 +3358,12 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       writePolicy = UNKNOWN_WRITE_POLICY
       transport?.close(1000, 'sign_out')
       transition(link, 'idle')
+      // 过渡态收敛：`sign_out_pending` → `signed_out`。
+      //
+      // 两者都是 `explicit`，所以这一行不改变任何行为；它改变的是**可诊断性**
+      // 与**解除路径**：`signed_out` 只能由 `reconcile()` 在「同账号重新登录」
+      // 那一步显式清掉，不会因为别的原因被顺手带走。
+      stopAck('signed_out')
       publish()
     },
 
@@ -3274,7 +3388,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         // 同账号重新登录后：`reconcile()` 只解除 `session` 并补一次 connect，
         // 新的 ACK 出站要等 `hello_ok`（`resumeAck` 只在 `handleHelloOk` 里
         // 被调用）。**不会**因为「同一个 userId 回来了」就直接续发旧待办。
-        stopAck('reconcile_signed_out')
+        stopAck('signed_out')
         addPause('session')
         persistStop()
         if (link.state !== 'idle' && link.state !== 'blocked') {
@@ -3296,6 +3410,13 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       // 3) 同账号回到登录态：只解除 `session`，user / security 原样保留。
       if (boundUserId !== null && currentUserId === boundUserId && hasPause('session')) {
         clearPause('session')
+        // 同账号回到登录态 = 解除 `signed_out` 的唯一入口。
+        //
+        // 注意这里**只**放行 `signed_out`：`forgotten`、`contract_revoked`、
+        // `sign_out_pending` 都匹配不上，所以「登录回来」不会顺手把别的原因
+        // 一起清掉。清掉之后 Worker 仍是暂停的，要等下面那次 `connect()` 成功
+        // 握手才会真正恢复发送。
+        releaseAckHold('signed_out')
         if (!persistAccessSwitch('enable')) {
           link.lastError = 'session resumed, but the connect state could not be saved'
         }
@@ -3310,7 +3431,8 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         // P2-B2B-5.6.2：门禁失败 = 不该有 ACK 出站。`stopAck` 幂等，放在
         // 这里让「任何一次 reconcile 判定失败」都不会留下一个还在发信的
         // Worker——包括 `disabled` 但 link 已是 idle 这种旧代码会跳过的情形。
-        stopAck(`reconcile_${gate.code}`)
+        log(`[ack-outbox] reconcile gate failure: ${gate.code}`)
+        stopAck('reconcile_gate')
         // 从「已连上」变成「开关被关掉」时要收敛到 idle，否则会留着一个
         // 谁也不会去关的 socket。但 **blocked 不能碰**：它是需要用户处理的
         // 终态，把它降级成 idle 会让界面看起来「没事了」，而 needsReauth 还是 true。
@@ -3331,11 +3453,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     suspend() {
       // P2-B2B-5.6.2（P0-5）：睡眠 = ACK 停发。
       //
-      // 顺序是先置 `ackSuspended` 再 `stopAck()`：两条语句之间没有 await，
-      // 但把标志放在前面意味着「即使这一瞬间有 drain 在跑，`shouldSend`
-      // 也已经为 false」。`stopAck()` 负责停闹钟并 abort 在途请求。
-      ackSuspended = true
-      stopAck('suspend')
+      // `stopAck()` 一次做完三件事：登记 `suspended` 原因、停闹钟、abort 在途
+      // 请求。它返回之后 `shouldSend()` 必为 false——没有任何时间窗。
+      stopAck('suspended')
       // 睡眠：不信任旧 socket。清理上下文，唤醒后重新握手。
       abortAttempt()
       clearTimers()
