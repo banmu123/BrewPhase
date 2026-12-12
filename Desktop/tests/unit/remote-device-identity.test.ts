@@ -9,6 +9,7 @@ import {
   generateDeviceKeyPair,
   inspectRemoteState,
   readRemoteState,
+  remoteWriteContractSatisfied,
   sameCloudOrigin,
   writeRemoteState,
   type RemoteSecretBox
@@ -292,7 +293,7 @@ describe('开关状态的 fail-closed 与诊断', () => {
   it('合法文件 → 原样读回，problem=null', async () => {
     writeRemoteState(paths, { version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com' })
     const inspected = inspectRemoteState(paths)
-    expect(inspected.state).toEqual({ version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com' })
+    expect(inspected.state).toEqual({ version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com', writeContract: null })
     expect(inspected.problem).toBe(null)
     expect(readRemoteState(paths)).toEqual(inspected.state)
   })
@@ -316,7 +317,7 @@ describe('v1 → v2 状态迁移（R2K1）', () => {
     // 迁移必须真的落盘：再读一次不能再触发迁移。
     const second = inspectRemoteState(paths)
     expect(second.migrated).toBe(false)
-    expect(second.state).toEqual({ version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com' })
+    expect(second.state).toEqual({ version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: 'https://cloud.example.com', writeContract: null })
   })
 
   it('v1 enabled=false → autoConnect=false（不推断用户曾同意自动连接）', () => {
@@ -377,7 +378,9 @@ describe('v2 → v3 迁移（R2K3）', () => {
       version: 3,
       autoConnect: true,
       pauseReasons: [],
-      cloudOrigin: 'https://keep.example.com'
+      cloudOrigin: 'https://keep.example.com',
+      // 迁移不替用户补签新契约（P2-B2B-5.5A）：升级后必须重新确认。
+      writeContract: null
     })
   })
 
@@ -412,5 +415,83 @@ describe('v2 → v3 迁移（R2K3）', () => {
     const inspected = inspectRemoteState(paths)
     expect(inspected.state.autoConnect).toBe(false)
     expect(inspected.problem).toBe('corrupt')
+  })
+})
+
+
+/**
+ * P2-B2B-5.5A：撤销契约确认的判定（纯函数）。
+ *
+ * 这一组用例锁的是「什么时候算已确认」——它是启用远程写入的唯一判据，
+ * 任何一条放宽都会让未读过限制的用户被放行。
+ */
+describe('撤销契约确认（P2-B2B-5.5A）', () => {
+  const base = {
+    version: 3 as const,
+    autoConnect: true,
+    pauseReasons: [],
+    cloudOrigin: 'https://cloud.example.com'
+  }
+  const ack = (over: Partial<{ version: number; acceptedAtMs: number; userId: string | null }> = {}) => ({
+    version: 1,
+    acceptedAtMs: 1_700_000_000_000,
+    userId: 'user-a',
+    ...over
+  })
+
+  it('没有确认记录 → 未确认', () => {
+    expect(remoteWriteContractSatisfied({ ...base, writeContract: null }, 'user-a')).toBe(false)
+    // 缺字段（旧文件）与显式 null 等价
+    const withoutField: typeof base & { writeContract?: null } = { ...base }
+    expect(remoteWriteContractSatisfied(withoutField as never, 'user-a')).toBe(false)
+  })
+
+  it('版本一致 + 同账户 → 已确认', () => {
+    expect(remoteWriteContractSatisfied({ ...base, writeContract: ack() }, 'user-a')).toBe(true)
+  })
+
+  it('旧版本确认不算（升级后必须重新确认）', () => {
+    expect(remoteWriteContractSatisfied({ ...base, writeContract: ack({ version: 0 }) }, 'user-a')).toBe(
+      false
+    )
+  })
+
+  it('未来版本确认也不算（降级安装后不知道那份文本写了什么）', () => {
+    expect(remoteWriteContractSatisfied({ ...base, writeContract: ack({ version: 99 }) }, 'user-a')).toBe(
+      false
+    )
+  })
+
+  it('换账户不继承前一个人的同意', () => {
+    expect(remoteWriteContractSatisfied({ ...base, writeContract: ack() }, 'user-b')).toBe(false)
+  })
+
+  it('未登录（userId=null）时任何确认都不成立', () => {
+    expect(remoteWriteContractSatisfied({ ...base, writeContract: ack() }, null)).toBe(false)
+    expect(remoteWriteContractSatisfied({ ...base, writeContract: ack() }, '')).toBe(false)
+    expect(
+      remoteWriteContractSatisfied({ ...base, writeContract: ack({ userId: null }) }, 'user-a')
+    ).toBe(false)
+  })
+
+  it('多设备各自独立：一台确认不会让另一台变成已确认', () => {
+    // 第二台设备用**另一个** userData 目录（等价于另一台机器）。
+    const otherDir = mkdtempSync(join(tmpdir(), 'bp-contract-b-'))
+    const otherPaths = deviceStorePaths(otherDir)
+    try {
+      writeRemoteState(paths, { ...base, writeContract: ack() })
+      writeRemoteState(otherPaths, { ...base, writeContract: null })
+      expect(remoteWriteContractSatisfied(readRemoteState(paths), 'user-a')).toBe(true)
+      expect(remoteWriteContractSatisfied(readRemoteState(otherPaths), 'user-a')).toBe(false)
+    } finally {
+      rmSync(otherDir, { recursive: true, force: true })
+    }
+  })
+
+  it('确认记录可被 readRemoteState 原样读回', () => {
+    writeRemoteState(paths, { ...base, writeContract: ack() })
+    const read = readRemoteState(paths)
+    expect(read.writeContract).toEqual(ack())
+    expect(remoteWriteContractSatisfied(read, 'user-a')).toBe(true)
   })
 })

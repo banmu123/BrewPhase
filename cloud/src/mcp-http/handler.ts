@@ -2,7 +2,18 @@ import { McpServer, createMcpHandler, type AuthInfo, type McpHttpHandler, type M
 import type { AppContext } from "../context.js";
 import type { LinkControl } from "../context.js";
 import { MCP_HTTP_MAX_BODY_BYTES } from "./guards.js";
-import { REMOTE_TOOLS, type RemoteToolDefinition } from "./tools.js";
+import {
+  isRemoteWriteTool,
+  REMOTE_STATUS_TOOLS,
+  REMOTE_TOOLS,
+  REMOTE_WRITE_TOOLS,
+  toolsForScopes,
+  type RemoteToolDefinition,
+} from "./tools.js";
+import { evaluateRemoteWriteGate } from "./write-gate.js";
+import { readControlStatus } from "../mcp-leases/control.js";
+/** §6.4 映射由 `./result.js` 的纯函数实现（P2-B2B-2.1 抽出，供序列化级测试共用）。 */
+import { errorResult, okResult } from "./result.js";
 
 /**
  * `POST /mcp` 的 MCP 处理器。
@@ -79,29 +90,13 @@ function logToolCall(ctx: AppContext, fields: ToolCallLogFields): void {
   ctx.logger.info("mcp_tool_call", { ...fields });
 }
 
-/** §6.4 映射：`ok` → text + structuredContent；失败 → `isError: true`（不是 JSON-RPC error）。 */
-function okResult(data: unknown): {
-  content: Array<{ type: "text"; text: string }>;
-  structuredContent?: Record<string, unknown>;
-} {
-  const text = JSON.stringify(data);
-  if (typeof data === "object" && data !== null && !Array.isArray(data)) {
-    return { content: [{ type: "text", text }], structuredContent: data as Record<string, unknown> };
-  }
-  return { content: [{ type: "text", text }] };
-}
-
-function errorResult(error: { code: string; message: string; retryable: boolean }): {
-  content: Array<{ type: "text"; text: string }>;
-  isError: true;
-} {
-  return { content: [{ type: "text", text: JSON.stringify({ error }) }], isError: true };
-}
 
 interface ToolCallScope {
   ctx: AppContext;
   authInfo: AuthInfo | undefined;
   requestSignal: AbortSignal | undefined;
+  /** P2-B2B-3：每次请求计算的写能力开关（tools/list 与 tools/call 各自独立使用）。 */
+  writeEnabled: boolean;
 }
 
 /**
@@ -126,7 +121,10 @@ function registerRemoteTool(
     {
       description: tool.description,
       inputSchema: tool.input,
-      annotations: { readOnlyHint: true },
+      // `readOnlyHint` 必须如实：写工具会创建待确认提案，对客户端来说**不是**
+      // 只读操作。此前一律写 true 会让宿主把 create_record 当成可自由重放的
+      // 读取（P2-B2B-4.1 顺带修正，状态查询才是真正的只读）。
+      annotations: { readOnlyHint: !isRemoteWriteTool(tool.name) },
     },
     async (args, mcpCtx) => {
       const startedAt = performance.now();
@@ -142,6 +140,18 @@ function registerRemoteTool(
           ...fields,
         });
       };
+
+      // 0. P2-B2B-3：写工具的**独立执行期闸门**。即使客户端缓存了旧的
+      //    tools/list 定义、或开关刚被紧急回滚关闭，直接 tools/call 仍在
+      //    这里被拒——不依赖工具发现阶段的过滤。
+      if (isRemoteWriteTool(tool.name) && !scope.writeEnabled) {
+        finish({ status: "error", errorCode: "TOOL_NOT_ALLOWED" });
+        return errorResult({
+          code: "TOOL_NOT_ALLOWED",
+          message: "remote write is disabled on this gateway",
+          retryable: false,
+        });
+      }
 
       // 1. scope 防御复核：路由的 403 是第一道，这里是「绝不带缺失 scope 派发」
       //    的结构防线（fail-closed，不发网络、不查库）。
@@ -210,13 +220,26 @@ function registerRemoteTool(
  */
 export function createMcpHttpHandler(ctx: AppContext): McpHttpHandler {
   return createMcpHandler(
-    (factoryCtx: McpRequestContext) => {
+    // P2-B2B-5.3C：工厂改为异步——每个 MCP 请求都要读一次持久化的 Kill Switch
+    // 状态，DRAINING/DISABLED 时 tools/list 立刻不再暴露写工具（多进程一致）。
+    async (factoryCtx: McpRequestContext) => {
       const server = new McpServer(SERVER_INFO);
       const scopes = factoryCtx.authInfo?.scopes ?? [];
+      // P2-B2B-3：每个 MCP 请求重新计算 gate（紧急回滚无需重启进程）。
+      const controlStatus = await readControlStatus(ctx);
+      const writeEnabled = evaluateRemoteWriteGate({
+        NODE_ENV: ctx.env.nodeEnv,
+        BASE_URL: ctx.env.baseUrl,
+        BREWPHASE_REMOTE_WRITE_ENABLE: ctx.env.remoteWriteEnable,
+        BREWPHASE_DEPLOYMENT_KIND: ctx.env.deploymentKind,
+        BREWPHASE_STAGING_BASE_URL: ctx.env.stagingBaseUrl,
+        BREWPHASE_REMOTE_WRITE_KILL_SWITCH: ctx.env.remoteWriteKillSwitch,
+      }).enabled && controlStatus === "enabled";
       const scope: ToolCallScope = {
         ctx,
         authInfo: factoryCtx.authInfo,
         requestSignal: factoryCtx.requestInfo?.signal,
+        writeEnabled,
       };
       /**
        * **注册全部 8 个工具，再按 effective scope 置 `enabled`**（而不是只注册
@@ -227,7 +250,14 @@ export function createMcpHttpHandler(ctx: AppContext): McpHttpHandler {
        * - `tools/list` 过滤 `enabled` → 有 scope 返回子集、零 scope 返回 `[]`；
        * - `tools/call` 对 disabled 工具是 SDK 的二次防线（路由的 403 是第一道）。
        */
-      for (const tool of REMOTE_TOOLS) {
+      // P2-B2B-3：注册 8 只读 +（gate 开启时）3 写工具，逐工具按 scope 置 enabled。
+      // 8 只读恒定注册（无 scope 时 enabled=false → tools/list 返回 [] 而非 -32601）。
+      // P2-B2B-4.1：状态查询恒定注册（不受写 gate 影响），按 proposals:read 置 enabled。
+      for (const tool of [
+        ...REMOTE_TOOLS,
+        ...REMOTE_STATUS_TOOLS,
+        ...(writeEnabled ? REMOTE_WRITE_TOOLS : []),
+      ]) {
         const registered = registerRemoteTool(server, tool, scope);
         registered.update({ enabled: scopes.includes(tool.scope) });
       }

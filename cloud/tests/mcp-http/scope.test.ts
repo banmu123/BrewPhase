@@ -171,11 +171,19 @@ describe("tools/call 的 scope 检查（先检查、后派发）", () => {
     expect(names).not.toContain("create_canvas");
 
     const res = await callTool("create_record", fullToken, { carrier: "text" });
-    // SDK 对未注册工具给出协议内错误（不进入 Cloud 派发）。
+    // 绝不进入 Cloud 派发（这一条是核心，与响应形态无关）。
     expect(h.link.calls).toHaveLength(0);
-    const body = await jsonBody(res);
-    const failed = rpcError(body) !== null || (body.result as { isError?: boolean } | undefined)?.isError === true;
-    expect(failed || res.status >= 400).toBe(true);
+    // P2-B2B-3.1：token 只有 4 个只读 scope，路由的 scope 预检现在会在
+    // SDK 之前就以 403 拦截写工具（body 为空）。旧路径是「未注册 → -32601」。
+    // 两种形态都是失败；这里按状态码分流，避免对空 body 做 JSON 解析。
+    if (res.status === 403) {
+      expect(res.headers.get("WWW-Authenticate") ?? "").toContain("insufficient_scope");
+    } else {
+      const body = await jsonBody(res);
+      const failed =
+        rpcError(body) !== null || (body.result as { isError?: boolean } | undefined)?.isError === true;
+      expect(failed || res.status >= 400).toBe(true);
+    }
   });
 });
 

@@ -2770,6 +2770,50 @@ textarea {
   color: var(--ink-soft);
 }
 
+/* P2-B2B-5.5A：启用前的撤销契约确认弹窗。只复用既有 token，不引入新色。 */
+.settings-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(20, 24, 20, 0.42);
+}
+
+.settings-modal__panel {
+  width: min(560px, 100%);
+  max-height: min(80vh, 720px);
+  overflow: auto;
+  padding: 20px 22px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18);
+}
+
+.settings-contract-points {
+  margin: 8px 0 10px;
+  padding-left: 20px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--ink-soft);
+}
+
+.settings-contract-points li {
+  margin-bottom: 6px;
+}
+
+.settings-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0 14px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
 .settings-scope-list {
   margin: 6px 0 8px;
   padding-left: 18px;

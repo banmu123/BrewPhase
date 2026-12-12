@@ -459,6 +459,72 @@ export const mcpIdempotency = sqliteTable(
   (table) => [primaryKey({ columns: [table.clientId, table.idempotencyKey] })]
 )
 
+/**
+ * Remote MCP **写入提案**的状态记录（L2 持久幂等，migration 021）。
+ *
+ * 与 `mcp_idempotency` 的分工：
+ * - `mcp_idempotency` 是 **Local 请求级**幂等，键由客户端提供（`(client_id, key)`）；
+ * - 本表是 **Remote 提案级**幂等，键是 Desktop 自己生成的 `proposal_id`。
+ *
+ * 为什么 `proposal_id` 直接做主键（方案 A）：它是这张表唯一的业务身份，
+ * 另造一个内部 id 只会多一层 join，且必须再加 `proposal_id UNIQUE` 才能
+ * 防重复插入——同一件事两列约束不如一列主键。**唯一性由数据库保证，
+ * 不靠应用层先查后写。**
+ *
+ * 只存 `params_digest` / `result_digest`（sha256），**不存正文与完整参数**：
+ * 幂等需要的是「是不是同一次操作」，不是把用户内容再存一份。
+ */
+export const mcpWriteOperations = sqliteTable(
+  'mcp_write_operations',
+  {
+    proposalId: text('proposal_id').primaryKey(),
+    grantId: text('grant_id').notNull(),
+    clientId: text('client_id').notNull(),
+    toolName: text('tool_name').notNull(),
+    paramsDigest: text('params_digest').notNull(),
+    /** pending_approval | approved | executing | succeeded | failed | rejected | expired | outcome_unknown */
+    status: text('status').notNull(),
+    entityType: text('entity_type'),
+    entityId: text('entity_id'),
+    resultDigest: text('result_digest'),
+    /**
+     * 最后一层拒绝/失败时的稳定错误码（P2-B2B-2，migration 22）。
+     * CHECK 由 migration SQL 建立；未失败为 null，终态行不再清空它。
+     */
+    lastErrorCode: text('last_error_code'),
+    /**
+     * 提案被**失效**的原因（P2-B2B-3.2，migration 23）。
+     *
+     * 与 `last_error_code` 分工不同：那个记录「执行时如何失败」，这个记录
+     * 「谁在什么时候把还没执行的提案作废」。一行最多有其中一个。
+     */
+    invalidationReason: text('invalidation_reason'),
+    /**
+     * 业务层对「这次到底新建了实体还是复用既有实体」的**确定结论**
+     * （P2-B2B-4.2，migration 24）。
+     *
+     * 只有需要区分的工具才写：`create_tag` 同名复用是合法成功，但 AI 必须
+     * 知道「没产生新标签」。无此概念的工具（create_record/update_record）
+     * 保持 null，不做伪枚举。
+     */
+    resultKind: text('result_kind'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    /** 毫秒时间戳；null 表示不过期（例如已进入终态的行）。 */
+    expiresAt: integer('expires_at')
+  },
+  (table) => [
+    // 仅用于「相似内容提示」的窗口查询，**不是**唯一约束。
+    index('mcp_write_ops_window_idx').on(
+      table.grantId,
+      table.toolName,
+      table.paramsDigest,
+      table.createdAt
+    ),
+    index('mcp_write_ops_status_idx').on(table.status, table.updatedAt)
+  ]
+)
+
 export const syncBaseline = sqliteTable('sync_baseline', {
   entityType: text('entity_type').notNull(),
   entityId: text('entity_id').notNull(),
@@ -498,7 +564,8 @@ export const schema = {
   localState,
   mcpClients,
   mcpOperationLog,
-  mcpIdempotency
+  mcpIdempotency,
+  mcpWriteOperations
 }
 
 

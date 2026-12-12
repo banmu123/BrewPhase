@@ -313,10 +313,26 @@ export function listTags(db: Db): RecordTag[] {
 }
 
 /** 标签按名字唯一：同名标签复用已有那条，不制造重复。 */
-export function createTag(db: Db, deviceId: string, name: string): RecordTag {
+/**
+ * 建标签，并**如实告知**这次是新建成还是命中同名复用（P2-B2B-4.2）。
+ *
+ * 复用是既有产品语义（同名不重复建），不是错误；但 AI 需要能区分「我创建了
+ * 一个标签」和「我指向了一个本来就有的标签」。判定就发生在查到既有行的那一刻，
+ * 是事实，不是事后推断。
+ */
+export function createTagWithOutcome(
+  db: Db,
+  deviceId: string,
+  name: string
+): { tag: RecordTag; created: boolean } {
   const trimmed = name.trim()
   const existing = db.select().from(recordTags).where(eq(recordTags.name, trimmed)).get()
-  if (existing) return { id: existing.id, name: existing.name, createdAt: existing.createdAt }
+  if (existing) {
+    return {
+      tag: { id: existing.id, name: existing.name, createdAt: existing.createdAt },
+      created: false
+    }
+  }
 
   const id = crypto.randomUUID()
   const at = Date.now()
@@ -325,7 +341,11 @@ export function createTag(db: Db, deviceId: string, name: string): RecordTag {
     scoped.insert(recordTags).values({ id, name: trimmed, createdAt: at }).run()
     recordChange(scoped, { deviceId, entityType: 'recordTag', entityId: id, operation: 'create' })
   })
-  return { id, name: trimmed, createdAt: at }
+  return { tag: { id, name: trimmed, createdAt: at }, created: true }
+}
+
+export function createTag(db: Db, deviceId: string, name: string): RecordTag {
+  return createTagWithOutcome(db, deviceId, name).tag
 }
 
 function replaceTags(db: Db, recordId: string, tagIds: string[]): void {

@@ -243,6 +243,8 @@ describe('注册 → 确认 → 领取', () => {
 
     // 故障解除后：用户明确操作（enable）重新写入意愿并建立连接
     rmSync(deviceStorePaths(dir).statePath, { recursive: true, force: true })
+    // P2-B2B-5.5A：先确认撤销契约（走真实的落盘路径），再启用。
+    expect(service.acceptWriteContract().accepted).toBe(true)
     const resumed = await service.enable()
     expect(resumed.enabled).toBe(true)
     expect(readRemoteState(deviceStorePaths(dir)).autoConnect).toBe(true)
@@ -258,7 +260,8 @@ describe('注册 → 确认 → 领取', () => {
     const confirmed = await service.confirmRegistration()
     expect(confirmed.ok).toBe(true)
 
-    // 用户显式打开开关：配对本身不改它。
+    // 用户显式打开开关：配对本身不改它。（先确认撤销契约）
+    expect(service.acceptWriteContract().accepted).toBe(true)
     await service.enable()
 
     await waitFor(() => service!.status().linkState === 'online')

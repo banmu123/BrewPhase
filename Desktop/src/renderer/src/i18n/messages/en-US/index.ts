@@ -8,6 +8,7 @@ import { direction } from './direction'
 import { mcp } from './mcp'
 import { navigation } from './navigation'
 import { onboarding } from './onboarding'
+import { remoteWrite } from './remote-write'
 import { records } from './records'
 import { settings } from './settings'
 import { studio } from './studio'
@@ -28,6 +29,7 @@ export const enUS = {
   settings,
   sync,
   mcp,
+  remoteWrite,
   onboarding,
   studio,
   browser,

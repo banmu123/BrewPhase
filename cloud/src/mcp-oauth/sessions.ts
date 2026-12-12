@@ -990,7 +990,13 @@ export async function revokeMcpGrantsAndSessionsByClient(
   // 1) Grant：撤销 + epoch +1（单条语句，不先读后写）。
   const grants = await tx
     .update(mcpGrants)
-    .set({ revokedAt: now, epoch: sql`${mcpGrants.epoch} + 1` })
+    .set({
+        revokedAt: now,
+        epoch: sql`${mcpGrants.epoch} + 1`,
+        // P2-B2B-5.3B：撤销开始不等于完成。先进入 revoking，
+        // 等所有在途 Execution Lease 排空后才由 drainGrant 置 revoked。
+        status: "revoking"
+      })
     .where(and(eq(mcpGrants.clientId, clientId), isNull(mcpGrants.revokedAt)))
     .returning({ id: mcpGrants.id, userId: mcpGrants.userId });
 
@@ -1145,7 +1151,11 @@ export async function revokeMcpGrantAndSessions(
     // 3) Grant：撤销 + epoch 原子 +1（单条 UPDATE，不先读后写）。
     const updated = await tx
       .update(mcpGrants)
-      .set({ revokedAt: now, epoch: sql`${mcpGrants.epoch} + 1` })
+      .set({
+        revokedAt: now,
+        epoch: sql`${mcpGrants.epoch} + 1`,
+        status: "revoking"
+      })
       .where(and(eq(mcpGrants.id, grant.id), isNull(mcpGrants.revokedAt)))
       .returning({ epoch: mcpGrants.epoch, revokedAt: mcpGrants.revokedAt });
     const grantRow = updated[0];

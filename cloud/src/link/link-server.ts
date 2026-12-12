@@ -29,11 +29,14 @@ import {
   type GrantSyncOutcome,
 } from "./forwarder.js";
 import type { DispatchResult } from "./request-registry.js";
+import { evaluateRemoteWriteGate } from "../mcp-http/write-gate.js";
 import { createHeartbeat, type HeartbeatController } from "./heartbeat.js";
 import { NonceStore } from "./nonce-store.js";
 import {
   byeSchema,
   pongSchema,
+  writePolicyAckSchema,
+  type WritePolicyFrame,
   REMOTE_CLOSE,
   REMOTE_CLOSE_REASON,
   REMOTE_HEARTBEAT_MS,
@@ -364,10 +367,37 @@ export function createLinkServer(options: LinkServerOptions): LinkServer {
    * 分发，连接生命周期由 onConnectionReady / onConnectionClosed 通知。
    * 这样它可以被纯单元测试打穿（假连接、假时钟），而不需要每条用例开真 socket。
    */
+  // P2-B2B-3：写能力开关在 Cloud 启动/每次链路构造时计算一次；
+  // handler 与 dispatch 还在各自请求上独立复查（紧急回滚可即时生效）。
+  const writeGate = evaluateRemoteWriteGate({
+    NODE_ENV: ctx.env.nodeEnv,
+    BASE_URL: ctx.env.baseUrl,
+    BREWPHASE_REMOTE_WRITE_ENABLE: ctx.env.remoteWriteEnable,
+    BREWPHASE_DEPLOYMENT_KIND: ctx.env.deploymentKind,
+    BREWPHASE_STAGING_BASE_URL: ctx.env.stagingBaseUrl,
+    BREWPHASE_REMOTE_WRITE_KILL_SWITCH: ctx.env.remoteWriteKillSwitch,
+  });
+  /**
+   * 策略代数（P2-B2B-3.2）：取本进程启动时刻。同一进程内恒定，重启必换新值。
+   * 从"启动即固定"这一点还能推出一个结论：**改 env 必须重启**——策略不会在
+   * 运行中变化（Cloud 没有运行时配置源），重启时所有连接一起断开重连，于是
+   * 每条新连接都会拿到新策略帧。这就是"Kill Switch 的传播路径"的全部。
+   */
+  const writePolicyEpoch = now();
+  const writePolicyFrame = (): WritePolicyFrame => ({
+    v: 1,
+    type: "write_policy",
+    ts: now(),
+    policy_epoch: writePolicyEpoch,
+    enabled: writeGate.enabled,
+    reason: writeGate.reason,
+  });
+
   const forwarder = createForwarder({
     db: ctx.db.db,
     logger: ctx.logger,
     resource: gatewayResource(ctx.env.baseUrl),
+    writeEnabled: writeGate.enabled,
     registry,
     send: sendToConnection,
     now: () => now(),
@@ -733,6 +763,24 @@ export function createLinkServer(options: LinkServerOptions): LinkServer {
         forwarder.handleGrantAck(connection.connectionId, json);
         return;
       }
+      case "write_policy_ack": {
+        // 只做可观测性：策略是 Cloud 自己的事实，**不**因为设备 ack 与否改变
+        // 任何授权判断（设备侧确认失败只会让它自己拒绝写入，那是 fail-closed）。
+        const parsed = writePolicyAckSchema.safeParse(json);
+        if (!parsed.success) {
+          ctx.logger.warn("link_malformed_write_policy_ack", {
+            connectionId: connection.connectionId,
+          });
+          return;
+        }
+        if (!parsed.data.applied) {
+          ctx.logger.warn("link_write_policy_not_applied", {
+            connectionId: connection.connectionId,
+            reason: parsed.data.reason,
+          });
+        }
+        return;
+      }
       case "req":
       case "cancel":
         // Cloud 不发给自己：收到说明对端把方向搞反了。忽略而不是 4009——
@@ -828,6 +876,7 @@ export function createLinkServer(options: LinkServerOptions): LinkServer {
               connectionId: connection.connectionId,
               instanceId,
               serviceable: result.hello.serviceable,
+              capabilities: result.hello.capabilities,
             },
             nowMono(),
           );
@@ -894,6 +943,14 @@ export function createLinkServer(options: LinkServerOptions): LinkServer {
 
       if (!sendJson(connection.ws, helloOk)) {
         // 发送失败（对端已关）：不能留一条「已 bind 但没有 socket」的路由。
+        await releaseRoute(connection);
+        return await abortHandshake(connection);
+      }
+
+      // P2-B2B-3.2：紧接 `hello_ok` 下发一次策略（同一同步块，中间没有 await）。
+      // 旧客户端会把它当未知类型忽略——这没问题，因为它没有 `write.v1`，
+      // 根本收不到写派发，也就不存在"需要作废的待确认提案"。
+      if (!sendJson(connection.ws, writePolicyFrame())) {
         await releaseRoute(connection);
         return await abortHandshake(connection);
       }

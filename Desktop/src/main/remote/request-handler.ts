@@ -4,9 +4,16 @@ import { executeTool } from '../application/mcp-tools/tool-executor'
 import type { ToolServices } from '../application/mcp-tools/tool-services'
 import { writeAuditResult } from '../mcp-bridge/audit-log'
 import type { RemoteErrorCode, RemoteReq, RemoteScope } from '../../shared/contracts/remote'
+import {
+  isRemoteStatusTool,
+  isRemoteWriteTool,
+  remoteWriteStatusInputSchema,
+  type RemoteWriteRefusalCode
+} from '../../shared/contracts/remote-write'
+import type { RemoteWriteService } from '../application/remote-write/remote-write-service'
 import type { ToolExecutionContext } from '../../shared/contracts/mcp'
 import { effectiveScopes, effectiveTools, isRetryableRemoteError, scopeForTool, toRemoteErrorCode } from './remote-policy'
-import type { GrantContextState } from './grant-context'
+import type { GrantContextState, InstalledGrant } from './grant-context'
 import { lookupGrant } from './grant-context'
 import type { ResultCache } from './result-cache'
 import { cacheKey } from './result-cache'
@@ -95,6 +102,12 @@ export type RequestHandlerDeps = {
   nowEpoch(): number
   /** 该 grant 是否已被撤销（撤销后即便上下文还在也不服务）。 */
   isGrantRevoked(grantCtx: string): boolean
+  /**
+   * Remote 写入提案服务（P2-B2B-2）。写工具分流到它，不进 `executeTool`。
+   * **可选是刻意的**：正式 Remote 工具面仍只有 8 个只读工具；服务未装配时
+   * 写请求一律 `TOOL_NOT_ALLOWED`（fail-closed），绝不退化成直接执行 Handler。
+   */
+  remoteWrite?: RemoteWriteService | null
 }
 
 export type HandlerOutcome = {
@@ -117,6 +130,289 @@ export type HandlerOutcome = {
   stage: 'rejected' | 'cached' | 'executed' | 'expired'
   /** 是否写入了审计（测试断言用）。 */
   audited: boolean
+}
+
+/**
+ * 写提案拒绝码 → 19 个 Remote 协议错误码（P2-B2B-2 冻结映射）。
+ *
+ * P2-B2B-2.1：**`OUTCOME_UNKNOWN` 不在此表中**——它不是参数错误，也不是
+ * 可安全重试的失败。它走 `outcomeUnknownResult()` 的 `ok:true +
+ * structuredContent.status` 通道，避免 AI 误判为 `INVALID_ARGUMENTS`
+ * 后机械重试、造成重复写入。
+ */
+function writeRefusalCode(code: RemoteWriteRefusalCode): RemoteErrorCode {
+  switch (code) {
+    case 'VALIDATION_ERROR':
+      return 'INVALID_ARGUMENTS'
+    case 'NOT_FOUND':
+      return 'NOT_FOUND'
+    case 'PROPOSAL_CONFLICT':
+      return 'PROTOCOL_VIOLATION'
+    // P2-B2B-5.2.1：同 id 复用一条已自然过期的提案。远端错误码表里没有
+    // 「终态」这一档，NOT_FOUND 语义最近（你引用的活动提案已经不存在），
+    // 具体原因随 message 与原始 refusal code 一起下发。
+    case 'EXPIRED':
+      return 'NOT_FOUND'
+    case 'GRANT_REVOKED':
+      return 'GRANT_REVOKED'
+    // P2-B2B-5.3B：Lease 失败不是参数错误，是安全边界拒绝；
+    // 远端码表无专用档，统一不可重试的 PROTOCOL_VIOLATION，细节随 message 下发。
+    case 'LEASE_REQUIRED':
+    case 'LEASE_INVALID':
+    case 'LEASE_EXPIRED':
+      return 'PROTOCOL_VIOLATION'
+    // outcome_unknown 由调用方专门处理；其余未知码保守走不可重试的内部错误。
+    case 'OUTCOME_UNKNOWN':
+    default:
+      return 'INTERNAL_ERROR'
+  }
+}
+
+/**
+ * Remote 写工具分流（P2-B2B-2）：已验证身份的 `req` → `propose()` → pending。
+ *
+ * **不进** `executeTool` / `TOOL_HANDLERS` / ResultCache；业务写入只由用户
+ * 在 Renderer 两步确认后通过 IPC 触发（同一套写操作 runner）。网络重试永远
+ * 只会产生新的 pending（或 deduped 复用），不会直接写业务表。
+ */
+function handleWriteProposal(
+  req: RemoteReq,
+  deps: RequestHandlerDeps,
+  grant: InstalledGrant,
+  startedMono: number,
+  expiresAtMono: number
+): HandlerOutcome {
+  const safeAudit = (entry: Parameters<RequestHandlerDeps['audit']>[0]): void => {
+    try {
+      deps.audit(entry)
+    } catch {
+      // 审计失败不改变业务结果（与只读路径同一纪律）。
+    }
+  }
+  const durationMs = (): number => Math.round(deps.nowMono() - startedMono)
+  const rejectWrite = (
+    code: RemoteErrorCode,
+    message: string,
+    auditCode: string
+  ): HandlerOutcome => {
+    safeAudit({ toolName: req.tool, success: false, errorCode: auditCode })
+    return {
+      res: {
+        id: req.id,
+        ok: false,
+        error: { code, message, retryable: isRetryableRemoteError(code) },
+        meta: { duration_ms: durationMs(), cached: false }
+      },
+      deliver: true,
+      stage: 'rejected',
+      audited: true
+    }
+  }
+
+  // 服务未装配 = 正式 Remote 写面未开放（当前生产状态）→ fail-closed。
+  const service = deps.remoteWrite
+  if (!service) {
+    return rejectWrite(
+      'TOOL_NOT_ALLOWED',
+      'remote write is not enabled on this device',
+      'TOOL_NOT_ALLOWED'
+    )
+  }
+
+  // 身份只来自已验证的 grant 上下文（4/5 步已过），绝不从 arguments 读取。
+  const result = service.propose({
+    grantId: grant.grantId,
+    clientId: grant.clientId,
+    toolName: req.tool,
+    params: req.arguments
+  })
+  if (!result.ok) {
+    // P2-B2B-2.1：OUTCOME_UNKNOWN 是**业务状态**，不是参数错误。
+    // 走 ok:true + structuredContent 通道（与 cloud/src/mcp-http/result.ts
+    // 的 okResult 包装一致），告诉 AI「可能已经提交、禁止自动重试、
+    // 请先核实业务状态」，同时绝不新建 proposal 或再次执行业务 Handler。
+    if (result.code === 'OUTCOME_UNKNOWN') {
+      safeAudit({ toolName: req.tool, success: false, errorCode: 'OUTCOME_UNKNOWN' })
+      return {
+        res: {
+          id: req.id,
+          ok: true,
+          data: {
+            status: 'outcome_unknown',
+            proposal_id: result.proposalId ?? null,
+            tool: req.tool,
+            may_have_committed: true,
+            retryable: false,
+            next_action: 'verify_business_state',
+            message: result.message
+          },
+          meta: { duration_ms: Math.round(deps.nowMono() - startedMono), cached: false }
+        },
+        deliver: true,
+        stage: 'rejected',
+        audited: true
+      }
+    }
+    const code = writeRefusalCode(result.code)
+    return rejectWrite(
+      code,
+      code === 'INTERNAL_ERROR'
+        ? 'An unexpected error occurred while processing the request.'
+        : result.message,
+      result.code
+    )
+  }
+
+  // 协议 deadline（与只读路径 11b 同口径）：过期就丢响应，不发 pending。
+  // 提案行已经落库，卡片会出现等用户确认；调用方超时重试不会自动写入。
+  if (deps.nowMono() >= expiresAtMono) {
+    safeAudit({ toolName: req.tool, success: false, errorCode: 'REQUEST_TIMEOUT' })
+    return {
+      res: {
+        id: req.id,
+        ok: false,
+        error: { code: 'REQUEST_TIMEOUT', message: 'request deadline passed', retryable: true },
+        meta: { duration_ms: durationMs(), cached: false }
+      },
+      deliver: false,
+      stage: 'expired',
+      audited: true
+    }
+  }
+
+  const proposal = result.proposal
+  // 如实反映既有状态：deduped 命中 approved 时不能伪装成 pending_approval。
+  // `expiresAt === null` 在正常路径不可达，用 epoch 0（明确已过期）作哨兵，
+  // 不猜测期限。
+  const status = proposal.status
+  const expiresAt =
+    proposal.expiresAt === null ? new Date(0).toISOString() : new Date(proposal.expiresAt).toISOString()
+  safeAudit({
+    toolName: req.tool,
+    success: true,
+    errorCode: null,
+    entityType: 'remote_write_proposal',
+    entityId: proposal.proposalId
+  })
+  return {
+    res: {
+      id: req.id,
+      ok: true,
+      data: {
+        status,
+        proposal_id: proposal.proposalId,
+        tool: proposal.toolName,
+        expires_at: expiresAt,
+        executed: false,
+        next_action: status === 'approved' ? 'wait_for_execution_or_check_status' : 'confirm_in_desktop',
+        deduped: result.deduped
+      },
+      meta: { duration_ms: durationMs(), cached: false }
+    },
+    deliver: true,
+    stage: 'executed',
+    audited: true
+  }
+}
+
+
+/**
+ * 远程**状态查询**（P2-B2B-4.1）：只读，不碰提案状态机、不执行任何写。
+ *
+ * 归属由服务层强制：`getStatus(proposalId, {grantId, clientId})` 用**已认证
+ * 上下文**的两个 id 做条件，不属于当前 Grant 的提案一律返回 NOT_FOUND——
+ * 与「提案不存在」不可区分，避免 proposal id 的存在性探针。
+ *
+ * 身份只来自 grant（第 4/5 步已验），**绝不**从 arguments 读取。
+ */
+function handleStatusQuery(
+  req: RemoteReq,
+  deps: RequestHandlerDeps,
+  grant: InstalledGrant,
+  startedMono: number
+): HandlerOutcome {
+  const durationMs = (): number => Math.round(deps.nowMono() - startedMono)
+  const audit = (success: boolean, errorCode: string | null): void => {
+    try {
+      deps.audit({ toolName: req.tool, success, errorCode })
+    } catch {
+      // 审计失败不改变查询结果。
+    }
+  }
+
+  const service = deps.remoteWrite
+  if (!service) {
+    audit(false, 'TOOL_NOT_ALLOWED')
+    return {
+      res: {
+        id: req.id,
+        ok: false,
+        error: {
+          code: 'TOOL_NOT_ALLOWED',
+          message: 'remote write status is not available on this device',
+          retryable: false
+        },
+        meta: { duration_ms: durationMs(), cached: false }
+      },
+      deliver: true,
+      stage: 'rejected',
+      audited: true
+    }
+  }
+
+  const parsed = remoteWriteStatusInputSchema.safeParse(req.arguments ?? {})
+  if (!parsed.success) {
+    audit(false, 'VALIDATION_ERROR')
+    const first = parsed.error.issues[0]
+    return {
+      res: {
+        id: req.id,
+        ok: false,
+        error: {
+          code: 'INVALID_ARGUMENTS',
+          message: first ? `${first.path.join('.') || 'params'}: ${first.message}` : 'invalid params',
+          retryable: false
+        },
+        meta: { duration_ms: durationMs(), cached: false }
+      },
+      deliver: true,
+      stage: 'rejected',
+      audited: true
+    }
+  }
+
+  const result = service.getStatus(parsed.data.proposal_id, {
+    grantId: grant.grantId,
+    clientId: grant.clientId
+  })
+  if (!result.ok) {
+    // 不存在与不属于本 Grant 同形：都是 NOT_FOUND。
+    audit(false, result.code)
+    return {
+      res: {
+        id: req.id,
+        ok: false,
+        error: { code: 'NOT_FOUND', message: 'proposal not found', retryable: false },
+        meta: { duration_ms: durationMs(), cached: false }
+      },
+      deliver: true,
+      stage: 'rejected',
+      audited: true
+    }
+  }
+
+  audit(true, null)
+  return {
+    res: {
+      id: req.id,
+      ok: true,
+      data: result as unknown as Record<string, unknown>,
+      meta: { duration_ms: durationMs(), cached: false }
+    },
+    deliver: true,
+    stage: 'executed',
+    audited: true
+  }
 }
 
 export function createRequestHandler(deps: RequestHandlerDeps) {
@@ -220,6 +516,20 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         toolName: req.tool,
         errorCode: 'USER_MISMATCH'
       })
+    }
+
+    // ---- 5b. Remote 写工具分流（P2-B2B-2）----
+    //
+    // 写工具**不在** `REMOTE_TOOLS`（仍是 8 只读）里，必须在第 6 步的工具面
+    // 判定之前分流。身份事实（4 grant_ctx + 5 bound_user）已全部验证完毕；
+    // 分流只把请求交给提案服务，绝不进 `executeTool` / `TOOL_HANDLERS`。
+    // 服务未装配时 fail-closed：TOOL_NOT_ALLOWED，而不是直接执行。
+    if (isRemoteStatusTool(req.tool)) {
+      return handleStatusQuery(req, deps, grant, startedMono)
+    }
+
+    if (isRemoteWriteTool(req.tool)) {
+      return handleWriteProposal(req, deps, grant, startedMono, expiresAtMono)
     }
 
     // ---- 6/7/8. 工具面与 scope（**在缓存之前**） ----

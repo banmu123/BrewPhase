@@ -902,6 +902,113 @@ create table if not exists coffee_logs (
 create index if not exists coffee_logs_tasted_at_idx on coffee_logs (tasted_at);
 `
 
+/**
+ * Migration 21：Remote MCP 写入提案的持久状态（L2 幂等）。
+ *
+ * 纯新增表，不动任何既有表。`proposal_id` 作主键——唯一性由数据库保证，
+ * 不靠应用层「先查再插」。
+ *
+ * `status` 用 CHECK 约束枚举：写错状态名会在 SQL 层直接失败，而不是悄悄
+ * 存进去、等扫描时才发现。`outcome_unknown` 不是正常流转状态，只在检测到
+ * 「持久化 executing」这种实现偏离时由扫描标记。
+ *
+ * 索引说明：
+ * - `mcp_write_ops_window_idx` 只服务「相似内容提示」的短窗口查询，**不是**
+ *   幂等唯一约束——别把它当成防重放依据；
+ * - `mcp_write_ops_status_idx` 服务启动扫描（按状态 + 更新时间）。
+ */
+const MCP_WRITE_OPERATIONS_SQL = `
+create table if not exists mcp_write_operations (
+  proposal_id text primary key not null,
+  grant_id text not null,
+  client_id text not null,
+  tool_name text not null,
+  params_digest text not null,
+  status text not null,
+  entity_type text,
+  entity_id text,
+  result_digest text,
+  created_at integer not null,
+  updated_at integer not null,
+  expires_at integer,
+  check (status in (
+    'pending_approval',
+    'approved',
+    'executing',
+    'succeeded',
+    'failed',
+    'rejected',
+    'expired',
+    'outcome_unknown'
+  ))
+);
+create index if not exists mcp_write_ops_window_idx
+  on mcp_write_operations (grant_id, tool_name, params_digest, created_at);
+create index if not exists mcp_write_ops_status_idx
+  on mcp_write_operations (status, updated_at);
+`
+
+/**
+ * Migration 22（P2-B2B-2）：`mcp_write_operations.last_error_code`。
+ *
+ * - 只加一列，不动任何既有行/列（旧行该列为 NULL）；
+ * - CHECK 限定为 `RemoteWriteRefusalCode` 全集（`remote-write.ts:64-78`）：
+ *   错误码本身受 TS 联合类型约束，CHECK 是防垃圾数据进库的最后一道；
+ *   未来新增码时走下一个 migration，而不是放宽这份约束；
+ * - `failure_class` 不建列：当前代码路径里 `failed` 全部来自「事务回滚
+ *   （有证据未提交）」或「确认后执行前拒绝」，类别可由
+ *   `last_error_code → 固定分类表`（`remote-write-service.ts` 的
+ *   `failureClassFor`）可靠判定，无需冗余列。
+ */
+const MCP_WRITE_OPERATIONS_ERROR_CODE_SQL = `
+alter table mcp_write_operations add column last_error_code text
+  check (last_error_code is null or last_error_code in (
+    'NOT_FOUND',
+    'NOT_PENDING',
+    'EXPIRED',
+    'REJECTED',
+    'GRANT_REVOKED',
+    'PAYLOAD_UNAVAILABLE',
+    'ALREADY_EXECUTING',
+    'OUTCOME_UNKNOWN',
+    'PROPOSAL_CONFLICT',
+    'VALIDATION_ERROR',
+    'STALE_RECORD',
+    'MISSING_REFERENCE',
+    'EXECUTION_FAILED'
+  ));
+`
+
+/**
+ * Migration 23（P2-B2B-3.2）：`mcp_write_operations.invalidation_reason`。
+ *
+ * 为什么是「加一列」而不是复用 `last_error_code`：
+ * - 一次失效**不是一次执行**。把 `remote_write_disabled` 塞进 `last_error_code`
+ *   会让 `failureClassFor` 把它当成执行失败类别，进而影响「能否重新提案」的
+ *   判断——那正好把语义搞反了；
+ * - 只加列不改表：SQLite 的 `ALTER TABLE ADD COLUMN` 不能带 NOT NULL 无默认值，
+ *   但对 CHECK 是允许的（既有行为 NULL，天然通过）；
+ * - 历史 Migration 21 / 22 一个字不动。
+ */
+const MCP_WRITE_OPERATIONS_INVALIDATION_SQL = `
+alter table mcp_write_operations add column invalidation_reason text
+  check (invalidation_reason is null or invalidation_reason in (
+    'remote_write_disabled',
+    'grant_revoked',
+    'device_revoked',
+    'account_changed',
+    'expired'
+  ));
+`
+
+const MCP_WRITE_OPERATIONS_RESULT_KIND_SQL = `
+alter table mcp_write_operations add column result_kind text
+  check (result_kind is null or result_kind in (
+    'created',
+    'existing_reused'
+  ));
+`
+
 export const migrations: Migration[] = [
   { version: 1, name: 'init', sql: INIT_SQL },
   { version: 2, name: 'sync-align-ios', sql: SYNC_ALIGN_SQL },
@@ -922,7 +1029,19 @@ export const migrations: Migration[] = [
   { version: 17, name: 'journey-workspace-evidence', sql: JOURNEY_EVIDENCE_SQL },
   { version: 18, name: 'journey-file-observation', sql: JOURNEY_FILE_OBSERVATION_SQL },
   { version: 19, name: 'canvas-edges', sql: CANVAS_EDGES_SQL },
-  { version: 20, name: 'coffee-logs', sql: COFFEE_LOG_SQL }
+  { version: 20, name: 'coffee-logs', sql: COFFEE_LOG_SQL },
+  { version: 21, name: 'mcp-write-operations', sql: MCP_WRITE_OPERATIONS_SQL },
+  { version: 22, name: 'mcp-write-operations-error-code', sql: MCP_WRITE_OPERATIONS_ERROR_CODE_SQL },
+  {
+    version: 23,
+    name: 'mcp-write-operations-invalidation',
+    sql: MCP_WRITE_OPERATIONS_INVALIDATION_SQL
+  },
+  {
+    version: 24,
+    name: 'mcp-write-operations-result-kind',
+    sql: MCP_WRITE_OPERATIONS_RESULT_KIND_SQL
+  }
 ]
 
 /**

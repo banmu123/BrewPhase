@@ -198,7 +198,20 @@ async function waitForDiagnosis(
 /** 打开开关（等价于用户已授权范围）。 */
 async function enableSwitch(paths: ReturnType<typeof deviceStorePaths>, origin = gatewayUrl) {
   const { writeRemoteState } = await import('../../src/main/remote/device-identity')
-  writeRemoteState(paths, { version: 3, autoConnect: true, pauseReasons: [], cloudOrigin: origin })
+  const { REMOTE_WRITE_CONTRACT_VERSION } = await import('../../src/shared/contracts/remote-write')
+  // P2-B2B-5.5A：开关打开的同时视为当前账户已确认撤销契约——否则 `enable()`
+  // 会被主进程拒绝，而这一组用例考的是连接代际，不是确认流程。
+  writeRemoteState(paths, {
+    version: 3,
+    autoConnect: true,
+    pauseReasons: [],
+    cloudOrigin: origin,
+    writeContract: {
+      version: REMOTE_WRITE_CONTRACT_VERSION,
+      acceptedAtMs: Date.now(),
+      userId: USER
+    }
+  })
 }
 
 function makeService(overrides: {
@@ -1695,5 +1708,140 @@ describe('ResultCache TTL 生产接线（P1-5）', () => {
     expect(results[1].ok).toBe(true)
     expect(results[1].meta).toMatchObject({ cached: false })
     expect(service!.diagnose().cacheEntries).toBe(1)
+  })
+})
+
+/**
+ * P2-B2B-5.5A：撤销契约的版本化确认。
+ *
+ * 这一组用例锁的是「未确认就不允许启用」——它是本轮唯一新增的**拒绝**路径，
+ * 必须走真实 service（主进程判定），而不是渲染层的按钮状态。
+ */
+describe('撤销契约确认门禁（P2-B2B-5.5A）', () => {
+  it('未确认时 enable() 被拒绝，且不落盘、不建连', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    // 刻意不写 writeContract：模拟「升级上来、还没读过新限制」的用户。
+    const { writeRemoteState } = await import('../../src/main/remote/device-identity')
+    writeRemoteState(paths, {
+      version: 3,
+      autoConnect: false,
+      pauseReasons: [],
+      cloudOrigin: gatewayUrl
+    })
+    service = makeService()
+    await service.start()
+
+    expect(service.writeContractState().accepted).toBe(false)
+    const after = await service.enable()
+    expect(after.enabled).toBe(false)
+    expect(after.lastError).toContain('revocation disclosure')
+    // 拒绝路径不改持久化：不能留下「开着但不连」的半开态
+    expect(readRemoteState(paths).autoConnect).toBe(false)
+    expect(gateway.connections).toBe(0)
+  })
+
+  it('确认后 enable() 成功并建连', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    service = makeService()
+    await service.start()
+
+    const ack = service.acceptWriteContract()
+    expect(ack.accepted).toBe(true)
+    expect(ack.acceptedVersion).toBe(ack.requiredVersion)
+    expect(ack.userId).toBe(USER)
+    // 确认已落盘：换一个实例（等价于重启）仍然成立
+    expect(readRemoteState(paths).writeContract?.userId).toBe(USER)
+
+    const after = await service.enable()
+    expect(after.enabled).toBe(true)
+    expect(readRemoteState(paths).autoConnect).toBe(true)
+  })
+
+  it('确认不跨账户继承：ack 属于别的账户时视为未确认', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice({ boundUserId: USER })
+    const { writeRemoteState } = await import('../../src/main/remote/device-identity')
+    writeRemoteState(paths, {
+      version: 3,
+      autoConnect: false,
+      pauseReasons: [],
+      cloudOrigin: gatewayUrl,
+      writeContract: { version: 1, acceptedAtMs: Date.now(), userId: 'someone-else' }
+    })
+    service = makeService()
+    await service.start()
+
+    expect(service.writeContractState().accepted).toBe(false)
+    expect((await service.enable()).enabled).toBe(false)
+  })
+
+  it('版本号不匹配即未确认（旧版本 / 更高版本都不认）', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    const { writeRemoteState } = await import('../../src/main/remote/device-identity')
+    writeRemoteState(paths, {
+      version: 3,
+      autoConnect: false,
+      pauseReasons: [],
+      cloudOrigin: gatewayUrl,
+      // 用「更高版本」而不是 0：0 会被 schema 判成损坏文件（positive()），
+      // 那样测到的是另一条 fail-closed 路径，不是版本比较。
+      writeContract: { version: 99, acceptedAtMs: Date.now(), userId: USER }
+    })
+    service = makeService()
+    await service.start()
+
+    const state = service.writeContractState()
+    expect(state.accepted).toBe(false)
+    expect(state.acceptedVersion).toBe(99)
+    expect(state.requiredVersion).toBe(1)
+  })
+
+  it('撤回确认后：确认失效、远程访问暂停、enable() 再次被拒', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    const { paths } = await seedDevice()
+    service = makeService()
+    await service.start()
+
+    expect(service.acceptWriteContract().accepted).toBe(true)
+    await service.enable()
+    expect(service.status().enabled).toBe(true)
+
+    const revoked = service.revokeWriteContract()
+    expect(revoked.accepted).toBe(false)
+    expect(revoked.acceptedVersion).toBeNull()
+    // 撤回同时暂停：没有确认就不该继续出站
+    expect(service.status().enabled).toBe(false)
+    expect(service.status().pauseReasons).toContain('user')
+    expect(readRemoteState(paths).writeContract).toBeNull()
+
+    // 再点启用：被拒绝，直到重新确认
+    const refused = await service.enable()
+    expect(refused.enabled).toBe(false)
+    expect(refused.lastError).toContain('revocation disclosure')
+
+    expect(service.acceptWriteContract().accepted).toBe(true)
+    expect((await service.enable()).enabled).toBe(true)
+  })
+
+  it('未登录时 acceptWriteContract() 不产生确认', async () => {
+    gateway = await startMockGateway({ allowedTools: ALL_TOOLS, grantEpoch: 1 })
+    gatewayUrl = gateway.url
+    await seedDevice()
+    service = makeService()
+    await service.start()
+
+    currentUserId = null
+    const ack = service.acceptWriteContract()
+    expect(ack.accepted).toBe(false)
+    expect(ack.acceptedVersion).toBeNull()
+    currentUserId = USER
   })
 })

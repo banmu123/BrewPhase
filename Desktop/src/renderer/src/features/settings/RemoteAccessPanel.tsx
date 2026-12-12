@@ -10,6 +10,14 @@ import { api } from '../../shared/api'
 import { REMOTE_ACCESS_VISIBLE } from '../../shared/feature-visibility'
 import { formatLastError, shouldHighlightLastError } from './remote-error-view'
 import {
+  EMPTY_CONTROL_VIEW,
+  mergeControlView,
+  viewFromResult,
+  type ControlView
+} from './remote-write-control-view'
+import { REMOTE_WRITE_CONTRACT_VERSION } from '@shared/contracts/remote-write'
+import type { RemoteWriteContractState } from '@shared/contracts/remote-write'
+import {
   canResumeConnection,
   describeGrantScope,
   panelActionVisible,
@@ -56,6 +64,8 @@ export function RemoteAccessPanel({
 }): React.JSX.Element {
   const { t, formatDateTime } = useI18n()
   const [status, setStatus] = useState<RemoteStatus | null>(null)
+  /** P2-B2B-5.3C.1：控制面四态（unknown 表示“无法确认”，不是“已关闭”）。 */
+  const [control, setControl] = useState<ControlView>(EMPTY_CONTROL_VIEW)
   const [diagnosis, setDiagnosis] = useState<RemoteDiagnosis | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -65,6 +75,16 @@ export function RemoteAccessPanel({
    * 在跑，分开存就会出现「确认中点取消」这种不该有的组合。
    */
   const [pairingAction, setPairingAction] = useState<'confirm' | 'cancel' | null>(null)
+  /**
+   * P2-B2B-5.5A：撤销语义知情确认。`null` = 还没读到（不要当成「已确认」，
+   * 也不要当成「未确认」——读取失败时界面既不显示确认入口，也不会放行启用，
+   * 因为放行由主进程判定）。
+   */
+  const [contract, setContract] = useState<RemoteWriteContractState | null>(null)
+  const [consentOpen, setConsentOpen] = useState(false)
+  const [consentChecked, setConsentChecked] = useState(false)
+  const [consentBusy, setConsentBusy] = useState(false)
+  const [pendingEnable, setPendingEnable] = useState(false)
   const [pairingNotice, setPairingNotice] = useState<
     | { kind: 'done' }
     | { kind: 'cancelled'; revoked: boolean }
@@ -76,6 +96,23 @@ export function RemoteAccessPanel({
     try {
       setStatus(await api.remote.status())
       setError(null)
+      // 控制面单独一次只读查询：失败只影响这一块（显示 UNKNOWN），
+      // 不与「远程访问本身的状态」混在同一个 error 里。
+      try {
+        const fetched = viewFromResult(await api.remoteWrite.control())
+        setControl((prev) => mergeControlView(prev, fetched))
+      } catch {
+        setControl((prev) =>
+          mergeControlView(prev, viewFromResult({ ok: false, reason: 'unavailable' }))
+        )
+      }
+      // 确认状态同样是独立只读查询：读失败就保持 null（界面不显示确认入口），
+      // 但**绝不**把它当成已确认——`enable()` 在失败时照样会被主进程拒绝。
+      try {
+        setContract(await api.remoteWrite.contract())
+      } catch {
+        setContract(null)
+      }
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : String(loadError))
     }
@@ -102,7 +139,61 @@ export function RemoteAccessPanel({
   const enable = async (): Promise<void> => {
     // R2K5：恢复连接就是一次明确的本地连接意愿操作，**不再**弹旧 Scope
     // 授权对话框（那是 Cloud MCP OAuth 的事，与此无关）。
+    //
+    // P2-B2B-5.5A：但撤销语义必须逐版本确认。未确认时把点击转成「阅读并
+    // 确认」流程，而不是让它静默失败——主进程仍然会独立拒绝（双保险）。
+    if (contract !== null && !contract.accepted) {
+      setPendingEnable(true)
+      setConsentChecked(false)
+      setConsentOpen(true)
+      return
+    }
     await run(() => api.remote.enable())
+  }
+
+  /**
+   * 确认撤销限制。只有确认成功、且用户原本就是在点「开启」，才继续 enable。
+   *
+   * 确认本身是主进程落盘的动作：这里拿回的 `accepted` 是磁盘上的真实结果，
+   * 不是本地的一个布尔。写盘失败时它仍是 false，界面必须停在弹窗里。
+   */
+  const acceptContract = async (): Promise<void> => {
+    setConsentBusy(true)
+    try {
+      const next = await api.remoteWrite.acceptContract()
+      setContract(next)
+      if (!next.accepted) {
+        setError(copy.contractSaveFailed)
+        return
+      }
+      setConsentOpen(false)
+      if (pendingEnable) {
+        setPendingEnable(false)
+        await run(() => api.remote.enable())
+      }
+    } catch (acceptError) {
+      setError(acceptError instanceof Error ? acceptError.message : String(acceptError))
+    } finally {
+      setConsentBusy(false)
+    }
+  }
+
+  /**
+   * 撤回确认：清掉版本化记录并把远程访问暂停。
+   *
+   * 这不是「再点一次同意」的对称操作——撤回之后 `enable()` 会被拒绝，
+   * 直到用户重新读完并确认。主进程同时会 addPause('user')。
+   */
+  const revokeContract = async (): Promise<void> => {
+    setConsentBusy(true)
+    try {
+      setContract(await api.remoteWrite.revokeContract())
+      setStatus(await api.remote.status())
+    } catch (revokeError) {
+      setError(revokeError instanceof Error ? revokeError.message : String(revokeError))
+    } finally {
+      setConsentBusy(false)
+    }
   }
 
   const loadDiagnosis = async (): Promise<void> => {
@@ -183,6 +274,28 @@ export function RemoteAccessPanel({
 
       {error && <p className="settings-error">{error}</p>}
 
+      {/*
+        P2-B2B-5.5A：未确认当前版本的撤销限制时，开关不可直接点。
+        这里只提供「查看并确认」入口——确认本身是主进程落盘的动作。
+      */}
+      {contract !== null && !contract.accepted && (
+        <div className="settings-callout" data-testid="remote-write-contract-required">
+          <p className="settings-callout__title">{copy.contractCalloutTitle}</p>
+          <p className="settings-callout__body">{copy.contractCalloutBody}</p>
+          <button
+            className="button"
+            disabled={busy}
+            onClick={() => {
+              setPendingEnable(false)
+              setConsentChecked(false)
+              setConsentOpen(true)
+            }}
+          >
+            {copy.contractCalloutAction}
+          </button>
+        </div>
+      )}
+
       {/* ---- 开关 ---- */}
       <div className="settings-row">
         <div className="settings-row__text">
@@ -214,6 +327,18 @@ export function RemoteAccessPanel({
         )}
       </div>
 
+      {/*
+        P2-B2B-5.5A：确认是可撤回的。撤回 = 清记录 + 暂停远程访问，
+        之后必须重新确认才能再启用。
+      */}
+      {contract?.accepted && (
+        <p className="settings-callout__body" data-testid="remote-write-contract-accepted">
+          {copy.contractAcceptedNote}{' '}
+          <button className="button" disabled={consentBusy} onClick={() => void revokeContract()}>
+            {copy.contractRevoke}
+          </button>
+        </p>
+      )}
 
       {/* ---- 当前状态 ---- */}
       {status && (
@@ -254,6 +379,64 @@ export function RemoteAccessPanel({
           </div>
         </dl>
       )}
+
+      {/* ---- P2-B2B-5.3C.1：远程写入控制面（Kill Switch 的只读投影） ---- */}
+      <div
+        className="settings-callout"
+        data-tone={
+          control.state === 'disabled'
+            ? 'danger'
+            : control.state === 'draining' || control.state === 'unknown'
+              ? 'warning'
+              : undefined
+        }
+        data-testid="remote-write-control"
+        data-state={control.state}
+      >
+        <p className="settings-callout__title">{copy.controlTitle}</p>
+        <p className="settings-callout__body">
+          {control.state === 'enabled'
+            ? copy.controlEnabled
+            : control.state === 'draining'
+              ? copy.controlDraining
+              : control.state === 'disabled'
+                ? copy.controlDisabled
+                : copy.controlUnknown}
+        </p>
+        {/*
+          P2-B2B-5.5A：DRAINING / DISABLED 必须带一句解释——这两态的短文案
+          只说「停止签发新授权」，不足以说明「旧事务仍可能提交」。
+        */}
+        {(control.state === 'draining' || control.state === 'disabled') && (
+          <p className="settings-callout__body" data-testid="remote-write-control-note">
+            {control.state === 'draining' ? copy.controlDrainingNote : copy.controlDisabledNote}
+          </p>
+        )}
+        <p className="settings-callout__body">
+          {[
+            control.state !== 'unknown' && control.outstanding !== null
+              ? copy.controlOutstanding(control.outstanding)
+              : null,
+            control.generation !== null ? copy.controlGeneration(control.generation) : null,
+            control.syncedAtMs === null
+              ? copy.controlNeverSynced
+              : copy.controlLastSync(formatDateTime(control.syncedAtMs))
+          ]
+            .filter((part): part is string => part !== null)
+            .join(' · ')}
+        </p>
+        {control.state === 'unknown' && control.reasonKey && (
+          <p className="settings-callout__body">
+            {control.reasonKey === 'unauthorized'
+              ? copy.controlReasonUnauthorized
+              : control.reasonKey === 'malformed'
+                ? copy.controlReasonMalformed
+                : control.reasonKey === 'timeout'
+                  ? copy.controlReasonTimeout
+                  : copy.controlReasonUnavailable}
+          </p>
+        )}
+      </div>
 
       {/* ---- 开关落盘失败：唯一一种「内存说关了、磁盘说开着」的分裂状态 ---- */}
       {status && shouldAlertSwitchPersist(status.switchPersistProblem) && (
@@ -523,6 +706,66 @@ export function RemoteAccessPanel({
               <dd>{diagnosis.reconnectAttempt}</dd>
             </div>
           </dl>
+        </div>
+      )}
+
+      {/*
+        P2-B2B-5.5A：启用前的版本化风险确认。
+        六个要点直接来自 REMOTE_MCP_WRITE_REVOCATION_CONTRACT.md，
+        每一条都对应 5.4 实测到的一个具体边界；删改任何一条都需要升版本号。
+      */}
+      {consentOpen && (
+        <div
+          className="settings-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label={copy.contractTitle}
+          data-testid="remote-write-contract-dialog"
+        >
+          <div className="settings-modal__panel">
+            <h3 className="settings-block__title">{copy.contractTitle}</h3>
+            <p className="settings-callout__body">{copy.contractIntro}</p>
+            <ol className="settings-contract-points">
+              <li>{copy.contractPoint1}</li>
+              <li>{copy.contractPoint2}</li>
+              <li>{copy.contractPoint3}</li>
+              <li>{copy.contractPoint4}</li>
+              <li>{copy.contractPoint5}</li>
+              <li>{copy.contractPoint6}</li>
+            </ol>
+            <p className="settings-callout__body">
+              {copy.contractVersionNote(REMOTE_WRITE_CONTRACT_VERSION)} · {copy.contractAccountNote}
+            </p>
+            <label className="settings-checkbox">
+              <input
+                type="checkbox"
+                checked={consentChecked}
+                data-testid="remote-write-contract-checkbox"
+                onChange={(event) => setConsentChecked(event.target.checked)}
+              />
+              <span>{copy.contractCheckbox}</span>
+            </label>
+            <div className="settings-row">
+              <button
+                className="button button--primary"
+                disabled={!consentChecked || consentBusy}
+                data-testid="remote-write-contract-accept"
+                onClick={() => void acceptContract()}
+              >
+                {copy.contractAccept}
+              </button>
+              <button
+                className="button"
+                disabled={consentBusy}
+                onClick={() => {
+                  setConsentOpen(false)
+                  setPendingEnable(false)
+                }}
+              >
+                {copy.contractCancel}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </section>

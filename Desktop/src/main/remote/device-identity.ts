@@ -11,6 +11,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { join } from 'node:path'
 import { z } from 'zod'
 import { DEFAULT_CLOUD_ORIGIN } from '../../shared/contracts/remote'
+import { REMOTE_WRITE_CONTRACT_VERSION } from '../../shared/contracts/remote-write'
 
 /**
  * 设备身份与凭据持久化。
@@ -641,6 +642,24 @@ const stateSchemaV2 = z.object({
 export const REMOTE_PAUSE_REASONS = ['user', 'session', 'security'] as const
 export type RemotePauseReason = (typeof REMOTE_PAUSE_REASONS)[number]
 
+/**
+ * v3 的**可选**扩展：撤销语义知情确认（P2-B2B-5.5A）。
+ *
+ * 为什么不升 `version` 到 4：v3 的三个字段语义没变，新增的是可缺省字段。
+ * `z.object` 对未知键是「剥掉」而不是「报错」，因此旧版本 App 读到带这个
+ * 字段的文件不会崩，新版本读到没有它的旧文件也不会崩——两个方向都兼容，
+ * 而升 version 会强制所有旧文件走一遍迁移（多一条可能失败的写盘路径）。
+ *
+ * `userId` 是**账户绑定**：换账户之后旧确认不成立（`accepted` 由
+ * `remoteWriteContractSatisfied` 判定）。这里不存 token，只存一个 id。
+ */
+const writeContractAckSchema = z.object({
+  version: z.number().int().positive(),
+  acceptedAtMs: z.number().int().nonnegative(),
+  userId: z.string().min(1).max(128).nullable()
+})
+export type RemoteWriteContractAck = z.infer<typeof writeContractAckSchema>
+
 const pauseReasonSchema = z.enum(REMOTE_PAUSE_REASONS)
 
 /**
@@ -655,7 +674,9 @@ const stateSchemaV3 = z.object({
   // 不能加 `.max(3)`：重复项是合法输入（由 `normalizePauseReasons` 去重），
   // 用长度上限会把 `['user','user']` 判成损坏文件 → 误 fail-closed。
   pauseReasons: z.array(pauseReasonSchema),
-  cloudOrigin: z.string().min(1).max(256)
+  cloudOrigin: z.string().min(1).max(256),
+  /** P2-B2B-5.5A：撤销契约确认。缺省 = 从未确认（不是「默认已同意」）。 */
+  writeContract: writeContractAckSchema.nullish()
 })
 export type RemoteLocalState = z.infer<typeof stateSchemaV3>
 
@@ -685,7 +706,32 @@ const DEFAULT_REMOTE_STATE: RemoteLocalState = {
   version: REMOTE_STATE_VERSION,
   autoConnect: false,
   pauseReasons: [],
-  cloudOrigin: DEFAULT_CLOUD_ORIGIN
+  cloudOrigin: DEFAULT_CLOUD_ORIGIN,
+  writeContract: null
+}
+
+/**
+ * 当前账户是否已经确认**当前版本**的撤销契约。
+ *
+ * 四条判据全部 fail-closed：
+ *
+ * 1. 没有记录 → 未确认（新用户、迁移上来的老用户都是这一条）；
+ * 2. 版本号必须**精确相等**——旧版本要重新确认，未来版本（降级安装后读到
+ *    更高版本号）同样不认，因为不知道那份文本写了什么；
+ * 3. 确认必须绑定账户，`userId` 不一致就不算——换账户不能继承前一个人的同意；
+ * 4. 当前没有登录账户（`userId === null`）时一律不成立。
+ *
+ * 注意这里**不**看 `autoConnect`：确认与「开关此刻是否打开」是两件事。
+ */
+export function remoteWriteContractSatisfied(
+  state: RemoteLocalState,
+  userId: string | null
+): boolean {
+  const ack = state.writeContract ?? null
+  if (ack === null) return false
+  if (ack.version !== REMOTE_WRITE_CONTRACT_VERSION) return false
+  if (userId === null || userId.length === 0) return false
+  return ack.userId === userId
 }
 
 /**
@@ -734,7 +780,13 @@ export function inspectRemoteState(paths: DeviceStorePaths): {
   const current = stateSchemaV3.safeParse(parsedJson)
   if (current.success) {
     return {
-      state: { ...current.data, pauseReasons: normalizePauseReasons(current.data.pauseReasons) },
+      state: {
+        ...current.data,
+        pauseReasons: normalizePauseReasons(current.data.pauseReasons),
+        // `.nullish()` 会把缺省读成 undefined；内存里统一成 null，
+        // 否则「有没有确认」会在两处判断里出现 `undefined !== null` 的分叉。
+        writeContract: current.data.writeContract ?? null
+      },
       problem: null,
       migrated: false
     }
@@ -748,7 +800,10 @@ export function inspectRemoteState(paths: DeviceStorePaths): {
       version: REMOTE_STATE_VERSION,
       autoConnect: v2.data.autoConnect,
       pauseReasons: v2.data.pause ? ['user'] : [],
-      cloudOrigin: v2.data.cloudOrigin
+      cloudOrigin: v2.data.cloudOrigin,
+      // 迁移不会替用户「补签」新契约：升级上来的用户必须在下次开启前
+      // 亲自读一遍新的撤销限制（见 REMOTE_WRITE_CONTRACT_VERSION）。
+      writeContract: null
     }
     try {
       writeRemoteState(paths, migratedState)
@@ -767,7 +822,8 @@ export function inspectRemoteState(paths: DeviceStorePaths): {
       version: REMOTE_STATE_VERSION,
       autoConnect: legacy.data.enabled,
       pauseReasons: [],
-      cloudOrigin: legacy.data.cloudOrigin
+      cloudOrigin: legacy.data.cloudOrigin,
+      writeContract: null
     }
     try {
       writeRemoteState(paths, migratedState)

@@ -4,6 +4,15 @@ import { unlinkSync } from 'node:fs'
 import type { Db } from '../database/client'
 import type { ToolServices } from '../application/mcp-tools/tool-services'
 import {
+  UNKNOWN_WRITE_POLICY,
+  REMOTE_WRITE_CONTRACT_VERSION,
+  type RemoteWritePolicyState,
+  type RemoteWriteContractState
+} from '../../shared/contracts/remote-write'
+import type { RemoteWriteDecision } from '../../shared/contracts/remote-write'
+import { createLeaseClient } from './lease-client'
+import { fetchRemoteWriteControl } from './control-client'
+import {
   REMOTE_HELLO_CAPABILITIES,
   REMOTE_PROTOCOL_VERSION,
   REMOTE_ROTATION_CHECK_INTERVAL_MS,
@@ -14,6 +23,9 @@ import {
   remoteCancelSchema,
   remotePingSchema,
   remoteDrainSchema,
+  remoteWritePolicySchema,
+  type RemoteWritePolicy,
+  type RemoteWritePolicyAck,
   type RemoteDiagnosis,
   type RemoteErrorCode,
   type RemoteGrantUpdate,
@@ -40,6 +52,7 @@ import {
   signRotation,
   writeRemoteState,
   normalizePauseReasons,
+  remoteWriteContractSatisfied,
   type RemotePauseReason,
   type DeviceSave,
   type DeviceStore,
@@ -80,6 +93,8 @@ import {
 import { backoffDelayMs, shouldResetBackoff } from './reconnect'
 import { cacheKey, createResultCache, type ResultCache } from './result-cache'
 import { createRequestHandler, writeRemoteAudit } from './request-handler'
+import { evaluateRemoteWriteGuard, type RemoteWriteGuardResult } from './remote-write-guard'
+import type { RemoteWriteService } from '../application/remote-write/remote-write-service'
 import { effectiveScopes, effectiveTools, isRemoteTool } from './remote-policy'
 import type { DeviceClaimResult, DeviceRegistrar, DeviceRegistrarFactory } from './registration'
 
@@ -180,6 +195,24 @@ export type ClaimOutcome =
 export type RemoteServiceDeps = {
   db: Db
   services: ToolServices
+  /**
+   * Remote 写入提案服务（P2-B2B-2）。写请求在此分流到 propose()，
+   * **不进** `executeTool`。不传即正式 Remote 写面未开放（fail-closed）。
+   */
+  remoteWrite?: RemoteWriteService | null
+  /**
+   * Grant Guard 装配槽（P2-B2B-2）。本服务持有 grant 上下文快照、
+   * `revokedContexts` 与 `boundUserId`——它们是唯一的真实撤销状态源；
+   * 构造时把判定闭包写进这个槽，供 RemoteWriteService 在 propose/confirm
+   * 时调用。槽未装配或值为 null = 授权状态不可确认（fail-closed）。
+   */
+  grantGuardRef?: { current: ((grantId: string) => RemoteWriteGuardResult) | null }
+  /**
+   * 远程写入策略装配槽（P2-B2B-3.2）。本服务持有连接态的 `writePolicy`，
+   * 构造时把读取闭包写进这个槽，供 RemoteWriteService 在确认写入时判定。
+   * 槽未装配或返回 `known:false` = 无法确认 = 拒绝执行（fail-closed）。
+   */
+  writePolicyRef?: { current: (() => RemoteWritePolicyState) | null }
   /** 当前登录的 Cloud 用户 id（没有则 null）。 */
   currentUserId(): string | null
   /**
@@ -241,6 +274,33 @@ export type RemoteService = {
    * 失败时除终态原因外都保留现场，可重试。
    */
   confirmRegistration(): Promise<RemoteConfirmResult>
+  /** P2-B2B-5.3B：第二次确认的在线 Lease 获取 + 确认 + 完成 ACK。 */
+  confirmWriteWithLease(proposalId: string): Promise<RemoteWriteDecision>
+  /** P2-B2B-5.3C.1：只读控制面状态（失败返回结构化原因，绝不推断为已关闭）。 */
+  remoteWriteControl(): Promise<import('../../shared/contracts/remote-write').RemoteWriteControlResult>
+  /**
+   * P2-B2B-5.5A：撤销语义知情确认的当前状态（只读）。
+   *
+   * 单独开一条 IPC 而不是塞进 `RemoteStatus`：确认只影响「能否开启远程访问」，
+   * 与连接状态机无关；塞进去会让每一个构造 status 的地方都被迫提供一个它
+   * 并不掌握的字段。
+   */
+  writeContractState(): import('../../shared/contracts/remote-write').RemoteWriteContractState
+  /**
+   * 用户主动确认当前版本的撤销契约。
+   *
+   * 确认记录**绑定账户**并落盘（`remote/state.json`），不是渲染层内存里的
+   * 一个 Boolean：主进程在 `enable()` 与每次建连意图判定时都以落盘记录
+   * 为准，渲染层无法用一次 IPC 伪造「已确认」。
+   */
+  acceptWriteContract(): import('../../shared/contracts/remote-write').RemoteWriteContractState
+  /**
+   * 用户撤回确认。
+   *
+   * 语义是「我不再接受这套撤销限制」：清掉确认记录，**并且**把远程访问
+   * 暂停——否则设备会带着一份已失效的同意继续在线。没有确认就没有出站。
+   */
+  revokeWriteContract(): import('../../shared/contracts/remote-write').RemoteWriteContractState
   /** 用户取消本次配对：本地清理 + 尽力撤销云端 pending 设备。 */
   cancelRegistrationNow(): Promise<RemoteCancelResult>
   /** 忘记设备：先 +代际号再删凭据，尽力通知 Cloud。 */
@@ -288,6 +348,14 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
   let grants: GrantContextState = emptyGrantContext()
   /** 已撤销但可能仍被引用的 grant_ctx（撤销后即便上下文还在也不服务）。 */
   const revokedContexts = new Set<string>()
+  /**
+   * 远程写入策略（P2-B2B-3.2）。
+   *
+   * **有效期 = 当前连接**：`resetConnectionState()` 会把它打回 `known:false`，
+   * 断线后绝不沿用上一次「允许」的快照。Cloud 在每条连接建立后必发一帧
+   * `write_policy`；没收到 = 无法确认 = 拒绝确认写入（fail-closed）。
+   */
+  let writePolicy: RemoteWritePolicyState = UNKNOWN_WRITE_POLICY
 
   const inspectedState = inspectRemoteState(paths)
   let localState = inspectedState.state
@@ -360,6 +428,42 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    * 这两个字段都**不是**身份或信任凭证：真正的准入还要过 `identityGate()`。
    * 把它单独抽出来，是因为 `RemoteStatus.enabled`（IPC 公共字段）与
    * `verdict()`（Cloud 上报）都必须看到同一个派生值。
+   */
+  /**
+   * 撤销契约是否已由**当前账户**在**当前版本**上确认过。
+   *
+   * 这是 P2-B2B-5.5A 引入的唯一判据。读的是落盘记录（`localState`），不是
+   * 渲染层传来的任何东西——渲染层没有能力把它变成 true。
+   */
+  const contractAccepted = (): boolean =>
+    remoteWriteContractSatisfied(localState, deps.currentUserId())
+
+  const contractState = (): RemoteWriteContractState => {
+    const ack = localState.writeContract ?? null
+    const userId = deps.currentUserId()
+    return {
+      requiredVersion: REMOTE_WRITE_CONTRACT_VERSION,
+      acceptedVersion: ack?.version ?? null,
+      accepted: contractAccepted(),
+      acceptedAtMs: ack?.acceptedAtMs ?? null,
+      userId
+    }
+  }
+
+  /**
+   * 建连意图 = 用户允许自动连接 且 没有暂停原因。
+   *
+   * **确认门禁刻意不放在这里**。有两个原因：
+   *
+   * 1. 连接同时承载只读工具面。因为一份「写入撤销限制」没读，就把用户的
+   *    只读远程访问一起断掉，是过度拦截——那段文本约束的是写入，不是读取。
+   * 2. `enable()` 是「启用远程写入」的唯一显式动作，也是用户唯一能表达
+   *    「我读过了、我同意」的时机；把门放在那里，用户面对的是一个明确的
+   *    拒绝 + 一个确认入口，而不是「开关开着却连不上」。
+   *
+   * 已经开启、升级上来的老用户：不会被强制断连，但设置页会持续显示确认
+   * 提示（`remoteWrite.contract().accepted === false`），并在下一次显式
+   * enable 时强制补签。这一取舍在 5.5A 报告 §4 里如实标为 PARTIAL。
    */
   const connectIntent = (): boolean =>
     localState.autoConnect && localState.pauseReasons.length === 0
@@ -763,6 +867,21 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     await connect()
   }
 
+  /**
+   * P2-B2B-2：把真实撤销状态源装进 Guard 槽。闭包按**引用**读取
+   * `grants`/`revokedContexts`/`boundUserId`，因此 grant_update、断线重置、
+   * 换账号后立刻生效——不是启动时的一次性快照。
+   */
+  if (deps.grantGuardRef) {
+    deps.grantGuardRef.current = (grantId: string): RemoteWriteGuardResult =>
+      evaluateRemoteWriteGuard({ grantId, grants, boundUserId, revokedContexts })
+  }
+  if (deps.writePolicyRef) {
+    // 返回**副本**：调用方拿到后不应看到后续变化（判定要基于调用当刻的快照），
+    // 同时避免把内部可变量泄漏出去被改写。
+    deps.writePolicyRef.current = (): RemoteWritePolicyState => ({ ...writePolicy })
+  }
+
   const handleRequest = createRequestHandler({
     db: deps.db,
     services: deps.services,
@@ -775,6 +894,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     nowMono: () => performance.now(),
     nowEpoch: () => Date.now(),
     isGrantRevoked: (ctx) => revokedContexts.has(ctx),
+    remoteWrite: deps.remoteWrite,
     audit: (entry) => {
       if (!deviceId) {
         noteAuditFailure(audit, Date.now())
@@ -930,7 +1050,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     // 4：清空全部 Grant 上下文（含 grant_epoch）
     resetGrantContext(grants)
     revokedContexts.clear()
-    // 5：连接时间与 pong
+    // 5：远程写入策略回到「未知」。**不能**沿用断线前的 `enabled:true`：
+    //    那样断线期间用户还能确认写入，而 Cloud 早已无法撤销它。
+    writePolicy = UNKNOWN_WRITE_POLICY
+    // 6：连接时间与 pong
     link.connectedAtMono = null
     link.lastPongAtMono = null
     // 6：pendingPing 计数
@@ -1012,7 +1135,15 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     if (kind === 'no-reconnect') {
       // 4001/4002/4003/4004/4005/4006/4009：重连也不会成功，进终态。
       transition(link, 'blocked', describeClose(code, reason))
-      if (code === 4003) needsReauth = true
+      if (code === 4003) {
+        needsReauth = true
+        // P2-B2B-3.2：设备被撤销 → 这台机器上所有待确认的 Remote 提案都不可能
+        // 再获得有效授权，立即作废（原因写库，UI 显示「设备已撤销」）。
+        const released = deps.remoteWrite?.invalidateAll('device_revoked') ?? []
+        if (released.length > 0) {
+          log(`[remote] device revoked: invalidated ${released.length} pending proposal(s)`)
+        }
+      }
       log(`[remote] closed ${code} (${reason}); not reconnecting`)
       publish()
       return
@@ -1147,6 +1278,9 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       case 'grant_update':
         handleGrantUpdate(json)
         return
+      case 'write_policy':
+        handleWritePolicy(json)
+        return
       case 'cancel':
         handleCancel(json)
         return
@@ -1192,6 +1326,15 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     const applied = applyHelloOk(grants, helloOk)
     for (const ctx of applied.revokedContexts) cache.dropGrantContext(ctx)
     revokedContexts.clear()
+    // P2-B2B-3.2：快照里消失的授权 = Cloud 侧已撤销。
+    //
+    // 注意**不能**只比较 `applied.revokedContexts`：断线时 grant 表已被清空，
+    // 重连后「旧快照」是空表，差集永远为空。真正稳定的依据是库里的 grant_id
+    // 与当前快照的差集（`invalidateGrantsExcept`），跨重连也成立。
+    deps.remoteWrite?.invalidateGrantsExcept(
+      new Set(Array.from(grants.grants.values(), (grant) => grant.grantId)),
+      'grant_revoked'
+    )
 
     // Cloud 的帧上限只能**收紧**本机上限，不能放宽（内存保护是本机的）。
     transport?.setMaxFrameBytes(helloOk.max_frame_bytes)
@@ -1330,6 +1473,12 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       return
     }
     const update: RemoteGrantUpdate = parsed.data
+    // P2-B2B-3.2：撤销前先记下这个 ctx 对应的 grant_id —— `applyGrantUpdate`
+    // 会把它从表里删掉，删完就再也查不到「该失效哪条提案」。
+    const revokingGrantId =
+      update.op === 'revoke' && update.grant_ctx
+        ? grants.grants.get(update.grant_ctx)?.grantId
+        : undefined
     const applied = applyGrantUpdate(grants, update)
     if (!applied.ok) {
       log(`[remote] grant_update rejected: ${applied.message}`)
@@ -1344,9 +1493,81 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         revokedContexts.add(ctx)
       }
       if (update.op === 'revoke' && update.grant_ctx) revokedContexts.add(update.grant_ctx)
+      if (revokingGrantId) {
+        // 撤销 = 这条授权名下的待确认提案立刻作废（含已 approved 未执行的）。
+        // 不做这一步，guard 只会在用户点确认时才拒绝，卡片仍停在界面上误导人。
+        const released = deps.remoteWrite?.invalidateGrant(revokingGrantId, 'grant_revoked') ?? []
+        if (released.length > 0) {
+          log(`[remote] grant revoked: invalidated ${released.length} pending proposal(s)`)
+        }
+      }
     }
     transport?.send(buildGrantAck(update.grant_epoch, true, '', Date.now()))
     publish()
+  }
+
+  /**
+   * `write_policy`（Cloud → Desktop，P2-B2B-3.2）。
+   *
+   * ## 三条处理规则
+   *
+   * 1. **畸形帧**：状态一点不改。能读出 `policy_epoch` 就回 `applied:false`
+   *    （让 Cloud 侧记一次失败），读不出就不回——等同于「没收到」，Cloud 会在
+   *    重连时再发一遍。
+   * 2. **陈旧帧**（epoch 小于本机已应用的）：忽略，但 ack `applied:true` 且
+   *    reason=`stale_ignored`。本机状态来自更新的 Cloud 进程，回退才是错的；
+   *    而 ack false 会让 Cloud 把整台设备标记为「授权同步失败」。
+   * 3. **正常帧**：原子替换策略；`enabled:false` 时立刻失效**所有**未执行的
+   *    Remote 提案。只关开关不作废提案的话，用户仍然能在 Desktop 上点确认
+   *    把它写进库里——那样「紧急停止」只是一句宣传。
+   */
+  const handleWritePolicy = (frame: unknown): void => {
+    const parsed = remoteWritePolicySchema.safeParse(frame)
+    if (!parsed.success) {
+      const epoch =
+        frame && typeof frame === 'object'
+          ? (frame as { policy_epoch?: unknown }).policy_epoch
+          : undefined
+      if (typeof epoch === 'number' && Number.isInteger(epoch) && epoch >= 0) {
+        log('[remote] malformed write_policy; acked false, state unchanged')
+        sendWritePolicyAck(epoch, false, 'protocol_violation')
+        return
+      }
+      log('[remote] malformed write_policy without a usable epoch; state unchanged')
+      return
+    }
+    const policy: RemoteWritePolicy = parsed.data
+    if (writePolicy.known && policy.policy_epoch < writePolicy.epoch) {
+      log('[remote] ignored a stale write_policy')
+      sendWritePolicyAck(policy.policy_epoch, true, 'stale_ignored')
+      return
+    }
+    writePolicy = {
+      known: true,
+      enabled: policy.enabled,
+      epoch: policy.policy_epoch,
+      source: 'cloud'
+    }
+    if (!policy.enabled) {
+      const released = deps.remoteWrite?.invalidateAll('remote_write_disabled') ?? []
+      if (released.length > 0) {
+        log(`[remote] write_policy disabled: invalidated ${released.length} pending proposal(s)`)
+      }
+    }
+    sendWritePolicyAck(policy.policy_epoch, true, '')
+    publish()
+  }
+
+  const sendWritePolicyAck = (epoch: number, applied: boolean, reason: string): void => {
+    const ack: RemoteWritePolicyAck = {
+      v: REMOTE_PROTOCOL_VERSION,
+      type: 'write_policy_ack',
+      ts: Date.now(),
+      policy_epoch: epoch,
+      applied,
+      reason
+    }
+    transport?.send(JSON.stringify(ack))
   }
 
   const handleCancel = (frame: unknown): void => {
@@ -2456,6 +2677,83 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       publish()
     },
 
+    async remoteWriteControl() {
+      return await fetchRemoteWriteControl(deps.cloudOrigin ?? '', deviceToken)
+    },
+
+    writeContractState() {
+      return contractState()
+    },
+
+    acceptWriteContract() {
+      const userId = deps.currentUserId()
+      // 没有登录账户，或设备绑在另一个账户上：都不建立确认。
+      // 前者是「还没有可以绑定的主体」，后者是安全事件——确认不能跨账户继承。
+      if (userId === null) return contractState()
+      if (boundUserId !== null && boundUserId !== userId) return contractState()
+      const previous = localState
+      localState = {
+        ...localState,
+        writeContract: {
+          version: REMOTE_WRITE_CONTRACT_VERSION,
+          acceptedAtMs: Date.now(),
+          userId
+        }
+      }
+      // 直接写 state.json，不复用 `persistAccessSwitch('enable')`：
+      // 那条路径在失败时会把 `switchPersistProblem` 标成 `enable_failed`，
+      // 而这个动作并不是「开启开关」——界面会错误地报告「开关保存失败」。
+      try {
+        writeRemoteState(paths, localState)
+        stateProblem = 'none'
+        switchPersistProblem = 'none'
+      } catch {
+        // 落盘失败 ⇒ 这次确认在重启后不成立。内存也回滚，避免出现
+        // 「本次运行可以开启、重启后又要求确认」的分裂。
+        localState = previous
+        log('[remote] failed to persist the remote write contract acknowledgement')
+        publish()
+        return contractState()
+      }
+      publish()
+      return contractState()
+    },
+
+    revokeWriteContract() {
+      // 先收紧内存再落盘：即使写盘失败，本次运行也已经不再满足确认条件。
+      localState = { ...localState, writeContract: null }
+      addPause('user')
+      persistStop()
+      publish()
+      return contractState()
+    },
+
+    async confirmWriteWithLease(proposalId: string): Promise<RemoteWriteDecision> {
+      const writer = deps.remoteWrite
+      if (!writer) {
+        return { kind: 'refused', proposalId, code: 'LEASE_REQUIRED', message: 'remote write is unavailable' }
+      }
+      // Grant epoch 权威值来自当前已安装的授权快照（不是客户端自报）。
+      writer.setGrantEpochSource((grantId) => {
+        for (const grant of grants.grants.values()) {
+          if (grant.grantId === grantId) return grant.epoch
+        }
+        return -1
+      })
+      writer.setLeaseDeviceId(deviceId)
+      const context = writer.getLeaseContext(proposalId)
+      if (!context) return writer.confirm(proposalId)
+      const origin = deps.cloudOrigin ?? ''
+      if (!origin || !deviceToken) return writer.confirm(proposalId) // 无 Lease → fail-closed
+      const client = createLeaseClient(origin, () => deviceToken)
+      const acquired = await client.acquire(context)
+      if (!acquired.ok) return writer.confirm(proposalId) // LEASE_REQUIRED，绝不降级执行
+      const decision = writer.confirm(proposalId, acquired.lease)
+      const completed = decision.kind === 'executed' || decision.kind === 'replayed' || decision.kind === 'already_applied'
+      void client.complete(acquired.lease, completed ? 'completed' : 'aborted', decision.kind)
+      return decision
+    },
+
     status: service,
 
     diagnose(): RemoteDiagnosis {
@@ -2480,6 +2778,17 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       const gate = identityGate()
       if (!gate.ok) {
         applyGateFailure(gate.code)
+        return service()
+      }
+      // P2-B2B-5.5A：没确认当前版本的撤销限制就不允许启用。
+      //
+      // 放在**落盘之前**：这里如果先写 autoConnect=true 再拒绝，界面会显示
+      // 开关已开、实际不建连，重启后还保持这个状态——那是比「明确拒绝」
+      // 更糟的半开态。拒绝路径不改任何持久化字段。
+      if (!contractAccepted()) {
+        link.lastError =
+          'accept the remote write revocation disclosure before enabling remote access'
+        publish()
         return service()
       }
       // 显式开启：推进切换代际（在途 disable 的收尾据此让路）。
@@ -2738,6 +3047,13 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
       cache.clear()
       resetGrantContext(grants)
       revokedContexts.clear()
+      // P2-B2B-3.2：退出登录 = 换账号的前半段。旧账号的待确认提案绝不能留给
+      // 新账号去确认（guard 会拒绝，但卡片必须同时消失，原因写库可查）。
+      const released = deps.remoteWrite?.invalidateAll('account_changed') ?? []
+      if (released.length > 0) {
+        log(`[remote] signed out: invalidated ${released.length} pending proposal(s)`)
+      }
+      writePolicy = UNKNOWN_WRITE_POLICY
       transport?.close(1000, 'sign_out')
       transition(link, 'idle')
       publish()

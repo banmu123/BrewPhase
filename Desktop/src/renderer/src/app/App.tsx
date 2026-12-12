@@ -24,6 +24,7 @@ import { subscribeBrowserState, useBrowserStore } from '../features/browser/brow
 import { subscribeBrowserPreviews, useBrowserPreviewStore } from '../features/browser/preview-store'
 import { useI18n } from '../i18n'
 import { hasSeenOnboarding, hasSeenOnboardingV2, markOnboardingSeen, Onboarding } from './Onboarding'
+import { RemoteWriteApproval } from '../features/remote-write/RemoteWriteApproval'
 import { SearchPalette } from './SearchPalette'
 import { TopBar } from './TopBar'
 import { useAppStore } from './store'
@@ -217,6 +218,8 @@ export function App() {
       )}
       {/* 命令式确认框（confirmAction）的宿主：挂在最外层，任何页面都能弹。 */}
       <ConfirmHost />
+      {/* 远程写入确认卡：只在有 pending 提案时出现；独立窗口更早 return，不会重 */}
+      <RemoteWriteApproval />
       {/* 圆桌工作空间 overlay（Phase 4.2）：原生视图宿主；仅停靠形态挂载。
           层级与 BrowserPanel 同层互斥（打开浏览器面板时主进程会先退出）。 */}
       {module === 'studio' && workspaceOpen && !detached && <RoundtableWorkspace host="docked" />}

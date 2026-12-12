@@ -132,7 +132,7 @@ export const REMOTE_DEVICE_TOKEN_PATTERN = /^bp_dev_[A-Za-z0-9_-]{16,}$/
 export const REMOTE_WS_SUBPROTOCOL = 'brewphase.remote.v1'
 
 /** `hello.capabilities` 的 v1 取值（协议 §4.2）。 */
-export const REMOTE_HELLO_CAPABILITIES = ['tools.call', 'cancel', 'drain'] as const
+export const REMOTE_HELLO_CAPABILITIES = ['tools.call', 'cancel', 'drain', 'write.v1'] as const
 export type RemoteHelloCapability = (typeof REMOTE_HELLO_CAPABILITIES)[number]
 
 /**
@@ -313,6 +313,49 @@ export const remoteGrantUpdateSchema = z
     message: 'install requires grant; revoke requires grant_ctx'
   })
 export type RemoteGrantUpdate = z.infer<typeof remoteGrantUpdateSchema>
+
+/**
+ * `write_policy`（Cloud → Desktop，P2-B2B-3.2 新增）。
+ *
+ * ## 为什么是新帧而不是扩 `hello_ok`
+ *
+ * 两端 `hello_ok` 都是 `.strict()`，加字段会让**旧 Desktop 整帧被拒**、
+ * 直接 4009 断连——那是把只读能力一起打断。新帧类型则相反：旧 Desktop 的
+ * 帧分发 `default` 分支只记一条「ignored an unknown frame type」，状态不变。
+ * 兼容性由此建立，再由 `write.v1` capability 兜底（Cloud 只向声明了该能力的
+ * 连接派发写工具，旧 Desktop 根本收不到写请求，也就没有待确认提案）。
+ *
+ * ## 语义
+ *
+ * 这是**授权策略的下行同步**，不是"建议"：`enabled:false` 意味着本机必须把
+ * 尚未执行的 Remote 提案全部作废。`policy_epoch` 是 Cloud 进程启动时刻
+ * （毫秒），同一连接内恒定；重连必然换新值，因此"新值 ≥ 旧值"即可判定不是
+ * 陈旧帧，无需持久化计数器。
+ */
+export const remoteWritePolicySchema = z
+  .object({
+    v: z.literal(1),
+    type: z.literal('write_policy'),
+    ts: z.number().int(),
+    policy_epoch: z.number().int().nonnegative(),
+    enabled: z.boolean(),
+    reason: z.string().max(64).optional()
+  })
+  .strict()
+export type RemoteWritePolicy = z.infer<typeof remoteWritePolicySchema>
+
+/** `write_policy_ack`（Desktop → Cloud）。`applied` 表示本机状态已反映该策略。 */
+export const remoteWritePolicyAckSchema = z
+  .object({
+    v: z.literal(1),
+    type: z.literal('write_policy_ack'),
+    ts: z.number().int(),
+    policy_epoch: z.number().int().nonnegative(),
+    applied: z.boolean(),
+    reason: z.string().max(64)
+  })
+  .strict()
+export type RemoteWritePolicyAck = z.infer<typeof remoteWritePolicyAckSchema>
 
 /** `req`（Cloud → Desktop）。闭合键集。 */
 export const remoteReqSchema = z

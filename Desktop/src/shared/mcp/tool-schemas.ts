@@ -27,6 +27,48 @@ const coffeePage = {
   offset: z.number().int().min(0).optional()
 }
 
+/**
+ * Remote 写入三工具的参数 shape（P2-B2B-2）。
+ *
+ * Local（stdio）与 Remote（proposal）**共用同一份 shape**——这是单一事实来源，
+ * 不是复制：`TOOL_DEFINITIONS[...].input` 与 `REMOTE_WRITE_STRICT_INPUTS` 都由
+ * 这三个常量构造。差异只在对象行为上：Local 用默认 strip（未知键静默剥离，
+ * 保持既有 stdio 客户端兼容），Remote 用 `.strict()`（未知键显式拒绝，
+ * P2-B2B-1 契约冻结 §2.4）。
+ */
+const REMOTE_CREATE_RECORD_SHAPE = {
+  carrier: z.enum(['link', 'text']),
+  title: z.string().max(500).optional(),
+  note: z.string().max(20_000).optional().describe('Free-form body / personal note'),
+  url: z.string().max(2_000).optional().describe('Required for carrier=link, must be a valid http(s) URL'),
+  tag_ids: z.array(uuid).max(20).optional(),
+  idempotency_key: idempotencyKey.describe('Stable key so a retried create does not duplicate the record')
+}
+
+const REMOTE_UPDATE_RECORD_PATCH = z
+  .object({
+    title: z.string().max(500).optional().describe('Empty string clears the title'),
+    note: z.string().max(20_000).optional().describe('Empty string clears the note'),
+    url: z.string().max(2_000).optional().describe('New URL; old fetched metadata is invalidated'),
+    tag_ids: z.array(uuid).max(20).optional().describe('Replaces the full tag set')
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: 'patch must contain at least one field' })
+
+const REMOTE_UPDATE_RECORD_SHAPE = {
+  record_id: uuid,
+  /**
+   * P2-B2B-4.3：**可选且已废弃**。
+   *
+   * 版本号由 Desktop 在提案创建时自己读（可信快照），调用方传什么都不影响
+   * 快照、摘要或乐观锁。保留字段只为让旧客户端不至于因为「多传一个键」被
+   * `.strict()` 拒掉；新客户端不该再传。
+   */
+  expected_updated_at: z.number().int().optional(),
+  patch: REMOTE_UPDATE_RECORD_PATCH
+}
+
+const REMOTE_CREATE_TAG_SHAPE = { name: z.string().trim().min(1).max(40) }
+
 export type ToolDefinition = {
   /** Main 端执行前必须命中的 scope。 */
   scope: McpScope
@@ -70,43 +112,41 @@ export const TOOL_DEFINITIONS = {
     scope: 'records:create',
     write: true,
     description:
-      'Create a text or link record. For links the platform (YouTube/Bilibili/X/GitHub/generic) is detected ' +
-      'by BrewPhase — do not provide provider or canonical fields. Media upload is not supported in V1.',
-    input: z.object({
-      carrier: z.enum(['link', 'text']),
-      title: z.string().max(500).optional(),
-      note: z.string().max(20_000).optional().describe('Free-form body / personal note'),
-      url: z.string().max(2_000).optional().describe('Required for carrier=link, must be a valid http(s) URL'),
-      tag_ids: z.array(uuid).max(20).optional(),
-      idempotency_key: idempotencyKey.describe('Stable key so a retried create does not duplicate the record')
-    })
+      'Create a text or link record. For links the platform (YouTube/Bilibili/X/GitHub/generic) ' +
+      'is detected by BrewPhase — do not provide provider or canonical fields. Media upload is ' +
+      'not supported in V1. Requires a two-step approval: the user approves in BrewPhase ' +
+      'Desktop, then Cloud issues a short-lived execution lease. A lease that expires, a ' +
+      'request timeout, or a lost completion ACK does NOT mean the write failed: a previously ' +
+      'authorized operation may still commit after the device resumes. Do not retry by creating ' +
+      'the same record again — call get_write_status first.',
+    input: z.object(REMOTE_CREATE_RECORD_SHAPE)
   },
 
   update_record: {
     scope: 'records:update',
     write: true,
     description:
-      'Update title/note/url/tags of an existing record. Requires expected_updated_at (epoch ms) read from ' +
-      'get_record; a mismatch returns STALE_RECORD — re-read, then retry. Cannot change carrier or media.',
-    input: z.object({
-      record_id: uuid,
-      expected_updated_at: z.number().int(),
-      patch: z
-        .object({
-          title: z.string().max(500).optional().describe('Empty string clears the title'),
-          note: z.string().max(20_000).optional().describe('Empty string clears the note'),
-          url: z.string().max(2_000).optional().describe('New URL; old fetched metadata is invalidated'),
-          tag_ids: z.array(uuid).max(20).optional().describe('Replaces the full tag set')
-        })
-        .refine((value) => Object.keys(value).length > 0, { message: 'patch must contain at least one field' })
-    })
+      'Update title/note/url/tags of an existing record. expected_updated_at is optional and ' +
+      'deprecated: the desktop reads the current version itself, so a concurrent edit is ' +
+      'rejected with STALE_RECORD instead of being overwritten. Cannot change carrier or media. ' +
+      'Requires a two-step approval and a short-lived execution lease. A lease that expires, a ' +
+      'request timeout, or a lost completion ACK does NOT mean the update failed: a previously ' +
+      'authorized operation may still commit after the device resumes. Do not retry blindly — ' +
+      'call get_write_status first.',
+    input: z.object(REMOTE_UPDATE_RECORD_SHAPE)
   },
 
   create_tag: {
     scope: 'tags:create',
     write: true,
-    description: 'Create a tag (1–40 chars). An existing tag with the same name is returned instead of duplicated.',
-    input: z.object({ name: z.string().trim().min(1).max(40) })
+    description:
+      'Create a tag (1-40 chars). If a tag with the same name already exists it is reused ' +
+      'instead of duplicated; the write status reports result_kind "created" or ' +
+      '"existing_reused". Requires a two-step approval and a short-lived execution lease. A ' +
+      'lease that expires, a request timeout, or a lost completion ACK does NOT mean the tag ' +
+      'was not created: a previously authorized operation may still commit after the device ' +
+      'resumes. Do not retry blindly — call get_write_status first.',
+    input: z.object(REMOTE_CREATE_TAG_SHAPE)
   },
 
   // MARK: - Work Context（持续工作上下文）
@@ -628,6 +668,21 @@ export const TOOL_DEFINITIONS = {
 export type ToolName = keyof typeof TOOL_DEFINITIONS
 
 export const TOOL_NAMES = Object.keys(TOOL_DEFINITIONS) as ToolName[]
+
+/**
+ * Remote 写入边界专用的 **strict** 参数校验（P2-B2B-2，契约冻结 §2.4）。
+ *
+ * 与 Local 共用同一 shape（上方三个 `REMOTE_*_SHAPE` 常量），差异只有对象
+ * 行为：未知键在这里**显式拒绝**而不是静默剥离——客户端塞进
+ * `grant_id / user_id / device_id / approved / confirm / auto_approve` 等
+ * 伪造身份或状态字段时，propose 在入口就失败，不会产生任何提案。
+ * Local stdio 的输入兼容行为不受影响（`TOOL_DEFINITIONS[...].input` 未改）。
+ */
+export const REMOTE_WRITE_STRICT_INPUTS = {
+  create_record: z.object(REMOTE_CREATE_RECORD_SHAPE).strict(),
+  update_record: z.object(REMOTE_UPDATE_RECORD_SHAPE).strict(),
+  create_tag: z.object(REMOTE_CREATE_TAG_SHAPE).strict()
+} satisfies Record<'create_record' | 'update_record' | 'create_tag', z.ZodTypeAny>
 
 export function toolScope(tool: string): McpScope | null {
   return tool in TOOL_DEFINITIONS ? TOOL_DEFINITIONS[tool as ToolName].scope : null

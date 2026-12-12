@@ -49,6 +49,50 @@ export const remote = {
   safetyLead:
     '远程访问当前开启中。这里可以查看状态并关闭它；关闭后不建立任何出站连接。',
   /** 开关落盘失败：唯一一种「内存说关了、磁盘说开着」的分裂状态。 */
+  /** P2-B2B-5.3C.1：远程写入控制面（Kill Switch）四态。 */
+  controlTitle: '远程写入状态',
+  // P2-B2B-5.5A：文案以 REMOTE_MCP_WRITE_REVOCATION_CONTRACT.md 为准。
+  // 这里**禁止**出现「已完全停止 / 立即撤销 / 此后绝不写入」——5.4 已实测：
+  // 通过本地授权检查的事务可能在 Cloud DISABLED 之后才 COMMIT。
+  controlEnabled: '远程写入已启用：系统可以签发新的写入授权。',
+  controlDraining:
+    '正在停止新的写入授权：已停止签发，此前已取得授权的操作仍可能完成。',
+  controlDrainingNote: '设备离线或进程暂停时，操作结果可能延迟确认。',
+  controlDisabled: '已停止签发新的写入授权。',
+  controlDisabledNote:
+    '服务端租约窗口已结束，但此前已通过本地授权检查的操作，仍可能在设备恢复后完成提交。',
+  controlUnknown:
+    '当前无法确认远程写入状态（未连接或查询失败）。这不代表远程写入已关闭。',
+  controlOutstanding: (count: number) => `在途操作：${count}`,
+  controlGeneration: (value: number) => `状态代数：${value}`,
+  controlLastSync: (at: string) => `最后同步：${at}`,
+  controlNeverSynced: '尚未成功同步过状态',
+  controlReasonUnavailable: '未连接云端或请求失败',
+  controlReasonUnauthorized: '设备授权已失效',
+  controlReasonMalformed: '云端返回的数据不完整',
+  controlReasonTimeout: '查询超时',
+  /** P2-B2B-5.5A：启用前的版本化风险确认。 */
+  contractCalloutTitle: '需要先确认远程写入的撤销限制',
+  contractCalloutBody:
+    '远程写入的撤销只能停止签发新授权，不能立即撤销已经在执行的写入。启用前请阅读并确认。',
+  contractCalloutAction: '查看并确认',
+  contractTitle: '远程写入的撤销限制',
+  contractIntro: '请逐条阅读。这些限制来自系统的真实能力边界，不是免责声明。',
+  contractPoint1: '远程写入使用有时限的执行租约（Lease），每次写入都要你在本机确认。',
+  contractPoint2: 'Kill Switch 只会阻止签发**新的**租约，不会撤回已经签发的租约。',
+  contractPoint3: '设备可能在通过授权检查之后被暂停（休眠、卡顿、进程被挂起）。',
+  contractPoint4: '恢复后，旧事务可能继续提交——即使云端已经显示为 DISABLED。',
+  contractPoint5: '因此 DISABLED 不提供「立即、绝对」的撤销保证。',
+  contractPoint6:
+    '写入超时不要直接重复执行：先用 get_write_status 查询业务操作状态。',
+  contractCheckbox: '我已阅读并理解上述限制',
+  contractAccept: '同意并启用远程访问',
+  contractCancel: '取消',
+  contractVersionNote: (version: number) => `确认版本：v${version}`,
+  contractAccountNote: '确认记录会与本机当前账户绑定。',
+  contractAcceptedNote: '已确认当前版本的撤销限制。',
+  contractRevoke: '撤回确认并暂停远程访问',
+  contractSaveFailed: '确认没有写入本地配置，请检查磁盘/权限后重试。',
   switchPersistTitle: '开关状态可能没有保存成功',
   switchPersistDisableBody:
     '远程访问本次运行内已关闭，但「关闭」没能写入本地配置。重启应用后可能恢复为开启状态——届时请回到这里再关闭一次。',

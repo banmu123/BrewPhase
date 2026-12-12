@@ -11,9 +11,22 @@ import { parseProxyUrl, type OutboundProxy } from "./net/proxy-fetch.js";
  */
 
 const rawSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  // P2-B2B-3.1：显式 `staging` 值（不再用「非 production」推断 Staging）。
+  NODE_ENV: z.enum(["development", "test", "production", "staging"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
   BASE_URL: z.string().url().default("http://localhost:3000"),
+
+  /**
+   * Remote Write 的三重显式开关（P2-B2B-3）。默认全部缺失 = 功能关闭；
+   * 精确取值与 Production 硬拒逻辑见 `mcp-http/write-gate.ts`。
+   */
+  BREWPHASE_REMOTE_WRITE_ENABLE: z.string().optional(),
+  BREWPHASE_DEPLOYMENT_KIND: z.string().optional(),
+  BREWPHASE_STAGING_BASE_URL: z.string().optional(),
+  /** 紧急回滚：'1' 立即关闭写能力，无需改其他配置或重启授权。 */
+  BREWPHASE_REMOTE_WRITE_KILL_SWITCH: z.string().optional(),
+  /** P2-B2B-5.3C：Kill Switch 运维入口令牌（未配置 = 入口不存在）。 */
+  BREWPHASE_OPERATOR_TOKEN: z.string().optional(),
 
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
 
@@ -119,11 +132,18 @@ const rawSchema = z.object({
 });
 
 export type Env = {
-  nodeEnv: "development" | "test" | "production";
+  nodeEnv: "development" | "test" | "production" | "staging";
   isProduction: boolean;
   port: number;
   baseUrl: string;
   databaseUrl: string;
+  /** P2-B2B-3：Remote Write 开关原值；判定统一由 write-gate 完成。 */
+  remoteWriteEnable: string | undefined;
+  deploymentKind: string | undefined;
+  stagingBaseUrl: string | undefined;
+  remoteWriteKillSwitch: string | undefined;
+  /** P2-B2B-5.3C：运维令牌；未配置时 /internal/remote-write/* 一律 404。 */
+  operatorToken?: string | undefined;
 
   googleClientId: string | undefined;
   googleClientSecret: string | undefined;
@@ -481,6 +501,12 @@ export function loadEnv(input: Record<string, string | undefined>): Env {
     port: parsed.PORT,
     baseUrl,
     databaseUrl: parsed.DATABASE_URL,
+    // P2-B2B-3：原样透出开关字段，由 write-gate 纯函数判定（这里不做业务判断）。
+    remoteWriteEnable: parsed.BREWPHASE_REMOTE_WRITE_ENABLE,
+    deploymentKind: parsed.BREWPHASE_DEPLOYMENT_KIND,
+    stagingBaseUrl: parsed.BREWPHASE_STAGING_BASE_URL,
+    remoteWriteKillSwitch: parsed.BREWPHASE_REMOTE_WRITE_KILL_SWITCH,
+    operatorToken: parsed.BREWPHASE_OPERATOR_TOKEN,
 
     googleClientId: parsed.GOOGLE_CLIENT_ID,
     googleClientSecret: parsed.GOOGLE_CLIENT_SECRET,

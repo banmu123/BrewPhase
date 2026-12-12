@@ -1,4 +1,5 @@
 import { createApp, createContextFromProcessEnv, startSweep } from "./app.js";
+import { initializeControl } from "./mcp-leases/control.js";
 import { loadLocalEnvFile } from "./env-file.js";
 import { createLinkServer, resolveWebSocketAllowedOrigins } from "./link/index.js";
 import { startCloudServer } from "./server.js";
@@ -59,6 +60,13 @@ async function main(): Promise<void> {
   ctx.link = link;
   ctx.instanceId = link.instanceId;
 
+  // P2-B2B-5.3C：把 env 的 Kill Switch 映射到持久状态；重启不会把 DRAINING 当 ENABLED。
+  const control = await initializeControl(ctx);
+  ctx.logger.info("remote_write_control_ready", {
+    status: control.status,
+    generation: control.generation,
+    outstanding: control.outstanding,
+  });
   const sweep = startSweep(ctx, 60_000);
   const server = await startCloudServer({ app, ctx, link, port: ctx.env.port });
 

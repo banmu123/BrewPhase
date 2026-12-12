@@ -548,6 +548,38 @@ export const resSchema = z
   });
 export type ResFrame = z.infer<typeof resSchema>;
 
+/**
+ * `write_policy`（Cloud → Desktop，P2-B2B-3.2）。
+ *
+ * 为什么不塞进 `hello_ok`：两端 `hello_ok` 都是闭合键集，加字段会让旧 Desktop
+ * 整帧被拒（4009 断连），把只读能力一起打断。新帧类型对旧客户端是"未知类型，
+ * 忽略"，前向兼容由 `write.v1` capability 兜底（没有该能力的设备收不到写派发）。
+ *
+ * `policy_epoch` = 本进程启动时刻（毫秒）。同一连接内恒定；重连必换新值，
+ * 因此"不小于本机已应用值"即可排除陈旧帧，不需要持久计数器。
+ */
+export interface WritePolicyFrame {
+  v: 1;
+  type: "write_policy";
+  ts: number;
+  policy_epoch: number;
+  enabled: boolean;
+  reason?: string;
+}
+
+/** `write_policy_ack`（Desktop → Cloud）。 */
+export const writePolicyAckSchema = z
+  .object({
+    v: z.literal(1),
+    type: z.literal("write_policy_ack"),
+    ts: z.number().int(),
+    policy_epoch: z.number().int().nonnegative(),
+    applied: z.boolean(),
+    reason: z.string().max(64),
+  })
+  .strict();
+export type WritePolicyAck = z.infer<typeof writePolicyAckSchema>;
+
 /** `grant_update_ack`（Desktop → Cloud，协议运行时 §6.5.2）。 */
 export const grantUpdateAckSchema = z
   .object({

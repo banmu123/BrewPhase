@@ -18,6 +18,12 @@ import { ACCOUNT_CHANGED_CHANNEL } from '../shared/contracts/account'
 import { UPDATE_CHANGED_CHANNEL, type UpdateState } from '../shared/contracts/update'
 import { REMOTE_CHANNELS, type RemoteStatus } from '../shared/contracts/remote'
 import {
+  REMOTE_WRITE_INVALIDATED_CHANNEL,
+  REMOTE_WRITE_PROPOSAL_CHANNEL,
+  type RemoteWriteInvalidatedEvent,
+  type RemoteWriteProposal
+} from '../shared/contracts/remote-write'
+import {
   CANVAS_ACTIVITY_PUSH_CHANNEL,
   canvasActivityEventSchema,
   type CanvasActivityEvent
@@ -333,6 +339,36 @@ const api: RendererApi = {
    * 返回值里没有 device_token、私钥、claim_secret，也没有参数与结果——
    * 这些连 Renderer 的类型都不该知道。
    */
+  // Remote 写入提案：只转发「看 / 确认 / 拒绝」，没有 propose。
+  remoteWrite: {
+    list: () => invoke(IPC.remoteWriteList),
+    // P2-B2B-4.3：终态摘要（只读），用于失败卡片与重载恢复。
+    listRecent: () => invoke(IPC.remoteWriteListRecent),
+    confirm: (proposalId: string) => invoke(IPC.remoteWriteConfirm, { proposalId }),
+    // P2-B2B-5.3C.1：只读控制面状态（四态，含 unknown）。
+    control: () => invoke(IPC.remoteWriteControl),
+    // P2-B2B-5.5A：撤销语义知情确认。查询只读；accept 由用户点击触发，
+    // 主进程写入 state.json（绑定账户 + 版本），渲染层无法伪造。
+    contract: () => invoke(IPC.remoteWriteContract),
+    acceptContract: () => invoke(IPC.remoteWriteAcceptContract),
+    // 撤回确认：清记录 + 暂停远程访问（没有确认就不允许出站）。
+    revokeContract: () => invoke(IPC.remoteWriteRevokeContract),
+    reject: (proposalId: string) => invoke(IPC.remoteWriteReject, { proposalId }),
+    onProposal: (listener: (proposal: RemoteWriteProposal) => void) => {
+      const wrapped = (_event: unknown, proposal: RemoteWriteProposal) => listener(proposal)
+      ipcRenderer.on(REMOTE_WRITE_PROPOSAL_CHANNEL, wrapped)
+      return () => ipcRenderer.removeListener(REMOTE_WRITE_PROPOSAL_CHANNEL, wrapped)
+    },
+    /**
+     * 提案失效（P2-B2B-3.2）：Cloud 关闭写入 / Grant 撤销 / 设备撤销 / 换账号。
+     * 渲染层据此把卡片切到终态并禁用确认——**不**依赖下一次 list() 才发现。
+     */
+    onInvalidated: (listener: (event: RemoteWriteInvalidatedEvent) => void) => {
+      const wrapped = (_event: unknown, payload: RemoteWriteInvalidatedEvent) => listener(payload)
+      ipcRenderer.on(REMOTE_WRITE_INVALIDATED_CHANNEL, wrapped)
+      return () => ipcRenderer.removeListener(REMOTE_WRITE_INVALIDATED_CHANNEL, wrapped)
+    }
+  },
   remote: {
     status: () => invoke(IPC.remoteStatus),
     enable: () => invoke(IPC.remoteEnable),

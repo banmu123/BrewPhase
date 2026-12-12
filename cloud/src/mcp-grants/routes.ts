@@ -1,3 +1,6 @@
+import { drainGrant, sweepExpired } from "../mcp-leases/service.js";
+import { eq } from "drizzle-orm";
+import { mcpGrants } from "../db/schema.js";
 import type { Context } from "hono";
 import type { AppContext, AppHono } from "../context.js";
 import type { AccessClaims } from "../sessions/jwt.js";
@@ -104,9 +107,18 @@ export function routeMcpGrants(app: AppHono, ctx: AppContext): void {
       });
     }
 
+    // P2-B2B-5.3B：撤销事务把状态推进到 revoking；这里在回复前尝试排空。
+    // 仍有在途 Lease 时保持 revoking，不向用户谎报最终撤销成功。
+    await sweepExpired(ctx);
+    await ctx.db.db.transaction(async (tx) => drainGrant(tx, outcome.grantId));
+    const current = await ctx.db.db
+      .select({ status: mcpGrants.status })
+      .from(mcpGrants)
+      .where(eq(mcpGrants.id, outcome.grantId))
+      .limit(1);
     return c.json({
       grant_id: outcome.grantId,
-      status: outcome.kind,
+      status: current[0]?.status ?? "revoking",
       revoked_session_count: outcome.kind === "revoked" ? outcome.revokedSessionCount : 0,
     });
   });

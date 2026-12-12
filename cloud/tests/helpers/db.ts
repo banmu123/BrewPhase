@@ -12,6 +12,14 @@ export async function getTestDb(): Promise<DbHandle> {
 export async function resetDb(handle: DbHandle): Promise<void> {
   // 五张 MCP OAuth 表（0003）显式列出而不是靠 `cascade` 传递：
   // `mcp_oauth_clients` 没有指向 users 的外键，漏掉它会跨用例泄漏注册项。
+  // P2-B2B-5.3C：Kill Switch 是跨用例的全局状态，必须回到初始 enabled，
+  // 否则前一个用例的 DISABLED 会泄漏到下一个用例（这正是真实的进程语义）。
+  await handle.sql`
+    insert into mcp_remote_write_control (scope, status, generation)
+    values ('global', 'enabled', 1)
+    on conflict (scope) do update
+      set status = 'enabled', generation = 1, activated_at_ms = null,
+          drained_at_ms = null, reason = null, updated_at = now()`;
   await handle.sql`truncate table mcp_refresh_tokens, mcp_sessions, mcp_auth_codes, mcp_auth_requests, mcp_oauth_clients, mcp_grants, mcp_devices, auth_events, oauth_codes, oauth_transactions, auth_sessions, user_identities, users restart identity cascade`;
 }
 

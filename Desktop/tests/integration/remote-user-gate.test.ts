@@ -118,7 +118,14 @@ function enableSwitch(enabled: boolean, origin = gatewayUrl): void {
     version: 3,
     autoConnect: enabled,
     pauseReasons: [],
-    cloudOrigin: origin
+    cloudOrigin: origin,
+    // P2-B2B-5.5A：把开关打开与「已确认撤销契约」绑在一起。这一组用例考的
+    // 是账户门禁，不是确认流程；确认本身的用例在 remote-confirm 与单测里。
+    writeContract: {
+      version: 1,
+      acceptedAtMs: Date.now(),
+      userId: currentUserId ?? USER_A
+    }
   })
 }
 
