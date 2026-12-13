@@ -76,7 +76,7 @@ import { DB_SCHEMA_VERSION } from '../shared/contracts/version'
 import { EMBED_FRAME_ORIGINS } from '../shared/link-embed'
 import { EmbedHost } from './embed-host'
 import { TrayService } from './tray'
-import { startFileLogging, teeConsole, write as logWrite } from './logging'
+import { guardStdio, startFileLogging, teeConsole, write as logWrite } from './logging'
 import { UpdateService, createReleaseDiscovery } from './update/update-service'
 import { createElectronUpdaterAdapter } from './update/updater'
 import { AccountService } from './account/account-service'
@@ -209,6 +209,12 @@ if (userDataDir) app.setPath('userData', userDataDir)
 // 文件日志：紧跟 userData 解析（打包版与 dev 各自正确落盘）。launch 卡死
 // 可能发生在 app ready 之前（单实例锁、数据库打开），打点要趁最早。
 startFileLogging(join(explicitUserData, 'logs'))
+// 先给 stdout/stderr 装 error 兜底，再接管 console。
+//
+// 顺序不能反：终端关闭或 `| head` 提前退出时，管道写入会异步 emit `error`，
+// 没有监听器就是 `uncaughtException`——一条日志足以带走整个主进程，而抛出点
+// 停在 console.warn 上，看起来像业务代码炸了。`try/catch` 救不了，它不是同步抛。
+guardStdio()
 teeConsole()
 logWrite(`[boot] main module loaded (userData=${explicitUserData}, packaged=${app.isPackaged})`)
 
