@@ -100,6 +100,11 @@ export const canvas = {
     added: '已在画布',
     empty: '还没有 Agent Journey。',
     emptyHint: 'Agent 执行多步骤任务时会自动沉淀成 Journey。',
+    // P6：Inspector 的 Workspace Evidence 区域标题（正文文案复用 records.journey.evidence）
+    evidenceSection: '工作区证据',
+    // P6：没有捕获到证据 / 该事件未采集证据（与「读取失败」明确区分）
+    evidenceNone: '这条 Journey 没有采集工作区证据（旧记录或未启用观察）。',
+    evidenceEventNone: '本事件没有采集到工作区证据。',
     status: {
       created: '已创建',
       running: '进行中',
