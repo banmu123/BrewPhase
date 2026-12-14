@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CanvasJourney, CanvasJourneyPlacement, CanvasNodeWithRecord } from '@shared/contracts'
 import { api } from '../../shared/api'
 import { useI18n } from '../../i18n'
@@ -6,6 +6,20 @@ import { confirmAction } from '../../shared/ConfirmDialog'
 import { EventGlyph, eventTypeAccent } from '../../shared/EventGlyph'
 import { EventDetailSections } from '../../shared/EventDetailSections'
 import { parseJourneyDetail } from '@shared/contracts'
+import {
+  createJourneyEvidenceLoader,
+  INITIAL_EVIDENCE_LOAD_STATE,
+  type JourneyEvidenceLoadState
+} from '../records/journey-evidence-view'
+import { canvasEvidenceSectionView } from './journey-evidence-section'
+import {
+  createArtifactController,
+  type ArtifactController,
+  type ArtifactLoadState,
+  type ArtifactTarget
+} from '../records/journey-artifact-view'
+import { DiffViewer } from '../records/DiffViewer'
+import { JourneyEvidenceSummary } from '../records/JourneyEvidenceRows'
 
 /**
  * Journey Inspector 的内容体（§4.4 / §5.2 / §6）。
@@ -52,6 +66,73 @@ export function JourneyInspectorBody(props: {
   const structured = useMemo(
     () => parseJourneyDetail(event?.metadata ?? null),
     [event]
+  )
+
+  /**
+   * P6：Workspace Evidence 区域（复用 R6-P5.1 / P5.2 全链路）。
+   * 与 Records 的 JourneyDetail 完全同一套数据接入：
+   * - evidence loader：loading / loaded / failed 三态 + 序号守卫——快速切换
+   *   Journey 时在途旧结果作废，绝不显示上一条 Journey 的证据（§八.9）；
+   * - artifact controller：点开才读正文，三元组归属校验在主进程
+   *   （`readArtifact`），Renderer 不碰文件系统、不调 git（§五 禁令）；
+   * - `journeyEvidenceViews` 只在 loaded 产出——查询失败时绝不把
+   *   「读取失败」伪装成「没有证据」。
+   */
+  const [evidenceState, setEvidenceState] = useState<JourneyEvidenceLoadState>(
+    INITIAL_EVIDENCE_LOAD_STATE
+  )
+  const evidenceLoaderRef = useRef<ReturnType<typeof createJourneyEvidenceLoader> | null>(null)
+  useEffect(() => {
+    const loader = createJourneyEvidenceLoader({
+      fetchEvidence: (id) => api.agentJourneys.evidence(id),
+      onChange: setEvidenceState
+    })
+    evidenceLoaderRef.current = loader
+    loader.open(journeyId)
+    const off = api.app.onChanged((domain) => {
+      if (domain === 'agentJourneys') loader.refresh()
+    })
+    return () => {
+      off()
+      loader.dispose()
+      evidenceLoaderRef.current = null
+    }
+  }, [journeyId])
+  const retryEvidence = useCallback(() => evidenceLoaderRef.current?.retry(), [])
+
+  const [artifactStates, setArtifactStates] = useState<ReadonlyMap<string, ArtifactLoadState>>(
+    new Map()
+  )
+  const [artifactTarget, setArtifactTarget] = useState<ArtifactTarget | null>(null)
+  const artifactControllerRef = useRef<ArtifactController | null>(null)
+  useEffect(() => {
+    const controller = createArtifactController({
+      fetchArtifact: (id, snapshotId, fileId) =>
+        api.agentJourneys.evidenceArtifact(id, snapshotId, fileId),
+      onChange: (next) => setArtifactStates(next)
+    })
+    artifactControllerRef.current = controller
+    setArtifactStates(new Map())
+    setArtifactTarget(null) // 切换 Journey：旧弹层立即关闭（与 Records 同语义）
+    return () => {
+      controller.dispose()
+      artifactControllerRef.current = null
+    }
+  }, [journeyId])
+
+  const openArtifact = useCallback((target: ArtifactTarget) => {
+    setArtifactTarget(target)
+    artifactControllerRef.current?.load(target)
+  }, [])
+  const retryArtifact = useCallback(() => {
+    if (artifactTarget) artifactControllerRef.current?.load(artifactTarget)
+  }, [artifactTarget])
+  const closeArtifact = useCallback(() => setArtifactTarget(null), [])
+
+  /** 证据区域视图（五态判别联合，纯函数可单测；组件只照它渲染）。 */
+  const evidenceSection = useMemo(
+    () => canvasEvidenceSectionView(evidenceState, { events: journey.events }, eventId),
+    [evidenceState, journey.events, eventId]
   )
 
   const [notes, setNotes] = useState<Array<{ id: string; event_id: string | null; body: string }>>(
@@ -293,6 +374,54 @@ export function JourneyInspectorBody(props: {
         </section>
       )}
 
+      {/* ── 2b. Workspace Evidence（P6）：与 Records 详情同一渲染实现 ── */}
+      <section className="journey-inspector__section">
+        <h3 className="journey-inspector__title">{t.canvas.journey.evidenceSection}</h3>
+        {/*
+          * 三态显式区分（§五）：读取中 / 读取失败（可重试）/ 已读取。
+          * 「查询失败」绝不伪装成「没有证据」；没有证据的旧 Journey 走
+          * 事件级空态（unconfirmed → 不完整），不冒充完整观察。
+          */}
+        {evidenceSection.kind === 'loading' && (
+          <p className="journey-inspector__hint" role="status">
+            {t.records.journey.evidence.loading}
+          </p>
+        )}
+        {evidenceSection.kind === 'failed' && (
+          <div className="journey-inline">
+            <p className="journey-inspector__hint">{t.records.journey.evidence.loadFailed}</p>
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={retryEvidence}
+            >
+              {t.records.journey.evidence.retry}
+            </button>
+          </div>
+        )}
+        {evidenceSection.kind === 'no-selection' && (
+          <p className="journey-inspector__hint">{t.canvas.journey.selectEventFirst}</p>
+        )}
+        {evidenceSection.kind === 'no-evidence' && (
+          <p className="journey-inspector__hint">{t.canvas.journey.evidenceNone}</p>
+        )}
+        {evidenceSection.kind === 'event-not-captured' && (
+          <p className="journey-inspector__hint">{t.canvas.journey.evidenceEventNone}</p>
+        )}
+        {evidenceSection.kind === 'no-detail' && (
+          <p className="journey-inspector__hint">{t.records.journey.detail.noDetail}</p>
+        )}
+        {evidenceSection.kind === 'evidence' && (
+          <JourneyEvidenceSummary
+            view={evidenceSection.view}
+            expanded={true}
+            journeyId={journeyId}
+            endSnapshotId={evidenceSection.view.endSnapshotId}
+            onView={openArtifact}
+          />
+        )}
+      </section>
+
       {/* ── 3a. 业务关系 ────────────────────────────────────── */}
       <section className="journey-inspector__section">
         <h3 className="journey-inspector__title">{t.canvas.journey.timeline}</h3>
@@ -484,6 +613,17 @@ export function JourneyInspectorBody(props: {
       </section>
 
       {error && <p className="error">{error}</p>}
+
+      {/* P5.2 Diff Viewer 弹层：点开才读正文（与 Records 同一组件、同一读取链路） */}
+      {artifactTarget && (
+        <DiffViewer
+          target={artifactTarget}
+          state={artifactStates.get(artifactTarget.fileId)}
+          onClose={closeArtifact}
+          onRetry={retryArtifact}
+        />
+      )}
+
 
       {/* ── 4. 危险操作：最低干扰 + 确认保护 ─────────────────── */}
       <div className="journey-inspector__danger">
