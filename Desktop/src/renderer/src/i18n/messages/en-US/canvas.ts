@@ -97,6 +97,11 @@ export const canvas = {
     added: 'Already on canvas',
     empty: 'No Agent Journey yet.',
     emptyHint: 'Agents create journeys while running multi-step tasks.',
+    // P6: Inspector "Workspace Evidence" section title (body copy reuses records.journey.evidence)
+    evidenceSection: 'Workspace evidence',
+    // P6: no evidence captured / this event has no captured evidence (distinct from load failure)
+    evidenceNone: 'No workspace evidence was captured for this journey (legacy record or observation off).',
+    evidenceEventNone: 'No workspace evidence was captured for this event.',
     status: {
       created: 'Created',
       running: 'Running',
