@@ -297,11 +297,21 @@ test('Canvas Journey Inspector：工作区证据区域与按需 Diff、空证据
   try {
     await openCanvas(page)
 
+    // 画布已有 Journey 分组/事件卡，空状态引导不得继续占位。
+    await expect(page.locator('.canvas-empty--guide')).toHaveCount(0)
+
     // ── 1：选中证据 Journey 的执行事件节点 → Inspector 打开 ─────────────
     const execPoint = await worldToScreen(page, firstEventCardCenter({ x: 100, y: 100 }))
     await page.mouse.click(execPoint.x, execPoint.y)
     await expect(page.locator('.node-panel')).toBeVisible()
     await expect(page.locator('.journey-inspector')).toBeVisible()
+
+    // 面板滚到底部后，标题与关闭按钮仍须常驻可见。
+    const panelClose = page.locator('.node-panel').getByRole('button', { name: '关闭面板' })
+    await page.locator('.node-panel').evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    await expect(panelClose).toBeVisible()
 
     // ── 2：证据区常驻计数与文件行（expanded=true，无需再展开）──────────
     const evidenceBlock = page.locator('.journey-event__evidence')

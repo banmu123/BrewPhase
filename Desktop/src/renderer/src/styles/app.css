@@ -3364,6 +3364,18 @@ textarea {
   animation: float-panel-in 0.18s ease;
 }
 
+/* 面板滚动时标题与关闭按钮必须常驻：header 贴在滚动容器顶部，
+   负 margin 抵消 panel padding，避免滚动内容从缝隙里透出来。 */
+.node-panel__head {
+  position: sticky;
+  top: -16px;
+  z-index: 2;
+  margin: -16px -16px 12px;
+  padding: 12px 16px;
+  background: var(--card);
+  border-bottom: 1px solid var(--hairline);
+}
+
 .add-list {
   display: flex;
   flex-direction: column;

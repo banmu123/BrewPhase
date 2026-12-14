@@ -1679,7 +1679,7 @@ export function CanvasPage() {
             </div>
           )}
 
-          {active && loadState === 'ready' && nodes.length === 0 && notes.length === 0 && strokes.length === 0 && (
+          {active && loadState === 'ready' && nodes.length === 0 && notes.length === 0 && strokes.length === 0 && journeys.length === 0 && (
             <CanvasEmptyState
               onAddRecord={() => setSidePanel('picker')}
               onAddImage={() => void addImage()}
@@ -1981,7 +1981,7 @@ export function CanvasPage() {
               role="dialog"
               aria-label={t.canvas.journey.detailTitle}
             >
-              <div className="row row--between" style={{ marginBottom: 12 }}>
+              <div className="row row--between node-panel__head">
                 <span className="overline" style={{ margin: 0 }}>
                   {t.canvas.journey.detailTitle}
                 </span>
@@ -2016,7 +2016,7 @@ export function CanvasPage() {
           {/* 选中内容：节点 / 便签 inspector（备注编辑只写 CanvasNode.annotation） */}
           {sidePanel === 'inspector' && active && (selectedNode || selectedNote) && (
             <aside className="node-panel" role="dialog" aria-label={t.canvas.inspector.title}>
-              <div className="row row--between" style={{ marginBottom: 12 }}>
+              <div className="row row--between node-panel__head">
                 <span className="overline" style={{ margin: 0 }}>{t.canvas.inspector.overline}</span>
                 <button
                   className="button button--ghost"
