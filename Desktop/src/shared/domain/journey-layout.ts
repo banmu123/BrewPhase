@@ -193,3 +193,21 @@ export function journeyGroupRect(nodes: readonly JourneyNodeRect[]): JourneyGrou
 export function collapsedGroupHeight(): number {
   return JOURNEY_GROUP_PADDING.top
 }
+
+/**
+ * 事件卡片拖动结束：Konva 局部坐标 → 画布绝对坐标。
+ *
+ * `EventNodeShape` 嵌在 JourneyGroup 的 `<Group x={originX} y={originY}>` 内，
+ * 拖结束后 `e.target.x()/y()` 是**相对父 Group 的局部坐标**；而
+ * `canvas_journey_placements.position_x/y` 存的是**画布绝对坐标**（见本文件顶部
+ * 两条坐标系约定）。落库前必须把分组原点加回来——漏掉这一步会让卡片在重渲染时
+ * 被 `localOf()` 再减一次 origin，直接跳到分组区域外。
+ *
+ * 这是 `localOf()`（`position - origin`）的逆运算，配对使用。
+ */
+export function eventLocalToCanvasAbsolute(
+  local: { x: number; y: number },
+  groupOrigin: { x: number; y: number }
+): { x: number; y: number } {
+  return { x: local.x + groupOrigin.x, y: local.y + groupOrigin.y }
+}
