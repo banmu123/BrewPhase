@@ -3,6 +3,7 @@ import {
   JOURNEY_NODE_SIZE,
   collapsedGroupHeight,
   eventLocalToCanvasAbsolute,
+  journeyGroupBox,
   journeyGroupRect,
   layoutJourneyEvents,
   type JourneyLayoutEdge,
@@ -229,5 +230,64 @@ describe('eventLocalToCanvasAbsolute（拖拽落库坐标转换）', () => {
     expect(absolute).toEqual({ x: 570, y: 385 })
     // 反推回局部坐标必须等于拖动位置，而不是 offset 掉 origin
     expect({ x: absolute.x - origin.x, y: absolute.y - origin.y }).toEqual(local)
+  })
+})
+
+describe('journeyGroupBox（托盘四向扩张）', () => {
+  it('全部卡片在原点右下方时，盒与旧布局一致（minX=minY=0）', () => {
+    const box = journeyGroupBox([
+      { x: 0, y: 0, width: 264, height: 160 },
+      { x: 340, y: 216, width: 264, height: 160 }
+    ])
+    expect(box.x).toBe(-18)
+    expect(box.y).toBe(-70)
+    expect(box.width).toBe(340 + 264 + 36)
+    expect(box.height).toBe(216 + 160 + 88)
+  })
+
+  it('卡片拖到原点上方/左方时，盒向上/左扩张包住它', () => {
+    const box = journeyGroupBox([
+      { x: 0, y: 0, width: 264, height: 160 },
+      { x: 200, y: -300, width: 264, height: 160 }
+    ])
+    // 跨度 = maxY(160) - minY(-300) = 460；高 = 跨度 + top(70) + bottom(18)
+    expect(box.y).toBe(-370) // -300 - top(70)
+    expect(box.height).toBe(548)
+    const boxLeft = journeyGroupBox([
+      { x: -120, y: 0, width: 264, height: 160 }
+    ])
+    // 卡片从 -120 延伸到 144（跨度 264）；盒左缘 = -120 - left(18)
+    expect(boxLeft.x).toBe(-138)
+    // 宽 = 264 + 36 = 300 < 最小宽度 → 取 320
+    expect(boxLeft.width).toBe(320)
+  })
+
+  it('卡片被拖散很远时盒覆盖全部（max 也跟随）', () => {
+    const box = journeyGroupBox([
+      { x: -50, y: -80, width: 264, height: 160 },
+      { x: 900, y: 700, width: 264, height: 160 }
+    ])
+    expect(box.x).toBe(-68)
+    expect(box.y).toBe(-150)
+    // 跨度 x = (900+264) - (-50) = 1214；宽 = 1214 + 36
+    expect(box.width).toBe(1250)
+    // 跨度 y = (700+160) - (-80) = 940；高 = 940 + 88
+    expect(box.height).toBe(1028)
+  })
+
+  it('空分组退回最小盒（标题条 + 一张卡的尺寸，位于原点上方）', () => {
+    const box = journeyGroupBox([])
+    expect(box.x).toBe(-18)
+    expect(box.y).toBe(-70)
+    expect(box.width).toBe(264 + 36)
+    expect(box.height).toBe(70 + 160 + 18)
+  })
+
+  it('跨度很小（卡片叠在一起）时盒宽不小于最小宽度', () => {
+    const box = journeyGroupBox([
+      { x: 40, y: 40, width: 264, height: 160 },
+      { x: 60, y: 60, width: 264, height: 160 }
+    ])
+    expect(box.width).toBe(320)
   })
 })

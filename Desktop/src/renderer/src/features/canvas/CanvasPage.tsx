@@ -31,7 +31,7 @@ import { linkCoverHeight } from '@shared/domain/canvas-card-layout'
 import { liveDrag } from './canvas-live-drag'
 import { edgePulses, prefersReducedMotion, pulseDots, pulsePhase } from './canvas-edge-pulse'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
-import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
+import { journeyGroupBox } from '@shared/domain/journey-layout'
 import { pickerCoverURL, previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
 import { useEmbedHostOrigin } from '../../shared/use-embed-host-origin'
@@ -154,16 +154,27 @@ function contentRects(
   /*
    * Journey 分组也要进包围盒，否则「适配全部内容」会把整组推出视口。
    *
-   * 摆位存的是**内容原点**，而盒子从它左上方延伸 JOURNEY_GROUP_INSET
-   * （左 18 / 上 70，标题条在里面）。直接用 position 当盒子左上角会把
-   * 标题条切出视口——inset 从 journey-layout 读，与渲染层同一份定义。
+   * 盒子与渲染层（JourneyGroupShape）共用 journeyGroupBox：按事件卡片实际
+   * min/max 四向计算。卡片可被拖到内容原点上/左方（局部坐标为负），旧实现
+   * 用放置时的 placement.width/height 快照 + 固定 INSET，会把向上/向左
+   * 扩张的部分切出视口。
    */
   for (const journey of journeys) {
+    const box = journeyGroupBox(
+      journey.nodes
+        .filter((node) => node.event_id)
+        .map((node) => ({
+          x: node.position_x - journey.placement.position_x,
+          y: node.position_y - journey.placement.position_y,
+          width: node.width,
+          height: node.height
+        }))
+    )
     rects.push({
-      x: journey.placement.position_x - JOURNEY_GROUP_INSET.x - 6,
-      y: journey.placement.position_y - JOURNEY_GROUP_INSET.y - 6,
-      width: journey.placement.width + 12,
-      height: journey.placement.height + 12
+      x: journey.placement.position_x + box.x - 6,
+      y: journey.placement.position_y + box.y - 6,
+      width: box.width + 12,
+      height: box.height + 12
     })
   }
   for (const stroke of strokes) {

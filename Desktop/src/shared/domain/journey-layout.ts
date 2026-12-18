@@ -211,3 +211,43 @@ export function eventLocalToCanvasAbsolute(
 ): { x: number; y: number } {
   return { x: local.x + groupOrigin.x, y: local.y + groupOrigin.y }
 }
+
+/** 分组盒最小宽度：事件很少或全部拖得很近时，托盘也不至于缩成一条。 */
+export const JOURNEY_MIN_BOX_WIDTH = 320
+
+export type JourneyGroupBox = { x: number; y: number; width: number; height: number }
+
+/**
+ * 展开态分组盒（**组内相对坐标**）：包住全部事件卡片 + 标题条 + 四周留白。
+ *
+ * 卡片可以被拖到内容原点的**上/左方**（局部坐标为负），所以包围盒按实际
+ * min/max 计算，四个方向都会跟随扩张——托盘色块因此始终包住所有卡片。
+ * 旧实现只取右/下方向的 max、左上角固定在原点，卡片往上拖就跑到色块外。
+ *
+ * 渲染（JourneyGroupShape 托盘矩形）与装窗（CanvasPage.contentRects）
+ * 读同一份定义，避免"适配全部内容"切掉向上/向左扩张的部分。
+ * 底部走线通道（laneReserve）是渲染层概念，不在这里——调用方自行加高。
+ */
+export function journeyGroupBox(
+  nodes: ReadonlyArray<{ x: number; y: number; width: number; height: number }>
+): JourneyGroupBox {
+  const { top, right, bottom, left } = JOURNEY_GROUP_PADDING
+  if (nodes.length === 0) {
+    return {
+      x: -left,
+      y: -top,
+      width: JOURNEY_NODE_SIZE.width + left + right,
+      height: top + JOURNEY_NODE_SIZE.height + bottom
+    }
+  }
+  const minX = Math.min(...nodes.map((node) => node.x))
+  const minY = Math.min(...nodes.map((node) => node.y))
+  const maxX = Math.max(...nodes.map((node) => node.x + node.width))
+  const maxY = Math.max(...nodes.map((node) => node.y + node.height))
+  return {
+    x: minX - left,
+    y: minY - top,
+    width: Math.max(maxX - minX + left + right, JOURNEY_MIN_BOX_WIDTH),
+    height: maxY - minY + top + bottom
+  }
+}
