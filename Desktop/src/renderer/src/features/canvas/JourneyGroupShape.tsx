@@ -8,7 +8,8 @@ import {
   JOURNEY_MAX_COLUMNS,
   JOURNEY_MIN_BOX_WIDTH,
   eventLocalToCanvasAbsolute,
-  journeyGroupBox
+  journeyGroupBox,
+  journeyLaneLayout
 } from '@shared/domain/journey-layout'
 import { parseJourneyDetail } from '@shared/contracts'
 import { useI18n } from '../../i18n'
@@ -434,9 +435,13 @@ export function JourneyGroupShape(props: Props) {
     (edge) => !isAdjacentLocal(edge.from_event_id, edge.to_event_id, indexOf)
   ).length
   const laneBase = locals.reduce((max, item) => Math.max(max, item.rect.y + item.rect.h), 0) + 30
-  const laneReserve = (nonAdjacentEdges + props.links.length) > 0
-    ? 30 + Math.max(nonAdjacentEdges - 1, 0) * 11 + 30
-    : 0
+  /*
+   * 底部通道分层：业务边与跨记录线各占一段连续层区（journeyLaneLayout），
+   * 段内递增、段间留隙——旧实现两组各自从 laneBase 附近递增，index 一大
+   * 层段互相穿插，横平段叠在一起分不清哪条线是什么关系。
+   */
+  const laneLayout = journeyLaneLayout(nonAdjacentEdges, props.links.length)
+  const laneReserve = laneLayout.reserve
 
   const boxH = collapsed
     ? HEADER + HEAD_GAP + 34
@@ -521,8 +526,8 @@ export function JourneyGroupShape(props: Props) {
           />
 
           {renderSequenceFlow(journey, locals, colors)}
-          {renderBusinessEdges(journey, locals, isAdjacent, colors, edgeLabelOf, laneBase)}
-          {renderRecordLinks(props, locals, { originX, originY, boxRight: boxX + boxW, colors, laneBase }, linkLabelOf)}
+          {renderBusinessEdges(journey, locals, isAdjacent, colors, edgeLabelOf, laneBase, laneLayout.businessLaneOffset)}
+          {renderRecordLinks(props, locals, { originX, originY, boxRight: boxX + boxW, colors, laneBase, linkLaneOffset: laneLayout.linkLaneOffset }, linkLabelOf)}
 
           {locals.map(({ event, rect }) => (
             <EventNodeShape
@@ -1004,6 +1009,13 @@ function renderSequenceFlow(
   colors: ThemeColors
 ) {
   const nodes: ReactNode[] = []
+  /*
+   * 换行回环防叠：多条回环共用盒左缘竖道、"卡片底边+28"的 laneY 在卡片被
+   * 自由拖动后可能重合——线压线看不出来。这里逐条分配：竖道 x 排开、
+   * laneY 单调递增（仍尽量贴近本行卡片下方）。
+   */
+  let wrapSlot = 0
+  let lastWrapLaneY = -Infinity
   for (let i = 0; i + 1 < locals.length; i += 1) {
     const from = locals[i].rect
     const to = locals[i + 1].rect
@@ -1016,8 +1028,10 @@ function renderSequenceFlow(
     // 改走「本行下方空隙 → 左侧留白 → 进入下一个事件的左边」，
     // 两段都在节点之外，永远不会压住内容。
     if (x2 <= x1) {
-      const laneY = from.y + from.h + JOURNEY_GAP_Y / 2
-      const marginX = -PAD + 8
+      const slot = wrapSlot++
+      const laneY = Math.max(from.y + from.h + JOURNEY_GAP_Y / 2, lastWrapLaneY + 14)
+      lastWrapLaneY = laneY
+      const marginX = -PAD + 8 + slot * 8
       nodes.push(
         <Connector
           key={`seq-${journey.placement.id}-${i}`}
@@ -1072,7 +1086,9 @@ function renderBusinessEdges(
   isAdjacent: (a: string, b: string) => boolean,
   colors: ThemeColors,
   labelOf: (type: string) => string,
-  laneBase: number
+  laneBase: number,
+  /** 通道层位分配（业务边层段），与跨记录线分层互不重叠。 */
+  laneOffset: (index: number) => number
 ) {
   const byId = new Map(locals.map((item) => [item.event.id, item]))
   const nodes: ReactNode[] = []
@@ -1107,7 +1123,7 @@ function renderBusinessEdges(
       const enterX = fromRight
         ? to.rect.x - JOURNEY_GAP_X / 2
         : to.rect.x + to.rect.w + JOURNEY_GAP_X / 2
-      const laneY = laneBase + index * 11
+      const laneY = laneBase + laneOffset(index)
       points = [
         fromRight ? from.rect.x + from.rect.w : from.rect.x,
         from.rect.y + from.rect.h / 2,
@@ -1183,6 +1199,8 @@ function renderRecordLinks(
     boxRight: number
     colors: ThemeColors
     laneBase: number
+    /** 通道层位分配（跨记录层段），与业务边分层互不重叠。 */
+    linkLaneOffset: (index: number) => number
   },
   labelOf: (type: string) => string
 ) {
@@ -1209,7 +1227,7 @@ function renderRecordLinks(
      */
     const exitX = x1 + JOURNEY_GAP_X / 2
     const outsideX = ctx.boxRight + 26 + index * 6
-    const laneY = ctx.laneBase + 16 + index * 11
+    const laneY = ctx.laneBase + ctx.linkLaneOffset(index)
     const points = [x1, y1, exitX, y1, exitX, laneY, outsideX, laneY, outsideX, targetCenterY, targetX, targetCenterY]
 
     nodes.push(

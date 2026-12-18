@@ -251,3 +251,51 @@ export function journeyGroupBox(
     height: maxY - minY + top + bottom
   }
 }
+
+// ── 底部通道分层（业务边 / 跨记录线在通道里各占独立层段，互不重叠） ──
+
+/** 通道顶部留白（laneBase 到第一条走线横平段的距离）。 */
+export const JOURNEY_LANE_TOP_PAD = 14
+/** 通道内每条走线的层高（横平段之间的垂直间距）。 */
+export const JOURNEY_LANE_ROW = 12
+/** 业务边层段与跨记录层段之间的间隙。 */
+export const JOURNEY_LANE_GROUP_GAP = 10
+/** 通道底部收尾留白。 */
+export const JOURNEY_LANE_BOTTOM_PAD = 12
+
+export type JourneyLaneLayout = {
+  /** 通道总高度：加入分组盒高度，保证所有层段都落在托盘内。 */
+  reserve: number
+  /** 第 i 条跨列业务边的横平段 y（相对 laneBase 的偏移）。 */
+  businessLaneOffset: (index: number) => number
+  /** 第 j 条跨记录连线的横平段 y（相对 laneBase 的偏移）。 */
+  linkLaneOffset: (index: number) => number
+}
+
+/**
+ * 底部通道的**分层分配**。
+ *
+ * 旧实现两类线各自从 laneBase 附近递增（业务边 +i*11、跨记录 +16+j*11），
+ * index 一大两组层段互相穿插，横平段重叠后完全看不出哪条线是什么关系。
+ * 这里给业务边和跨记录线**各划一段连续层区**，段内递增、段间留隙，
+ * 渲染与单测共用同一份分配。
+ */
+export function journeyLaneLayout(
+  businessEdgeCount: number,
+  linkCount: number
+): JourneyLaneLayout {
+  const businessSpan = businessEdgeCount * JOURNEY_LANE_ROW
+  const linkSpan = linkCount * JOURNEY_LANE_ROW
+  // 段间间隙只在业务边层段真实存在时才有意义——没有前一层段就不留隙。
+  const groupGap = businessEdgeCount > 0 ? JOURNEY_LANE_GROUP_GAP : 0
+  const reserve =
+    businessEdgeCount + linkCount > 0
+      ? JOURNEY_LANE_TOP_PAD + businessSpan + (linkCount > 0 ? groupGap + linkSpan : 0) + JOURNEY_LANE_BOTTOM_PAD
+      : 0
+  return {
+    reserve,
+    businessLaneOffset: (index) => JOURNEY_LANE_TOP_PAD + index * JOURNEY_LANE_ROW,
+    linkLaneOffset: (index) =>
+      JOURNEY_LANE_TOP_PAD + businessSpan + groupGap + index * JOURNEY_LANE_ROW
+  }
+}
