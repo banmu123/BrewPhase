@@ -24,17 +24,21 @@ in App Store Connect / GitHub and are not verifiable from this repository.
 
 | | |
 |---|---|
-| Status | **Actively developed.** The iPhone app has a shipped App Store release; the desktop app ships as prereleases on GitHub. Records/Canvas are implemented in `main` but not distributed on iOS |
+| Status | **Actively developed.** The iPhone app ships **2.0** on the App Store with Coffee + Records + Canvas; the desktop app ships `desktop-v0.2.5` on GitHub Releases. |
 | Main branch | `main`; all work lands here, no maintenance branches |
-| Latest shipped release | **iOS 1.1**, App Store, published 2026-10-13; version 1.1 refreshed 2026-10-28. Desktop: `desktop-v0.1.4` prerelease, published 2026-11-16 |
-| Version in `main` | iOS `MARKETING_VERSION = 2.0`, `CURRENT_PROJECT_VERSION = 1`; Desktop `0.1.4` (`Desktop/package.json`) |
+| Latest shipped release | **iOS 2.0**, App Store, released **2026-11-17** (verified on the public App Store product page, 2026-12-18). Desktop: `desktop-v0.2.5`, published 2026-11-29 (GitHub Releases API). |
+| Version in `main` | iOS `MARKETING_VERSION = 2.0`, `CURRENT_PROJECT_VERSION = 1`; Desktop version per `Desktop/package.json`. |
 | Repository visibility | **Public** (verified via `GET /repos/banmu123/BrewPhase`, 2026-11-16) |
 | Maintainers | 1 active maintainer (`banmu123`) — see [Maintenance](#9-maintenance) |
 | Languages | English + Simplified Chinese in the UI; 1,141 localisation keys |
 
-> The version gap is real and intentional to record: the **shipped** App Store build (1.1) contains
-> the Coffee notebook only. `main` (2.0 in Xcode) additionally contains Records, Canvas, LAN sync
-> and the desktop companion. Nothing in this document treats "implemented in `main`" as "shipped".
+> **Correction 2026-12-18:** this document previously recorded the shipped iOS build as **1.1**
+> (Coffee only) and called 2.0 "in development — not published". That is stale. The **public App
+> Store product page now shows Version 2.0, released 2026-11-17**, with Records and Canvas shipped
+> alongside Coffee. Xcode `MARKETING_VERSION = 2.0` therefore matches the shipped version. Where
+> older sections below still say "1.1" or "unreleased 2.0", read them as historical snapshots and
+> defer to the App Store product page for current iOS status. Desktop details should be read against
+> the latest GitHub Release (`desktop-v0.2.5`), not the older `0.1.x` entries retained below.
 
 ### 1.1 Distribution status
 
@@ -43,8 +47,8 @@ available.
 
 | Surface | Stage | What exists today | How to get it | Evidence |
 |---|---|---|---|---|
-| iPhone app | **Available** | App Store 1.1, `com.brewphase.ios`, free, US storefront, EN + ZH | [App Store](https://apps.apple.com/us/app/brewphase/id6815591631) | iTunes Lookup API `?bundleId=com.brewphase.ios&country=us`, 2026-11-10 |
-| iPhone app, `main` (2.0) | **In development — not published** | Coffee + Records + Canvas + LAN sync in source | Build from source | `BrewPhase.xcodeproj/project.pbxproj`, `BrewPhase/Features/` |
+| iPhone app | **Available** | App Store **2.0**, `com.brewphase.ios`, free, US storefront, EN + ZH. Ships Coffee + Records + Canvas, stock ledger, quick log, on-device insights, Ask, export and full backup | [App Store](https://apps.apple.com/us/app/brewphase/id6815591631) | Public App Store product page, Version 2.0 / 2026-11-17, verified 2026-12-18 |
+| iPhone app, `main` | **Tracks shipped 2.0** | Coffee + Records + Canvas are in the App Store build; LAN sync remains desktop-only unless stated otherwise | Build from source, or App Store 2.0 | `BrewPhase.xcodeproj/project.pbxproj`, public App Store product page |
 | macOS Desktop | **Published (prerelease)** | arm64 `.dmg` + `.zip` with `.sha256` sidecars. `desktop-v0.1.4` (published 2026-11-16): per-card AI workspaces, right-rail workspace layout, local reply intelligence; Developer ID signed with hardened runtime, Apple notarization **Accepted** (`d91fd530-c41c-447a-8322-490bb6ad7429`), ticket stapled to the app; the dmg was signed afterwards but not submitted to notary on its own — the app inside is already stapled, so `spctl` on the mounted app reports `accepted / Notarized Developer ID`. `desktop-v0.1.3` (2026-11-15) is the previous notarized + stapled macOS build and introduced update awareness (check + notify + manual download). `desktop-v0.1.2` (signed only, **not notarized**) is superseded — it caused the Gatekeeper warning on first launch. No Intel build. | Anonymous download from the Releases page | GitHub Releases API, 2026-11-16; `Desktop/release/` is gitignored |
 | Windows Desktop | **Published (prerelease), unsigned** | NSIS x64 `.exe` + `.sha256` in `desktop-v0.1.4` (2026-11-16, CI-built from `main`; earlier in `desktop-v0.1.3` / `0.1.2` / `0.1.0`); includes update awareness (check + notify, manual download); no Authenticode certificate, never installed on real hardware; no MCP bridge | Anonymous download from the Releases page | GitHub Releases API, 2026-11-16 |
 | Linux Desktop | **Not supported yet** | `AppImage` target kept in config; no build, no verification | — | `Desktop/electron-builder.yml` |
@@ -78,14 +82,17 @@ maintainer-side fact (see [§10](#10-items-requiring-maintainer-confirmation)).
 
 ## 3. Implemented features
 
-**Shipped in iOS 1.1** (from the App Store listing, corroborated by `BrewPhase/Features/Coffee|Bean|Brew|Ask|Insights`):
-bean lifecycle with roast/opening dates and remaining-weight tracking; editable flavour-phase rules and
-reminders; brew and tasting records; on-device insights and Ask over a bundled coffee knowledge base;
+**Shipped in iOS 2.0** (from the App Store 2.0 "What's New" and product page, verified 2026-12-18):
+three spaces — Coffee, Records and Canvas; bean lifecycle with roast/opening dates and a stock
+ledger that deducts grams per brew; editable flavour-phase rules and reminders; brew and tasting
+records with a 30-second quick log; **Records** with four carriers (link/image/video/text), tags,
+full-text search and platform-aware cards; **Canvas** as a pannable, zoomable board where one record
+can sit on several canvases; on-device insights and Ask over a bundled coffee knowledge base;
 optional user-configured Ollama endpoint; JSON/CSV export and full backup with integrity-checked
-restore. Refinements added later in `main` (inventory ledger rules, flavour timeline, quick log) are
-not claimed as shipped 1.1 features.
+restore. (Historical 1.1 shipped only the Coffee notebook; 2.0 added Records and Canvas on
+2026-11-17.)
 
-**Implemented in `main`, not shipped**:
+**Implemented in `main`/desktop, not shipped on iOS**:
 - **Records** — four carriers (`link`, `image`, `video`, `text`), local media persistence,
   many-to-many tags, search and filters, platform-aware cards (`BrewPhase/Features/Records/`,
   `BrewPhase/Services/Link/`).
@@ -219,8 +226,9 @@ and stapled before upload (0.1.4 app submission `d91fd530-c41c-447a-8322-490bb6a
 
 ## 8. Known limitations
 
-1. **Two different products share one README.** App Store 1.1 ships Coffee only; Records, Canvas,
-   sync and Desktop exist only in `main` (2.0).
+1. **iOS and desktop ship at different version numbers and with different scopes.** App Store 2.0
+   ships Coffee + Records + Canvas on iPhone; the desktop `desktop-v0.2.5` adds the wide-screen
+   workspace, LAN sync and the optional Local MCP gateway. MCP is not in the iOS build.
 2. **Desktop distribution is prerelease-only.** Five `desktop-v*` releases are public and anonymously
    downloadable, but none is a stable "1.0", all are marked prerelease, and there is no download page
    outside GitHub Releases.
@@ -243,18 +251,21 @@ and stapled before upload (0.1.4 app submission `d91fd530-c41c-447a-8322-490bb6a
 12. **Unfinished capabilities**: Bonjour auto-discovery, TLS, bidirectional sync, Canvas drawing,
     desktop video playback, system reminder scheduling
     (`Desktop/README.md` §未实现, `Desktop/docs/ROADMAP.md`).
-13. **Version metadata is not aligned**: Xcode `MARKETING_VERSION = 2.0`, Desktop `0.1.4`, App Store
-    `1.1`. Only the desktop has a release cadence; the 2.0 iOS build is unreleased.
+13. **Version numbers differ by surface but are no longer "unreleased"**: Xcode
+    `MARKETING_VERSION = 2.0` matches the shipped **App Store 2.0** (2026-11-17); desktop ships on
+    its own `desktop-v0.2.5` cadence (2026-11-29). Earlier notes claiming an "unreleased 2.0" are
+    stale and were corrected 2026-12-18.
 14. **Screenshot coverage is uneven.** `docs/screenshots/` holds three groups:
-    - `appstore-0*.jpg` — official App Store frames for the shipped iOS 1.1 build;
+    - `appstore-0*.jpg` — official App Store frames captured from the earlier iOS 1.1 build (historical; current App Store release is 2.0);
     - `desktop-{studio,coffee,records,canvas}-{en,zh}.jpg` — Desktop 0.1.4, 1440×900, seeded demo
       library, regenerated with `README_SHOTS=1 npx playwright test readme-shots` (see
       `Desktop/tests/e2e/readme-shots.spec.ts`);
     - `01-…-10-*.png` — simulator captures from 2026-09 that predate the three-tab UI; kept as
       verification evidence, **not** product imagery.
 
-    There is **no Windows screenshot** (the build has never run on Windows hardware), no Records /
-    Canvas imagery for the unreleased iOS 2.0, and no MCP screenshot.
+    There is **no Windows screenshot** (the build has never run on Windows hardware), no dedicated
+    Records / Canvas imagery from the iOS 2.0 release, and no MCP screenshot. Desktop 0.2.5 captures
+    do show Coffee / Records / Canvas.
 15. **Single maintainer** — bus factor 1; response times depend on one person.
 16. **App Store metrics and regional availability are not in the repository** and are not claimed.
 
