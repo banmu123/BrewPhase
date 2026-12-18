@@ -4,7 +4,12 @@ import type { KonvaEventObject } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
 import type { CanvasJourney, CanvasJourneyPlacement, CanvasNodeWithRecord } from '@shared/contracts'
 import { themeColors, type ThemeColors } from '../../shared/tokens'
-import { JOURNEY_MAX_COLUMNS, eventLocalToCanvasAbsolute } from '@shared/domain/journey-layout'
+import {
+  JOURNEY_MAX_COLUMNS,
+  JOURNEY_MIN_BOX_WIDTH,
+  eventLocalToCanvasAbsolute,
+  journeyGroupBox
+} from '@shared/domain/journey-layout'
 import { parseJourneyDetail } from '@shared/contracts'
 import { useI18n } from '../../i18n'
 
@@ -41,8 +46,6 @@ const PAD = 18
 const JOURNEY_GAP_Y = 56
 /** 列与列之间的空隙：竖直走线只允许落在这里。 */
 const JOURNEY_GAP_X = 76
-/** 分组最小宽度（事件很少时也不至于缩成一条）。 */
-const MIN_BOX_WIDTH = 320
 
 // MARK: - 事件类型
 
@@ -409,11 +412,18 @@ export function JourneyGroupShape(props: Props) {
   const indexOf = new Map<string, number>()
   locals.forEach((item, index) => indexOf.set(item.event.id, index))
 
-  const contentW = locals.reduce((max, item) => Math.max(max, item.rect.x + item.rect.w), 0)
-  const contentH = locals.reduce((max, item) => Math.max(max, item.rect.y + item.rect.h), 0)
-
-  const boxW = Math.max(contentW + PAD * 2, MIN_BOX_WIDTH)
-  const boxY = -(HEADER + HEAD_GAP)
+  /*
+   * 分组托盘包围盒：**四个方向**都跟随事件卡片（journeyGroupBox 按 min/max）。
+   * 卡片被拖到内容原点的上/左方（局部坐标为负）时，托盘向上/左扩张包住它——
+   * 旧实现只取右/下 max、左上角固定，卡片往上拖就跑到色块外面。
+   * 折叠态例外：只留标题条，位置固定在原点上方，不随卡片跑。
+   */
+  const box = journeyGroupBox(
+    locals.map((item) => ({ x: item.rect.x, y: item.rect.y, width: item.rect.w, height: item.rect.h }))
+  )
+  const boxX = box.x
+  const boxY = collapsed ? -(HEADER + HEAD_GAP) : box.y
+  const boxW = Math.max(box.width, JOURNEY_MIN_BOX_WIDTH)
 
   /*
    * 底部通道（lane）：跨列的业务边与跨记录关系都从这里绕行——
@@ -423,14 +433,17 @@ export function JourneyGroupShape(props: Props) {
   const nonAdjacentEdges = journey.edges.filter(
     (edge) => !isAdjacentLocal(edge.from_event_id, edge.to_event_id, indexOf)
   ).length
-  const laneBase = contentH + 30
+  const laneBase = locals.reduce((max, item) => Math.max(max, item.rect.y + item.rect.h), 0) + 30
   const laneReserve = (nonAdjacentEdges + props.links.length) > 0
     ? 30 + Math.max(nonAdjacentEdges - 1, 0) * 11 + 30
     : 0
 
   const boxH = collapsed
     ? HEADER + HEAD_GAP + 34
-    : HEADER + HEAD_GAP + contentH + laneReserve + PAD
+    : box.height + laneReserve
+
+  /** 内容顶缘（局部坐标，可为负）：标题条与内容之间的发丝分隔线贴着它。 */
+  const contentTop = locals.length ? Math.min(...locals.map((item) => item.rect.y)) : 0
 
   const statusLabel =
     t.canvas.journey.status[journey.journey?.status as keyof typeof t.canvas.journey.status] ??
@@ -465,7 +478,7 @@ export function JourneyGroupShape(props: Props) {
     >
       {/* ── 分组托盘：比台面深一档的凹陷区，卡片才浮得起来 ── */}
       <Rect
-        x={-PAD}
+        x={boxX}
         y={boxY}
         width={boxW}
         height={boxH}
@@ -478,7 +491,7 @@ export function JourneyGroupShape(props: Props) {
 
       <GroupHeader
         journey={journey}
-        boxX={-PAD}
+        boxX={boxX}
         boxY={boxY}
         boxW={boxW}
         colors={colors}
@@ -492,15 +505,15 @@ export function JourneyGroupShape(props: Props) {
 
       {/* 折叠态：用一排类型色点 + 标题串给出「整组在说什么」的预览 */}
       {collapsed && (
-        <CollapsedPreview journey={journey} boxX={-PAD} boxY={boxY} colors={colors} />
+        <CollapsedPreview journey={journey} boxX={boxX} boxY={boxY} colors={colors} />
       )}
 
       {!collapsed && (
         <>
           {/* 标题条与内容之间的分隔：一条发丝线，不做色块 */}
           <Rect
-            x={-PAD + 12}
-            y={-6}
+            x={boxX + 12}
+            y={contentTop - 6}
             width={boxW - 24}
             height={1}
             fill={colors.journeyBorder}
@@ -509,7 +522,7 @@ export function JourneyGroupShape(props: Props) {
 
           {renderSequenceFlow(journey, locals, colors)}
           {renderBusinessEdges(journey, locals, isAdjacent, colors, edgeLabelOf, laneBase)}
-          {renderRecordLinks(props, locals, { originX, originY, boxW, colors, laneBase }, linkLabelOf)}
+          {renderRecordLinks(props, locals, { originX, originY, boxRight: boxX + boxW, colors, laneBase }, linkLabelOf)}
 
           {locals.map(({ event, rect }) => (
             <EventNodeShape
@@ -1166,7 +1179,8 @@ function renderRecordLinks(
   ctx: {
     originX: number
     originY: number
-    boxW: number
+    /** 托盘右缘（局部坐标）：组外竖道固定在它右侧，随盒四向扩张移动。 */
+    boxRight: number
     colors: ThemeColors
     laneBase: number
   },
@@ -1194,7 +1208,7 @@ function renderRecordLinks(
      * 组外竖道固定在托盘右侧外，多条连线各偏移几像素避免叠在一起。
      */
     const exitX = x1 + JOURNEY_GAP_X / 2
-    const outsideX = ctx.boxW - PAD + 26 + index * 6
+    const outsideX = ctx.boxRight + 26 + index * 6
     const laneY = ctx.laneBase + 16 + index * 11
     const points = [x1, y1, exitX, y1, exitX, laneY, outsideX, laneY, outsideX, targetCenterY, targetX, targetCenterY]
 
