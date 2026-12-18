@@ -14,7 +14,7 @@ BrewPhase 起初是一本咖啡笔记：从烘焙日期跟着一包豆走到最�
 
 <div align="center">
 
-[![App Store](https://img.shields.io/badge/App%20Store-BrewPhase%201.1-0D96F6?logo=appstore&logoColor=white)](https://apps.apple.com/us/app/brewphase/id6815591631)
+[![App Store](https://img.shields.io/badge/App%20Store-BrewPhase%202.0-0D96F6?logo=appstore&logoColor=white)](https://apps.apple.com/us/app/brewphase/id6815591631)
 [![macOS arm64](https://img.shields.io/badge/Download-macOS%20arm64-30372f?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-mac-arm64.dmg)
 [![Windows x64](https://img.shields.io/badge/Download-Windows%20x64-30372f?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS4zNzd2MTEuMzcySDB6bTEyLjYyMyAwSDI0djExLjM3MkgxMi42MjN6TTAgMTIuNjIzaDExLjM3N1YyNEgwem0xMi42MjMgMEgyNFYyNEgxMi42MjN6Ii8%2BPC9zdmc%2B&logoColor=white)](https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-win-x64.exe)
 [![GitHub Stars](https://img.shields.io/github/stars/banmu123/BrewPhase?style=social)](https://github.com/banmu123/BrewPhase)
@@ -28,14 +28,15 @@ BrewPhase 起初是一本咖啡笔记：从烘焙日期跟着一包豆走到最�
 `Desktop Release` 徽章指向一个真实存在的工作流，但它是**打包**工作流：只在推送 `desktop-v*`
 tag 或手动触发时运行。本仓库目前还没有「每次 push 都跑测试」的 CI。
 
-> **这份 README 讲的是哪个版本？** App Store 上架的是 **1.1**，一本 iPhone 上的咖啡笔记。
-> Coffee / Records / Canvas 工作区、桌面端和 MCP 都在 `main` 分支（Xcode 工程里是 `2.0`），
-> **已实现但尚未发布**。详见[平台状态](#-平台状态)。
+> **这份 README 讲的是哪个版本？** App Store 上架的是 **2.0**（2026-11-17 发布），iPhone 上的
+> 本地优先三空间工作区：Coffee、Records、Canvas，含库存账本、30 秒快记、端侧洞察、导出与完整备份。
+> 桌面端（`desktop-v0.2.5`）额外提供宽屏工作区、局域网同步与可选的 Local MCP 网关。
+> Records / Canvas / 同步**已于 iOS 2.0 上架**。详见[平台状态](#-平台状态)。
 
 ## ⬇️ 下载
 
 <p>
-  <a href="https://apps.apple.com/us/app/brewphase/id6815591631"><img src="https://img.shields.io/badge/App%20Store-BrewPhase%201.1-0D96F6?style=for-the-badge&logo=appstore&logoColor=white" alt="在 App Store 下载 BrewPhase" /></a>
+  <a href="https://apps.apple.com/us/app/brewphase/id6815591631"><img src="https://img.shields.io/badge/App%20Store-BrewPhase%202.0-0D96F6?style=for-the-badge&logo=appstore&logoColor=white" alt="在 App Store 下载 BrewPhase" /></a>
   <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-mac-arm64.dmg"><img src="https://img.shields.io/badge/⬇%20macOS%20arm64-.dmg-30372f?style=for-the-badge&logo=apple&logoColor=white" alt="下载 macOS 版 BrewPhase" /></a>
   <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-win-x64.exe"><img src="https://img.shields.io/badge/⬇%20Windows%20x64-.exe-30372f?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS4zNzd2MTEuMzcySDB6bTEyLjYyMyAwSDI0djExLjM3MkgxMi42MjN6TTAgMTIuNjIzaDExLjM3N1YyNEgwem0xMi42MjMgMEgyNFYyNEgxMi42MjN6Ii8%2BPC9zdmc%2B" alt="下载 Windows 版 BrewPhase" /></a>
   <a href="https://github.com/banmu123/BrewPhase"><img src="https://img.shields.io/badge/Source-GitHub-30372f?style=for-the-badge&logo=github&logoColor=white" alt="在 GitHub 查看源码" /></a>
@@ -43,7 +44,7 @@ tag 或手动触发时运行。本仓库目前还没有「每次 push 都跑测�
 
 | 端 | 获取方式 |
 |---|---|
-| **iPhone · iOS 18+** | **[App Store 上的 BrewPhase 1.1](https://apps.apple.com/us/app/brewphase/id6815591631)** —— 免费，美区，中英双语 |
+| **iPhone · iOS 18+** | **[App Store 上的 BrewPhase 2.0](https://apps.apple.com/us/app/brewphase/id6815591631)** —— 免费，美区，中英双语；含 Coffee + Records + Canvas、库存账本、快记、导出与完整备份 |
 | **macOS · 桌面端** | **[BrewPhase Desktop 0.2.5 — macOS arm64](https://github.com/banmu123/BrewPhase/releases/tag/desktop-v0.2.5)** — 正式发版前安全加固：局域网设备同步升级为 **TLS**（自签证书身份、配对二维码交付指纹、手机侧证书 pinning——同步协议 v2，不存在明文回退）；应用内自动更新闭环；圆桌工作区、Agent Journey、Local MCP、内嵌 YouTube 播放恢复。Developer ID 签名，**已公证并 stapled**；仅 Apple Silicon。 |
 | **Windows · 桌面端** | **[BrewPhase Desktop 0.2.5 — Windows x64](https://github.com/banmu123/BrewPhase/releases/tag/desktop-v0.2.5)** — NSIS `.exe` + `.sha256` + `latest.yml`（自动更新元数据），未签名（SmartScreen 会提示，选择仍要运行即可）。与 macOS 版同等的安全加固（LAN 同步 TLS v2），并**恢复内嵌 YouTube 播放**（错误 153）、X 链接卡片显示推文图片。0.2.4 新增：关闭窗口不再退出，而是收进系统托盘（透明采集宿主一并隐藏），且打包版托盘图标可正常解析（可执行文件图标兜底）。0.2.5 新增：打包版 YouTube 内嵌灰屏彻底修复——embed origin 不再在启动时固化为 `127.0.0.1:0`、文档级 CSP 放行回环 frame、导航守卫识别 `youtube-nocookie.com`，三层拦截全部打通，播放器正常渲染。含 Local MCP runtime（`stdio.mjs` 独立于 asar，安装后自检通过）；Windows 11 实机验证 + CI 构建。 |
 | **Linux · 桌面端** | 无产物。配置里保留了 `AppImage` target，仅此而已，未构建、未验证。 |
@@ -100,7 +101,7 @@ Windows 侧运行时行为尚未在实机完整验证。
   <sub><b>工作室首页</b> · <b>咖啡</b> · <b>记录</b> · <b>画布</b> —— 取自 0.1.4 构建，1440×900，中文界面</sub>
 </p>
 
-### iPhone · 1.1
+### iPhone · App Store 2.0（展示的是 1.1 时期截图）
 
 <p align="center">
   <img src="docs/screenshots/appstore-01-todays-pick.jpg" alt="BrewPhase 今日推荐" width="27%" />
@@ -108,7 +109,7 @@ Windows 侧运行时行为尚未在实机完整验证。
   <img src="docs/screenshots/appstore-04-brew-log.jpg" alt="BrewPhase 冲煮记录" width="27%" />
 </p>
 <p align="center">
-  <sub><b>iPhone 上的 BrewPhase 1.1</b> &nbsp;·&nbsp; 今日推荐 &nbsp;·&nbsp; 风味变化 &nbsp;·&nbsp; 冲煮记录 —— App Store 官方截图</sub>
+  <sub><b>iPhone 上的 BrewPhase</b> &nbsp;·&nbsp; 今日推荐 &nbsp;·&nbsp; 风味变化 &nbsp;·&nbsp; 冲煮记录 —— 1.1 时期抓取的 App Store 官方截图；当前上架版本为 2.0（Coffee + Records + Canvas）</sub>
 </p>
 
 桌面端这几张取自**已发布的 0.1.4 预览版**，跑的是种子演示库（3 包豆、7 条记录、2 块画布、3 次冲煮）。
@@ -117,8 +118,9 @@ Windows 侧运行时行为尚未在实机完整验证。
 截图是 `desktop-*-en.jpg`，供 `README.md` 使用。**没有 Windows 截图**——Windows 构建从未在 Windows
 真机上跑过，见[平台状态](#-平台状态)。
 
-iPhone 那三张展示的是**已上架的 1.1 版本**。[`docs/screenshots/`](docs/screenshots/) 里 01–10 那批较早的
-模拟器截图拍于三页导航改版之前，保留作验收证据，不作为产品展示图。
+iPhone 那三张是 1.1 时期抓取的 App Store 官方截图，保留作历史参考；**当前上架版本为 2.0**，
+新增 Records 与 Canvas。[`docs/screenshots/`](docs/screenshots/) 里 01–10 那批较早的
+模拟器截图拍于三空间改版之前，保留作验收证据，不作为产品展示图。
 
 ## BrewPhase 是什么，不是什么
 
@@ -159,9 +161,9 @@ flowchart TB
 
 ## ✨ 核心功能
 
-Coffee 是已经发布的那部分。App Store 商品页写明了豆子管理、可编辑的阶段规则与提醒、冲煮与品鉴记录、
-设备端洞察、问一问、导出与完整备份；下面这份清单描述的是 `main`，它比上架版多了库存台账、快速记录等细节。
-Records、Canvas、桌面端与 MCP 只存在于 `main` —— 已实现，但**尚未发布**。
+App Store 商品页对应的是 **2.0 版本**：Coffee、Records、Canvas 都已在 iPhone 上架，
+连同库存台账、30 秒快记、设备端洞察、问一问、导出与完整备份。桌面端额外提供宽屏工作区、
+局域网同步与可选的 Local MCP 网关。下面的清单描述当前 2.0 工作区；Local MCP 为桌面端专属且需主动启用。
 
 ### ☕ Coffee 咖啡
 
@@ -229,8 +231,8 @@ Records、Canvas、桌面端与 MCP 只存在于 `main` —— 已实现，但**
 
 | 平台 | 状态 | 说明 |
 |---|---|---|
-| **iOS · App Store** | **已发布 Available** —— [1.1](https://apps.apple.com/us/app/brewphase/id6815591631) | 仅 iPhone，iOS 18.0+，免费，美区；只含 Coffee 笔记本，没有 Records / Canvas / 同步。 |
-| **iOS · `main`（2.0）** | **开发中，未发布** | 源码里已有 Coffee + Records + Canvas + 局域网同步，尚未作为 2.0 提交。 |
+| **iOS · App Store** | **已发布 Available** —— [2.0](https://apps.apple.com/us/app/brewphase/id6815591631)（2026-11-17） | 仅 iPhone，iOS 18.0+，免费，美区；含 Coffee + Records + Canvas、库存台账、快记、端侧洞察、问一问、导出与完整备份。局域网同步为桌面端功能，iOS 状态见 [PROJECT_STATUS.md](docs/PROJECT_STATUS.md)。 |
+| **iOS · `main`** | **跟随已发布的 2.0 工作区** | Coffee + Records + Canvas 已在 App Store 商品页。`main` 上更新的工作均为 2.0 之后的增量。 |
 | **macOS · 桌面端** | **已发布（desktop-v0.2.5）** | arm64 `.dmg` / `.zip` 在 `desktop-v0.2.5`（局域网同步 TLS——同步协议 v2；应用内自动更新闭环；圆桌工作区、Agent Journey、Local MCP），Developer ID 签名，已公证并 stapled。`desktop-v0.2.3` 为上一个正式版。没有 Intel 构建。 |
 | **Windows · 桌面端** | **已发布（desktop-v0.2.5），未签名** | NSIS x64 `.exe` + `latest.yml` 在 `desktop-v0.2.5`——CI 构建（Windows 单测已解除阻塞：git 隔离环境 autocrlf 修复 + 平台限制用例显式 skip），叠加 Windows 11 实机验证。关闭窗口收进系统托盘（采集宿主一并隐藏），打包版托盘图标可正常解析。内嵌 YouTube 播放通过回环包装页恢复（错误 153）；0.2.5 修复打包版剩余灰屏（三层 CSP 拦截：origin 快照、meta CSP 回环、youtube-nocookie 守卫）。含 Local MCP runtime（打包自检通过）。无 Authenticode 证书。 |
 | **Linux · 桌面端** | **暂不支持** | 配置里保留 `AppImage` target；无构建、无验证。 |
@@ -243,8 +245,8 @@ Records、Canvas、桌面端与 MCP 只存在于 `main` —— 已实现，但**
 
 ### 1. 在 iPhone 上
 
-安装 [BrewPhase 1.1](https://apps.apple.com/us/app/brewphase/id6815591631)（iOS 18.0+）。加一包豆、填上烘焙日期，
-再记一次冲煮，风味时间线就会自己长出来。不需要账号，也不需要登录。
+安装 [BrewPhase 2.0](https://apps.apple.com/us/app/brewphase/id6815591631)（iOS 18.0+）。加一包豆、填上烘焙日期，
+再记一次冲煮，风味时间线就会自己长出来。Records 与 Canvas 在同一个 App 内。不需要账号，也不需要登录。
 
 ### 2. 桌面端
 

@@ -4,8 +4,8 @@ Prepared: 2026-12-18. All claims below are checked against `README.md`, the App 
 
 ## Accuracy boundaries (read before publishing)
 
-- **Shipped to the public:** iOS App Store build **1.1** (Coffee notebook only, iPhone, iOS 18+, free, US storefront, English + Simplified Chinese) and **Desktop 0.2.5** on GitHub Releases (Coffee + Records + Canvas, Local MCP, LAN sync over TLS v2).
-- **Implemented but not distributed:** iOS `main` / 2.0 (Coffee + Records + Canvas + LAN sync). Do NOT say the full workspace is available on iPhone today.
+- **Shipped to the public:** iOS App Store build **2.0** (released 2026-11-17; Coffee + Records + Canvas, stock ledger, quick log, on-device insights, Ask, export and full backup — iPhone, iOS 18+, free, US storefront, English + Simplified Chinese) and **Desktop 0.2.5** on GitHub Releases (wide-screen workspace, Local MCP, LAN sync over TLS v2). Verified on the public App Store product page 2026-12-18.
+- **Corrected 2026-12-18:** earlier copy in this file wrongly said iOS shipped only 1.1 / Coffee and that 2.0 was unreleased. That was based on a stale README and is no longer true — the full three-space workspace is available on iPhone today.
 - **Do NOT claim as generally available:** Remote MCP, OAuth, cross-model connections, cloud sync, accounts, social feed, AI auto-organising your library.
 - **AI framing:** AI access is an *optional, explicitly authorised* door on the desktop. The app is useful with AI off. Do not describe it as an "AI app" you must enable.
 - **Licence:** no licence declared. Do NOT call BrewPhase open source or MIT.
@@ -81,13 +81,13 @@ Free. The iPhone app is free on the US App Store; desktop builds are free to dow
 
 **Does it need an account or the cloud?** No account, no hosted database and no project-run sync server. Data lives on your device. Some optional features use the network — see "local-first is not offline-only" in the README.
 
-**Can I use the full workspace on iPhone today?** The App Store build (1.1) ships the coffee journal. Records, Canvas and LAN sync are implemented in `main` and are not distributed as an iOS release yet. The desktop build has the full workspace.
+**Can I use the full workspace on iPhone today?** Yes — the App Store build (2.0) ships all three spaces: Coffee, Records and Canvas, with stock ledger, quick log, export and backup. LAN sync and the Local MCP gateway are desktop-only.
 
 **Does it work offline?** Core coffee logging works offline. Link previews, remote thumbnails, embedded players, optional Ollama and LAN sync need network access.
 
 **What does the AI gateway let an AI do?** With your permission, an authorised client can read Records and Coffee and make limited, logged writes to Records and Canvas. There is no SQL access, no filesystem access and no delete tool. It runs locally; there is no public endpoint.
 
-**Which platforms are supported?** iPhone on iOS 18+ (App Store 1.1). Desktop 0.2.5 for macOS arm64 (signed and notarized) and Windows x64 (unsigned, SmartScreen will warn). No Intel Mac build, no Linux build, no watchOS app.
+**Which platforms are supported?** iPhone on iOS 18+ (App Store 2.0). Desktop 0.2.5 for macOS arm64 (signed and notarized) and Windows x64 (unsigned, SmartScreen will warn). No Intel Mac build, no Linux build, no watchOS app.
 
 **How do I get my data out?** JSON and CSV export, plus a full backup including images with a verified restore path.
 
@@ -96,7 +96,7 @@ I'm the developer behind CommitBrew. I build small, quiet tools for people who w
 
 ## 14. GitHub Introduction
 Source, releases and documentation: https://github.com/banmu123/BrewPhase
-The README documents the shipped iOS 1.1 coffee journal separately from the desktop 0.2.5 workspace and the in-development iOS 2.0, including platform status, known limitations and the Local MCP gateway design.
+The README documents the shipped iOS 2.0 workspace (Coffee, Records, Canvas) and the desktop 0.2.5 companion with its Local MCP gateway, including platform status, known limitations and historical release notes.
 
 Official site: https://commitbrew.com/
 App Store: https://apps.apple.com/us/app/brewphase/id6815591631
@@ -116,7 +116,7 @@ Hey Product Hunt — I'm the maker of BrewPhase, and this is a self-post.
 
 **Why bring AI in at all, and why keep it optional.** The useful part of AI here isn't a chatbot sitting in the corner. It's that, with your permission, a tool you already use can read your own records and help you think with them. On the desktop there's a local gateway for that: per-client authorisation, scopes, one-time tokens, an operation log, and no SQL, filesystem access or delete tool. The app is useful with that door closed — AI isn't the price of admission.
 
-**Where it stands.** The App Store build (1.1) is the coffee journal for iPhone. The fuller workspace — Records, Canvas and the desktop companion — is in the desktop 0.2.5 release. iOS 2.0 is still in development and not published. I've written the limits in the README rather than smoothing them over.
+**Where it stands.** The App Store build (2.0) ships all three spaces on iPhone — Coffee, Records and Canvas — with the stock ledger, quick log, export and full backup. The desktop companion (0.2.5) adds the wide-screen workspace, LAN sync and the optional local AI gateway. I've written the limits in the README rather than smoothing them over.
 
 I'd love to hear from people who keep their own notes or track their own brews: what would make you trust a tool like this with the things you write down? Happy to answer anything about the local-first design or the MCP gateway.
 
@@ -134,7 +134,7 @@ On desktop it extends into Records (links, images, video, text, tags, full-text 
 
 The part I'd most like technical feedback on is the local AI gateway. It's a stdio MCP server over a local Unix socket, no TCP listener and no public endpoint. Clients get individual tokens and scopes, tokens are shown once, the desktop stores only a SHA-256 hash, writes are logged with idempotency keys and optimistic concurrency, and there is deliberately no SQL access, no filesystem access and no delete tool. It's desktop-only and off unless you enable it. I'm still not certain the permission model is the right shape, so I'd welcome critique.
 
-Current state: iOS App Store 1.1 ships the coffee journal only; desktop 0.2.5 has the full workspace (macOS arm64 signed/notarized, Windows x64 unsigned); iOS 2.0 is implemented in `main` but not distributed. No licence declared yet, so I'm not calling it open source.
+Current state: the iOS App Store build is 2.0 — Coffee, Records and Canvas ship on iPhone; desktop 0.2.5 adds LAN sync and the optional local MCP gateway (macOS arm64 signed/notarized, Windows x64 unsigned). No licence declared yet, so I'm not calling it open source.
 
 Repo and detailed README with all known limitations: https://github.com/banmu123/BrewPhase
 
@@ -162,7 +162,7 @@ A local-first workspace that begins with coffee and grows into a home for the re
 - Data stays on device. No account, no hosted database, no sync server I operate. LAN sync between your own devices is available in current desktop builds, over TLS.
 
 **What it doesn't do yet (please read before installing)**
-- App Store build (1.1) is the **coffee journal only** on iPhone. Records, Canvas and sync are in the desktop builds; iOS 2.0 is still in development.
+- App Store build (2.0) ships Coffee, Records and Canvas on iPhone. LAN sync and the AI gateway are desktop-only; there is no watchOS app.
 - Local-first isn't offline-only: link previews, remote thumbnails, embedded players, optional Ollama and LAN sync use the network.
 - Desktop is macOS arm64 (signed/notarized) and Windows x64 (unsigned — SmartScreen will warn). No Intel, Linux or watchOS build.
 - AI access is an optional, authorised gateway on desktop, not a required feature. No licence declared yet, so I'm not calling it open source.

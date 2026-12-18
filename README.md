@@ -20,7 +20,7 @@ keep the notes, links and images you collect, and to arrange them in a space tha
 <div align="center">
 
 <p>
-  <a href="https://apps.apple.com/us/app/brewphase/id6815591631"><img src="https://img.shields.io/badge/App%20Store-BrewPhase%201.1-0D96F6?style=for-the-badge&logo=appstore&logoColor=white" alt="Download BrewPhase on the App Store" /></a>
+  <a href="https://apps.apple.com/us/app/brewphase/id6815591631"><img src="https://img.shields.io/badge/App%20Store-BrewPhase%202.0-0D96F6?style=for-the-badge&logo=appstore&logoColor=white" alt="Download BrewPhase on the App Store" /></a>
   <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-mac-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20arm64-30372f?style=for-the-badge&logo=apple&logoColor=white" alt="Download BrewPhase for macOS" /></a>
   <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-win-x64.exe"><img src="https://img.shields.io/badge/Download-Windows%20x64-30372f?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS4zNzd2MTEuMzcySDB6bTEyLjYyMyAwSDI0djExLjM3MkgxMi42MjN6TTAgMTIuNjIzaDExLjM3N1YyNEgwem0xMi42MjMgMEgyNFYyNEgxMi42MjN6Ii8%2BPC9zdmc%2B" alt="Download BrewPhase for Windows" /></a>
   <a href="https://github.com/banmu123/BrewPhase"><img src="https://img.shields.io/badge/Source-GitHub-30372f?style=for-the-badge&logo=github&logoColor=white" alt="BrewPhase on GitHub" /></a>
@@ -43,15 +43,16 @@ keep the notes, links and images you collect, and to arrange them in a space tha
 The `Desktop Release` badge points to a real workflow, but it is a **packaging** workflow: it runs
 only on `desktop-v*` tags or manual dispatch. This repository has no test-on-every-push CI yet.
 
-> **Which version is this README about?** The App Store build is **1.1**, a coffee notebook for
-> iPhone. The Coffee / Records / Canvas workspace, the desktop companion and MCP live in `main`
-> (`2.0` in the Xcode project) and are **implemented but not distributed**. See
-> [Platform status](#-platform-status).
+> **Which version is this README about?** The App Store build is **2.0** (released 2026-11-17),
+> a three-space local-first workspace for iPhone — Coffee, Records and Canvas — with a stock
+> ledger, 30-second quick log, on-device insights, export and full backup. The desktop companion
+> (`desktop-v0.2.5`) adds the wide-screen workspace, LAN sync and the optional Local MCP gateway.
+> Records, Canvas and sync are **shipped on iOS as of 2.0**. See [Platform status](#-platform-status).
 
 ## ⬇️ Download
 
 <p>
-  <a href="https://apps.apple.com/us/app/brewphase/id6815591631"><img src="https://img.shields.io/badge/App%20Store-BrewPhase%201.1-0D96F6?style=for-the-badge&logo=appstore&logoColor=white" alt="Download BrewPhase on the App Store" /></a>
+  <a href="https://apps.apple.com/us/app/brewphase/id6815591631"><img src="https://img.shields.io/badge/App%20Store-BrewPhase%202.0-0D96F6?style=for-the-badge&logo=appstore&logoColor=white" alt="Download BrewPhase on the App Store" /></a>
   <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-mac-arm64.dmg"><img src="https://img.shields.io/badge/⬇%20macOS%20arm64-.dmg-30372f?style=for-the-badge&logo=apple&logoColor=white" alt="Download BrewPhase for macOS" /></a>
   <a href="https://github.com/banmu123/BrewPhase/releases/download/desktop-v0.2.5/BrewPhase-0.2.5-win-x64.exe"><img src="https://img.shields.io/badge/⬇%20Windows%20x64-.exe-30372f?style=for-the-badge&logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS4zNzd2MTEuMzcySDB6bTEyLjYyMyAwSDI0djExLjM3MkgxMi42MjN6TTAgMTIuNjIzaDExLjM3N1YyNEgwem0xMi42MjMgMEgyNFYyNEgxMi42MjN6Ii8%2BPC9zdmc%2B" alt="Download BrewPhase for Windows" /></a>
   <a href="https://github.com/banmu123/BrewPhase"><img src="https://img.shields.io/badge/Source-GitHub-30372f?style=for-the-badge&logo=github&logoColor=white" alt="BrewPhase on GitHub" /></a>
@@ -59,7 +60,7 @@ only on `desktop-v*` tags or manual dispatch. This repository has no test-on-eve
 
 | Platform              | Get it                                                                                                                                            |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **iPhone · iOS 18+**  | **[BrewPhase 1.1 on the App Store](https://apps.apple.com/us/app/brewphase/id6815591631)** — free, US storefront, English + Simplified Chinese    |
+| **iPhone · iOS 18+**  | **[BrewPhase 2.0 on the App Store](https://apps.apple.com/us/app/brewphase/id6815591631)** — free, US storefront, English + Simplified Chinese. Ships Coffee + Records + Canvas, stock ledger, quick log, export and full backup. |
 | **macOS · Desktop**   | **[BrewPhase Desktop 0.2.5 — macOS arm64](https://github.com/banmu123/BrewPhase/releases/tag/desktop-v0.2.5)** — pre-release security hardening: LAN device sync moves to **TLS** (self-signed certificate identity, fingerprint delivered via the pairing QR, certificate pinning on the phone — sync protocol v2, no plaintext fallback); in-app auto-update loop; roundtable workspaces, Agent Journey, Local MCP, embedded YouTube playback restored. Developer ID signed, **notarized and stapled**. Apple Silicon only. |
 | **Windows · Desktop** | **[BrewPhase Desktop 0.2.5 — Windows x64](https://github.com/banmu123/BrewPhase/releases/tag/desktop-v0.2.5)** — NSIS `.exe` + `.sha256` + `latest.yml` (auto-update metadata), unsigned (SmartScreen will warn — choose "Run anyway"). Same hardening as the macOS release above (LAN sync TLS v2), plus **restored embedded YouTube playback** (loopback wrapper origin) and **tweet photos on X link cards**. New in 0.2.4: closing the window hides BrewPhase to the system tray (the transparent capture host is hidden with it) and the tray icon now resolves in packaged builds. New in 0.2.5: packaged YouTube embeds fixed for real — the embed origin no longer freezes at startup, the document-level CSP allows the loopback frame, and the navigation guard accepts `youtube-nocookie.com`, so the player renders instead of a grey frame. Ships the Local MCP runtime (`stdio.mjs` outside the asar, verified post-pack); built on a real Windows 11 machine and by CI. |
 | **Linux · Desktop**   | No artifact. An `AppImage` target is kept in the config only; it is not built or verified.                                                        |
@@ -138,7 +139,7 @@ record of what is shipped is [docs/PROJECT\_STATUS.md](docs/PROJECT_STATUS.md).
   <sub><b>Studio home</b> · <b>Coffee</b> · <b>Records</b> · <b>Canvas</b> — captured from the 0.1.4 build, 1440×900, English UI</sub>
 </p>
 
-### iPhone · 1.1
+### iPhone · App Store 2.0 (historical 1.1 captures shown)
 
 <p align="center">
   <img src="docs/screenshots/appstore-01-todays-pick.jpg" alt="BrewPhase today's pick" width="27%" />
@@ -146,7 +147,7 @@ record of what is shipped is [docs/PROJECT\_STATUS.md](docs/PROJECT_STATUS.md).
   <img src="docs/screenshots/appstore-04-brew-log.jpg" alt="BrewPhase brew log" width="27%" />
 </p>
 <p align="center">
-  <sub><b>BrewPhase 1.1 on iPhone</b> \&nbsp;·\&nbsp; today's pick \&nbsp;·\&nbsp; flavour over time \&nbsp;·\&nbsp; brew log — official App Store screenshots</sub>
+  <sub><b>BrewPhase on iPhone</b> \&nbsp;·\&nbsp; today's pick \&nbsp;·\&nbsp; flavour over time \&nbsp;·\&nbsp; brew log — official App Store screenshots captured from the 1.1 build; the current App Store release is 2.0 (Coffee + Records + Canvas)</sub>
 </p>
 
 The desktop frames come from the **shipped 0.1.4 prerelease**, running against a seeded demo library
@@ -157,9 +158,10 @@ screens are `desktop-*-zh.jpg`, used by `README.zh-CN.md`. There is **no Windows
 the Windows build has never been run on Windows hardware — see
 [Platform status](#-platform-status).
 
-The iPhone frames show the **shipped 1.1 build**. The older simulator captures 01–10 in
-[`docs/screenshots/`](docs/screenshots/) predate the current three-tab interface and are kept as
-verification evidence, not as product imagery.
+The iPhone frames above are official App Store screenshots captured from the **1.1 build** and are
+kept for historical reference; the current App Store release is **2.0**, which adds Records and
+Canvas. The older simulator captures 01–10 in [`docs/screenshots/`](docs/screenshots/) predate the
+three-space interface and are kept as verification evidence, not as product imagery.
 
 ## What BrewPhase is — and what it is not
 
@@ -205,11 +207,11 @@ and turning Canvas into a flowchart or whiteboard tool.
 
 ## ✨ Features
 
-Coffee is the shipped part. The [App Store listing](https://apps.apple.com/us/app/brewphase/id6815591631)
-documents bean management, editable phase rules and reminders, brew and tasting logs, on-device
-insights, Ask, export and full backup; the list below describes `main`, which adds refinements such
-as the inventory ledger and quick log. Records, Canvas, Desktop and MCP exist in `main` only —
-implemented, but **not yet released**.
+The [App Store listing](https://apps.apple.com/us/app/brewphase/id6815591631) is **version 2.0**:
+Coffee, Records and Canvas all ship on iPhone, together with the stock ledger, 30-second quick log,
+on-device insights, Ask, export and full backup. The desktop companion additionally offers the
+wide-screen workspace, LAN sync and the optional Local MCP gateway. The feature list below describes
+the current 2.0 workspace; Local MCP is desktop-only and opt-in.
 
 ### ☕ Coffee
 
@@ -297,8 +299,8 @@ replay, not confidentiality. TLS is planned, not shipped.
 
 | Platform | Status | Notes |
 |---|---|---|
-| **iOS · App Store** | **Available** — [1.1](https://apps.apple.com/us/app/brewphase/id6815591631) | iPhone only, iOS 18.0+, free, US storefront. Ships the Coffee notebook; no Records / Canvas / sync. |
-| **iOS · `main` (2.0)** | **In development — not published** | Coffee + Records + Canvas + LAN sync exist in source. Not submitted as 2.0. |
+| **iOS · App Store** | **Available** — [2.0](https://apps.apple.com/us/app/brewphase/id6815591631) (2026-11-17) | iPhone only, iOS 18.0+, free, US storefront. Ships Coffee + Records + Canvas, stock ledger, quick log, on-device insights, Ask, export and full backup. LAN sync is desktop-only; verify its iOS status in [PROJECT_STATUS.md](docs/PROJECT_STATUS.md). |
+| **iOS · `main`** | **Tracks the shipped 2.0 workspace** | Coffee + Records + Canvas are in the App Store build. Any newer work on `main` is incremental to 2.0. |
 | **macOS · Desktop** | **Published (desktop-v0.2.5)** | Latest arm64 `.dmg` / `.zip` in `desktop-v0.2.5` (LAN sync over TLS — sync protocol v2; in-app auto-update loop; roundtable workspaces, Agent Journey, Local MCP), Developer ID signed, notarized, and stapled. `desktop-v0.2.3` remains the previous stable release. No Intel build. |
 | **Windows · Desktop** | **Published (desktop-v0.2.5), unsigned** | NSIS x64 `.exe` + `latest.yml` in `desktop-v0.2.5` — CI-built (Windows unit tests unblocked: git isolation autocrlf fix + platform skipIfs) on top of real Windows 11 hardware validation. Close now hides to the system tray (capture host hidden with it) and the tray icon works in packaged builds. Embedded YouTube playback restored via a loopback wrapper origin (player error 153); 0.2.5 fixes the remaining packaged-only grey frame (three-layer CSP interception: origin snapshot, meta CSP loopback, youtube-nocookie guard). Ships the Local MCP runtime (`stdio.mjs` outside asar, post-pack verification passed). No Authenticode certificate. |
 | **Linux · Desktop** | **Not supported yet** | `AppImage` target kept in the config; no build, no verification. |
@@ -312,9 +314,9 @@ available. Minimum OS versions, test counts, signing details and known limitatio
 
 ### 1. On iPhone
 
-Install [BrewPhase 1.1](https://apps.apple.com/us/app/brewphase/id6815591631) (iOS 18.0+). Add a
-bag with its roast date, log a brew, and the flavour timeline starts filling itself in. No account,
-no sign-in.
+Install [BrewPhase 2.0](https://apps.apple.com/us/app/brewphase/id6815591631) (iOS 18.0+). Add a
+bag with its roast date, log a brew, and the flavour timeline starts filling itself in. Records and
+Canvas are available in the same app. No account, no sign-in.
 
 ### 2. Desktop
 

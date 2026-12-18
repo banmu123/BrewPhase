@@ -13,8 +13,8 @@
 
 | 项目 | 核实的真实状态 |
 |---|---|
-| iOS App Store | **1.1**，仅 Coffee notebook（iPhone，iOS 18+，免费，美区，中英双语）。**不含 Records / Canvas / sync**。 |
-| iOS `main` (2.0) | Coffee + Records + Canvas + LAN sync 已在源码实现，但**开发中、未发布**。 |
+| iOS App Store | **2.0**（2026-11-17 发布；2026-12-18 在 App Store 公开页核实）—— Coffee + Records + Canvas 三空间全部上架，含库存账本、30 秒快记、端侧洞察、Ask、导出与完整备份；iPhone、iOS 18+、免费、美区、中英双语。 |
+| iOS 版本校正 | 本报告初稿依据滞后的 README 写成"1.1 仅 Coffee、2.0 未发布"，已据 App Store 公开页纠正。Xcode `MARKETING_VERSION = 2.0` 与实际上架版本一致。LAN sync / Local MCP 仍为桌面端专属。 |
 | Desktop 0.2.5（已发布） | Coffee + Records + Canvas + Local MCP + LAN sync over TLS v2；macOS arm64 已签名/公证/公证票据，Windows x64 未签名。 |
 | AI 协作 | 可选的、需显式授权的桌面本地 MCP 网关；**关闭 AI 后产品照样可用**。不是"必须开启的 AI 应用"。 |
 | Remote MCP / OAuth / 跨模型 | **未作为正式功能宣传**。历史里有 remote-mcp 的实现/测试文档，但不属于已全面可用的正式能力，文案中一律不宣称。 |
