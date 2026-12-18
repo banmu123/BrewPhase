@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   JOURNEY_NODE_SIZE,
   collapsedGroupHeight,
+  eventLocalToCanvasAbsolute,
   journeyGroupRect,
   layoutJourneyEvents,
   type JourneyLayoutEdge,
@@ -200,5 +201,33 @@ describe('collapsedGroupHeight', () => {
     expect(collapsedGroupHeight()).toBeLessThan(
       journeyGroupRect(layoutJourneyEvents(events(['a', 1], ['b', 2]))).height
     )
+  })
+})
+
+describe('eventLocalToCanvasAbsolute（拖拽落库坐标转换）', () => {
+  it('局部坐标加回分组原点 = 画布绝对坐标', () => {
+    expect(eventLocalToCanvasAbsolute({ x: 40, y: 25 }, { x: 500, y: 300 })).toEqual({ x: 540, y: 325 })
+  })
+
+  it('是 localOf（position − origin）的逆运算：往返无损', () => {
+    const origin = { x: 320, y: 180 }
+    const absolute = { x: 917, y: 456 }
+    const local = { x: absolute.x - origin.x, y: absolute.y - origin.y }
+    expect(eventLocalToCanvasAbsolute(local, origin)).toEqual(absolute)
+  })
+
+  it('分组原点为 0 时是恒等变换（普通节点不会因此偏移）', () => {
+    const p = { x: 123, y: 78 }
+    expect(eventLocalToCanvasAbsolute(p, { x: 0, y: 0 })).toEqual(p)
+  })
+
+  it('负向拖动（局部坐标为负）仍能正确换算，不会跳到容器外', () => {
+    // 回归：漏加 origin 时，卡片重渲染会再减一次 origin，落到原点左侧/上方
+    const origin = { x: 600, y: 400 }
+    const local = { x: -30, y: -15 }
+    const absolute = eventLocalToCanvasAbsolute(local, origin)
+    expect(absolute).toEqual({ x: 570, y: 385 })
+    // 反推回局部坐标必须等于拖动位置，而不是 offset 掉 origin
+    expect({ x: absolute.x - origin.x, y: absolute.y - origin.y }).toEqual(local)
   })
 })

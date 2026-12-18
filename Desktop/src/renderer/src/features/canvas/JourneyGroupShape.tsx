@@ -4,7 +4,7 @@ import type { KonvaEventObject } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
 import type { CanvasJourney, CanvasJourneyPlacement, CanvasNodeWithRecord } from '@shared/contracts'
 import { themeColors, type ThemeColors } from '../../shared/tokens'
-import { JOURNEY_MAX_COLUMNS } from '@shared/domain/journey-layout'
+import { JOURNEY_MAX_COLUMNS, eventLocalToCanvasAbsolute } from '@shared/domain/journey-layout'
 import { parseJourneyDetail } from '@shared/contracts'
 import { useI18n } from '../../i18n'
 
@@ -520,7 +520,15 @@ export function JourneyGroupShape(props: Props) {
               selected={props.selectedEventId === event.id}
               draggable={props.draggable}
               onSelect={() => props.onSelectEvent(event.id)}
-              onMoved={(x, y) => props.onEventMoved(event.id, x, y)}
+              /*
+               * EventNodeShape 的 onDragEnd 给的是 Konva 局部坐标（相对本分组 Group），
+               * 而 DB 存画布绝对坐标。落库前用 localOf 的逆运算把原点加回来，
+               * 否则重渲染时再减一次 originX → 卡片跳到分组区域外。
+               */
+              onMoved={(x, y) => {
+                const absolute = eventLocalToCanvasAbsolute({ x, y }, { x: originX, y: originY })
+                props.onEventMoved(event.id, absolute.x, absolute.y)
+              }}
               formatDate={formatDate}
             />
           ))}
