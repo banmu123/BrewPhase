@@ -5,6 +5,7 @@ import {
   eventLocalToCanvasAbsolute,
   journeyGroupBox,
   journeyGroupRect,
+  journeyLaneLayout,
   layoutJourneyEvents,
   type JourneyLayoutEdge,
   type JourneyLayoutEvent
@@ -289,5 +290,40 @@ describe('journeyGroupBox（托盘四向扩张）', () => {
       { x: 60, y: 60, width: 264, height: 160 }
     ])
     expect(box.width).toBe(320)
+  })
+})
+
+describe('journeyLaneLayout（底部通道分层）', () => {
+  it('业务边与跨记录线的层段互不重叠（段间有间隙）', () => {
+    const lane = journeyLaneLayout(3, 2)
+    const businessYs = [0, 1, 2].map(lane.businessLaneOffset)
+    const linkYs = [0, 1].map(lane.linkLaneOffset)
+    // 业务边层段全部低于第一条跨记录线
+    for (const y of businessYs) expect(y).toBeLessThan(linkYs[0])
+    // 段间至少留出间隙的一半，视觉可分
+    expect(linkYs[0] - Math.max(...businessYs)).toBeGreaterThanOrEqual(6)
+    // 段内递增、间距一致
+    expect(businessYs).toEqual([14, 26, 38])
+    expect(linkYs).toEqual([14 + 36 + 10, 14 + 36 + 10 + 12])
+  })
+
+  it('reserve 覆盖全部层段并留出底部收尾', () => {
+    const lane = journeyLaneLayout(3, 2)
+    const lowest = lane.linkLaneOffset(1)
+    expect(lane.reserve).toBeGreaterThanOrEqual(lowest + 12)
+    // 与旧公式对比：旧实现只按业务边数预留，跨记录线会掉出通道
+    const oldReserve = 30 + Math.max(3 - 1, 0) * 11 + 30
+    expect(lane.reserve).toBeGreaterThanOrEqual(oldReserve)
+  })
+
+  it('两类都为 0 时通道高度为 0（不占盒高）', () => {
+    expect(journeyLaneLayout(0, 0).reserve).toBe(0)
+  })
+
+  it('只有跨记录线没有业务边时，层段从顶部直接开始', () => {
+    const lane = journeyLaneLayout(0, 2)
+    expect(lane.linkLaneOffset(0)).toBe(14)
+    expect(lane.linkLaneOffset(1)).toBe(26)
+    expect(lane.reserve).toBe(14 + 24 + 12)
   })
 })
