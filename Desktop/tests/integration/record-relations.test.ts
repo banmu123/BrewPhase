@@ -701,4 +701,53 @@ describe('Migration 21：record-relations', () => {
     )
     sqlite.close()
   })
+
+  it('MIG-08 从当前 test 的 v25 库升级到 v26（record-relations），顺序不改', () => {
+    // 版本 25 是整合前 test 的最高版本（mcp-ack-outbox）；本迁移必须接在其后为 26。
+    expect(migrations.find((m) => m.version === 25)?.name).toBe('mcp-ack-outbox')
+    expect(migrations.find((m) => m.version === 26)?.name).toBe('record-relations')
+
+    const file = join(dir, 'migrate25-to-26.db')
+    const sqlite = openAtVersion(file, 25)
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(25)
+    expect(tableExists(sqlite, 'record_relations')).toBe(false)
+    expect(tableExists(sqlite, 'mcp_write_operations')).toBe(true)
+    expect(tableExists(sqlite, 'mcp_ack_outbox')).toBe(true)
+
+    migrate(sqlite)
+
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(26)
+    expect(tableExists(sqlite, 'record_relations')).toBe(true)
+    sqlite.close()
+  })
+
+  it('MIG-09 v25→v26 升级后 Remote Write 数据不丢失', () => {
+    const file = join(dir, 'migrate25-remote-write.db')
+    const sqlite = openAtVersion(file, 25)
+    const now = 1_735_689_600_000
+    const proposalId = 'proposal-keep-0001'
+
+    // v25 时这些列都已在（migration 21-24 累加），写入一条真实提案
+    sqlite
+      .prepare(
+        `insert into mcp_write_operations
+           (proposal_id, grant_id, client_id, tool_name, params_digest, status,
+            last_error_code, invalidation_reason, result_kind, created_at, updated_at)
+         values (?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(proposalId, 'grant-1', 'client-1', 'create_record', 'digest-abc', 'succeeded',
+        null, null, 'created', now, now)
+
+    migrate(sqlite)
+
+    const row = sqlite
+      .prepare('select proposal_id, status, result_kind, params_digest from mcp_write_operations where proposal_id = ?')
+      .get(proposalId) as { proposal_id: string; status: string; result_kind: string; params_digest: string } | undefined
+    expect(row, 'Remote Write 提案必须在迁移后仍存在').toBeDefined()
+    expect(row!.status).toBe('succeeded')
+    expect(row!.result_kind).toBe('created')
+    expect(row!.params_digest).toBe('digest-abc')
+    expect(sqlite.pragma('user_version', { simple: true })).toBe(26)
+    sqlite.close()
+  })
 })

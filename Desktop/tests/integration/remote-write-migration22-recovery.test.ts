@@ -10,6 +10,9 @@ import { ApplicationEvents } from '../../src/main/application/events/application
 import { RecordService } from '../../src/main/application/records/record-service'
 import { RemoteWriteService, failureClassFor } from '../../src/main/application/remote-write/remote-write-service'
 import type { ToolServices } from '../../src/main/application/mcp-tools/tool-services'
+
+// 最新迁移版本随推进变化（现为 26：record-relations）；"升级到最新"断言动态取值。
+const LATEST_VERSION = migrations[migrations.length - 1].version
 import {
   createProposal,
   getProposal,
@@ -61,13 +64,13 @@ describe('Migration 22（last_error_code）', () => {
     )
     // P2-B2B-4.2：24 是下一个合法编号（结果类型）。
     expect(migrations.find((m) => m.version === 24)?.name).toBe('mcp-write-operations-result-kind')
-    expect(migrations.at(-1)?.version).toBe(25)
+    expect(migrations.at(-1)?.version).toBe(LATEST_VERSION)
   })
 
-  it('空库升级：user_version=25 且三列都存在、默认 NULL', () => {
+  it('空库升级：user_version 到最新版本且三列都存在、默认 NULL', () => {
     const raw = new Database(join(dir, 'empty.db'))
     migrate(raw)
-    expect(raw.pragma('user_version', { simple: true })).toBe(25)
+    expect(raw.pragma('user_version', { simple: true })).toBe(LATEST_VERSION)
     const cols = raw.pragma('table_info(mcp_write_operations)') as Array<{ name: string }>
     expect(cols.some((c) => c.name === 'last_error_code')).toBe(true)
     expect(cols.some((c) => c.name === 'invalidation_reason')).toBe(true)
@@ -89,7 +92,7 @@ describe('Migration 22（last_error_code）', () => {
        values (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run('op-legacy', 'grt_a', 'cli_a', 'create_record', 'digest-1', 'succeeded', 1000, 2000)
     migrate(raw)
-    expect(raw.pragma('user_version', { simple: true })).toBe(25)
+    expect(raw.pragma('user_version', { simple: true })).toBe(LATEST_VERSION)
     const row = raw
       .prepare(
         'select proposal_id, status, last_error_code, invalidation_reason, result_kind from mcp_write_operations'
@@ -113,7 +116,7 @@ describe('Migration 22（last_error_code）', () => {
        values (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run('op-1', 'g', 'c', 'create_tag', 'd', 'pending_approval', 1, 1)
     expect(() => migrate(raw)).not.toThrow()
-    expect(raw.pragma('user_version', { simple: true })).toBe(25)
+    expect(raw.pragma('user_version', { simple: true })).toBe(LATEST_VERSION)
     expect(
       raw.prepare('select count(*) as n from mcp_write_operations').get()
     ).toEqual({ n: 1 })
@@ -313,7 +316,7 @@ describe('Migration 23（invalidation_reason）', () => {
 
     migrate(raw)
 
-    expect(raw.pragma('user_version', { simple: true })).toBe(25)
+    expect(raw.pragma('user_version', { simple: true })).toBe(LATEST_VERSION)
     const row = raw
       .prepare('select status, last_error_code, invalidation_reason, result_kind from mcp_write_operations')
       .get() as Record<string, unknown>
@@ -373,7 +376,7 @@ describe('Migration 24（result_kind）', () => {
 
     migrate(raw)
 
-    expect(raw.pragma('user_version', { simple: true })).toBe(25)
+    expect(raw.pragma('user_version', { simple: true })).toBe(LATEST_VERSION)
     const row = raw
       .prepare('select status, entity_id, result_kind from mcp_write_operations')
       .get() as Record<string, unknown>

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { openDatabase, type DatabaseHandle } from '../../src/main/database/client'
+import { migrations } from '../../src/main/database/migrations'
 import { records } from '../../src/main/database/schema'
 import {
   ackOutboxCounts,
@@ -169,7 +170,7 @@ describe('A. 事务原子性（Outbox 与业务同事务）', () => {
     expect(names).toContain('mcp_ack_outbox')
     expect(names).toContain('uq_ack_outbox_lease')
     expect(names).toContain('idx_ack_outbox_due')
-    expect(handle.sqlite.pragma('user_version', { simple: true })).toBe(25)
+    expect(handle.sqlite.pragma('user_version', { simple: true })).toBe(migrations[migrations.length - 1].version)
   })
 })
 

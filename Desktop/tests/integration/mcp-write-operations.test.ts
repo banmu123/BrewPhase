@@ -5,7 +5,7 @@ import Database from 'better-sqlite3'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CoffeeLogDraft } from '@shared/contracts'
 import { openDatabase, type DatabaseHandle, type Db } from '../../src/main/database/client'
-import { migrate } from '../../src/main/database/migrations'
+import { migrate, migrations } from '../../src/main/database/migrations'
 import { coffeeLogs } from '../../src/main/database/schema'
 import {
   digestParams,
@@ -35,6 +35,9 @@ import { CoffeeLogService } from '../../src/main/application/coffee/coffee-log-s
  * 「条件 UPDATE 的 changes 真的是并发判据」「事务回滚真的会带走业务写入」
  * 这类数据库层行为，Mock 只能证明代码调了自己。
  */
+// 最新版本随迁移推进（现为 26：record-relations）；断言"升级到最新"必须动态取值。
+const LATEST_VERSION = migrations[migrations.length - 1].version
+
 let dir: string
 let handle: DatabaseHandle
 
@@ -76,9 +79,9 @@ const baseProposal = {
 }
 
 describe('Migration 021：mcp_write_operations', () => {
-  it('空库升级并建出表与索引（P2-B2B-4.2 后最新版本为 24）', () => {
+  it('空库升级并建出表与索引（升级到当前最新版本）', () => {
     const version = handle.sqlite.pragma('user_version', { simple: true }) as number
-    expect(version).toBe(25)
+    expect(version).toBe(LATEST_VERSION)
 
     const table = handle.sqlite
       .prepare("select name from sqlite_master where type='table' and name='mcp_write_operations'")
@@ -94,7 +97,7 @@ describe('Migration 021：mcp_write_operations', () => {
     expect(indexes).toContain('mcp_write_ops_status_idx')
   })
 
-  it('已有库（user_version=20）顺序补跑 21–25，可重复执行', () => {
+  it('已有库（user_version=20）顺序补跑到最新版本，可重复执行', () => {
     const file = join(dir, 'legacy.db')
     const raw = new Database(file)
     raw.pragma('user_version = 20')
@@ -103,7 +106,7 @@ describe('Migration 021：mcp_write_operations', () => {
     ).toBeUndefined()
 
     migrate(raw)
-    expect(raw.pragma('user_version', { simple: true })).toBe(25)
+    expect(raw.pragma('user_version', { simple: true })).toBe(LATEST_VERSION)
     expect(
       raw.prepare("select name from sqlite_master where name='mcp_write_operations'").get()
     ).toBeTruthy()
@@ -128,7 +131,7 @@ describe('Migration 021：mcp_write_operations', () => {
 
     // 重复启动：不应抛错，也不应改版本。
     expect(() => migrate(raw)).not.toThrow()
-    expect(raw.pragma('user_version', { simple: true })).toBe(25)
+    expect(raw.pragma('user_version', { simple: true })).toBe(LATEST_VERSION)
     raw.close()
   })
 
