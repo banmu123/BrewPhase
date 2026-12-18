@@ -6,7 +6,7 @@
 
 | Platform | Category | URL | Account | Submission Status | Cost | Listing URL | Notes |
 |---|---|---|---|---|---|---|---|
-| Product Hunt | 产品发布 | https://www.producthunt.com/ | zk Chen (@zk_chen) | Draft Ready | Free | https://www.producthunt.com/posts/brewphase/edit | 草稿已保存：名称/tagline/描述/Logo/4张真实截图/Maker Comment/Free 定价/I made this。Not scheduled，未正式 launch。发布前需本人定 launch 日期。 |
+| Product Hunt | 产品发布 | https://www.producthunt.com/ | zk Chen (@zk_chen) | Scheduled | Free | https://www.producthunt.com/products/brewphase?launch=brewphase | 已排期发布：Dec 22, 2026 12:01am PT（避开周末、选周二），状态 Scheduled（Not scheduled=0, Scheduled=1）。7 项必填全完成：名称/tagline/描述/Logo/4张真实截图/Maker Comment/Free 定价/I made this。日期可随时改。未购买 upvotes/ads。 |
 | DevHunt | 开发者工具目录 | https://devhunt.org/ | John Rush | Submitted | Free | https://devhunt.org/tool/brewphase | 已提交并进入免费永久队列（nofollow，10,658 tools ahead），类别 AI / AI Coding，Logo+3截图+简介+Maker comment 齐全。付费 $49 dofollow / $19 basic 未购买。可发帖免费前移，需本人 X/LinkedIn 账号。 |
 | Origin Tech | 产品目录/评测 | https://origintech.live/submit | —（免登录表单） | Blocked | Free | — | 表单已填：Website=GitHub 仓库、Your name=zk Chen；Turnstile 人机验证已自动通过；sponsored video 未勾选。email 为必填且用户未提供，暂停等待本人提供邮箱后点击"Write my listing"（免费人工审核约两天）。 |
 | Reddit | 开发者社区 | https://www.reddit.com/ | Chenzk20 | Blocked | Free | — | 目标 r/SideProject（BrewPing 曾发此处）。账号被标记为 application account，页面提示"需验证你是真人"，发布被拦。英文文案已备好（ENGLISH_ASSETS.md），待本人验证后发布；规则页同样被限制拦截，发布前需本人复核 subreddit 规则。 |
