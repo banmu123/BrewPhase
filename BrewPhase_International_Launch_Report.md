@@ -28,13 +28,14 @@
 
 ## 1. 已完成的平台
 
-### 1.1 Product Hunt — Draft Ready（草稿已保存，未 launch）
+### 1.1 Product Hunt — Scheduled（已排期发布）
 - 账号：zk Chen（@zk_chen，个人 Maker 账号，已登录）
-- 草稿地址：https://www.producthunt.com/posts/brewphase/edit
-- 产品页预览：https://www.producthunt.com/products/brewphase?launch=brewphase
-- 已完成：Name=BrewPhase；Tagline="A quiet, local-first home for coffee, notes and ideas"；Description；**Logo**；**4 张真实截图**（Studio / Coffee / Records / Canvas）；**Maker Comment**（讲述为何开发、为何 local-first、数据所有权、可选 AI）；定价=Free；身份=I made this。
-- 状态：Not scheduled / Launched 0 —— 按要求**只存草稿**，未设 launch 日期、未购买 upvotes、未制造互动。
-- 待本人：确定 launch 日期并正式发布。
+- 产品页：https://www.producthunt.com/products/brewphase?launch=brewphase
+- 编辑页：https://www.producthunt.com/posts/brewphase/edit
+- 已完成：Name=BrewPhase；Tagline="A quiet, local-first home for coffee, notes and ideas"；Description；**Logo**；**4 张真实截图**（Studio / Coffee / Records / Canvas）；**Maker Comment**（2.0 三空间版本，讲述为何开发、为何 local-first、数据所有权、可选 AI）；定价=Free；身份=I made this。**7 项必填全部完成。**
+- 发布状态：**已排期 2026-12-22 12:01am PT**（避开周末、选周二；PH 展示一整天）。账号后台确认 Scheduled：Not scheduled=0 / Scheduled=1。日期可随时改。
+- 未购买 upvotes / ads，未制造虚假互动。
+- 待本人：launch 当天用 Launch Day dashboard 回复评论、在社交渠道分享真实链接（不索取 upvotes）。
 
 ### 1.2 DevHunt — Submitted（已提交，免费永久 Listing）
 - 账号：John Rush（已登录）
@@ -72,7 +73,7 @@
 ## 4. BrewPing 历史渠道复刻情况
 
 从浏览器历史记录中确认 BrewPing 此前实际使用的海外推广渠道：
-- **Product Hunt** ✅ 已复刻（BrewPhase 草稿）
+- **Product Hunt** ✅ 已复刻（BrewPhase 已排期 Dec 22）
 - **DevHunt** ✅ 已复刻（免费队列）
 - **Origin Tech** ⏸ 已填表，待本人邮箱提交
 - **Reddit**（r/SideProject 实发帖）⏸ 文案已备，待本人真人验证后发布
@@ -96,7 +97,7 @@
 ## 6. 已公开发布的页面 / 审核中的页面
 
 - **已公开（Listing 已生效）**：https://devhunt.org/tool/brewphase （免费队列，nofollow）
-- **草稿（未公开 launch）**：https://www.producthunt.com/posts/brewphase/edit
+- **已排期（Dec 22，未到 launch 日）**：https://www.producthunt.com/products/brewphase?launch=brewphase
 - **审核中**：无（Origin Tech 尚未提交）
 - **反向链接（backlink）**：DevHunt 为 **nofollow**，不传递 SEO 权重；升级为 dofollow DR 71 需付费，未购买。其余平台尚未发布，暂无反向链接。
 
@@ -117,7 +118,7 @@
 ## 8. 后续推广建议
 
 1. **优先解锁本人卡点**：完成 Reddit 真人验证、提供 Origin Tech 邮箱、登录 HN / LaunchNest / Uneed / Peerlist。这些是零成本高价值的曝光，卡点都在账号验证。
-2. **Product Hunt 正式 launch**：草稿已完整，选一个合适日期（建议避开大厂发布日），launch 当天本人在线回复评论；不买互动。
+2. **Product Hunt launch 日**：已排期 Dec 22 12:01am PT；当天用 Launch Day dashboard 在线回复评论、分享真实链接，不买互动、不索取 upvotes。日期可随时改。
 3. **DevHunt 免费前移**：用本人 X / LinkedIn 发帖并回填链接，可免费前移 1000+ 位。
 4. **内容型曝光**：以本地优先 + 数据所有权 + 可选授权 AI 网关为技术叙事，投 Show HN 和 r/SideProject；BrewPhase 的 MCP gateway（无 TCP listener、无 SQL、无 delete tool）是真实且能吸引开发者的点。
 5. **官网增强**：commitbrew.com 的 BrewPhase 板块目前定位是"coffee journal"，若要突出 Personal Workspace / PKM / AI Collaboration，建议本人更新官网文案（属修改生产网站核心配置，需授权）。
@@ -128,7 +129,8 @@
 
 ## 9. 需要本人明确授权 / 操作的事项汇总
 
-- [ ] Product Hunt：确定 launch 日期并正式发布
+- [x] Product Hunt：已排期 Dec 22 12:01am PT（已完成，日期可改）
+- [ ] Product Hunt：launch 当天在线回复评论、分享真实链接
 - [ ] Origin Tech：提供联系邮箱（免费提交，Turnstile 已过）
 - [ ] Reddit：完成"验证你是真人"，复核 r/SideProject 规则后发布
 - [ ] Hacker News / LaunchNest / Uneed / Peerlist：登录对应账号（或用 Google 登录）后完成免费提交
