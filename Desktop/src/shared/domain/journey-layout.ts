@@ -299,3 +299,58 @@ export function journeyLaneLayout(
       JOURNEY_LANE_TOP_PAD + businessSpan + groupGap + index * JOURNEY_LANE_ROW
   }
 }
+
+// ── 自由拖动后的走线避让：竖道不溢出托盘、横段/竖段不穿卡 ──
+
+export type JourneyLaneRect = { x: number; y: number; width: number; height: number }
+
+function intersectsLane(a: JourneyLaneRect, x: number, y: number): boolean {
+  return x >= a.x && x <= a.x + a.width && y >= a.y && y <= a.y + a.height
+}
+
+/**
+ * 换行回环的横平段 y：从候选（源卡片底边下方）开始，若与任何**中间卡片**
+ * 相交则逐层下移，直到腾空或抵达底部通道顶（ceiling）。
+ *
+ * 旧实现 laneY = 源卡片底边 + 行距——卡片被自由拖动后，"本行下方"往往正是
+ * 别的卡片，回环横段直接从卡片身上穿过去，关系无从辨认。卡托盘四向扩张后
+ * 通道顶（laneBase）始终在所有卡片之下，所以下移总有一个腾空落点。
+ */
+export function journeyWrapLaneY(
+  candidate: number,
+  blockers: ReadonlyArray<JourneyLaneRect>,
+  ceiling: number,
+  step = 16
+): number {
+  let y = candidate
+  for (let guard = 0; guard < 64; guard += 1) {
+    if (y >= ceiling) return ceiling
+    const hit = blockers.some((card) => intersectsLane(card, card.x + card.width / 2, y))
+    if (!hit) return y
+    y += step
+  }
+  return ceiling
+}
+
+/**
+ * 相邻折线的竖直段 x：在 [x1, x2] 区间内找一个**不与任何卡片相交**的 x。
+ * 旧实现固定取中点——卡片自由拖动后中点常落在别的卡片身上。
+ * 候选顺序：中点 → 两侧向内扫（步长 12）→ 都不行则返回中点（至少比确定穿卡好）。
+ */
+export function journeyVerticalSlot(
+  x1: number,
+  x2: number,
+  blockers: ReadonlyArray<JourneyLaneRect>,
+  probeY: number
+): number {
+  const lo = Math.min(x1, x2)
+  const hi = Math.max(x1, x2)
+  const mid = (lo + hi) / 2
+  const blocked = (x: number) => blockers.some((card) => intersectsLane(card, x, probeY))
+  if (!blocked(mid)) return mid
+  for (let d = 12; lo + d < hi - d; d += 12) {
+    if (!blocked(mid - d)) return mid - d
+    if (!blocked(mid + d)) return mid + d
+  }
+  return mid
+}

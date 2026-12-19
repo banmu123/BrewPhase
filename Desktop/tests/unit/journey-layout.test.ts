@@ -6,6 +6,9 @@ import {
   journeyGroupBox,
   journeyGroupRect,
   journeyLaneLayout,
+  journeyVerticalSlot,
+  journeyWrapLaneY,
+  type JourneyLaneRect,
   layoutJourneyEvents,
   type JourneyLayoutEdge,
   type JourneyLayoutEvent
@@ -325,5 +328,47 @@ describe('journeyLaneLayout（底部通道分层）', () => {
     expect(lane.linkLaneOffset(0)).toBe(14)
     expect(lane.linkLaneOffset(1)).toBe(26)
     expect(lane.reserve).toBe(14 + 24 + 12)
+  })
+})
+
+describe('journeyWrapLaneY（回环横段避卡）', () => {
+  const card = (x: number, y: number): JourneyLaneRect => ({ x, y, width: 264, height: 160 })
+  it('候选位无卡片时直接采用（贴近源卡片下方）', () => {
+    const y = journeyWrapLaneY(200, [card(1000, 0)], 600)
+    expect(y).toBe(200)
+  })
+  it('候选位落在中间卡片身上时逐层下移到腾空', () => {
+    // 卡片占 y 100~260；碰撞探测点取卡片中心 x → 188 起逐层 +16 到 268 腾空
+    const y = journeyWrapLaneY(188, [card(50, 100)], 600)
+    expect(y).toBe(268)
+  })
+  it('连续多张卡片时逐层跳过所有遮挡', () => {
+    const y = journeyWrapLaneY(100, [card(50, 100), card(50, 280)], 900)
+    // 步长 16：…244 → 260（撞卡1 底边界）→ 276（两卡之间空隙）腾空返回
+    expect(y).toBe(276)
+  })
+  it('避让到达通道顶（ceiling）就停，不会无限下移', () => {
+    const y = journeyWrapLaneY(100, [card(50, 100), card(50, 300), card(50, 500)], 460)
+    // 276 落在 260~280 的空隙，未到 ceiling 就已腾空
+    expect(y).toBe(276)
+    // 空隙全被堵死时才顶到 ceiling：一张从 90 一直盖过 460 的高卡片
+    const tight = journeyWrapLaneY(100, [{ x: 50, y: 90, width: 264, height: 480 }], 460)
+    expect(tight).toBe(460)
+  })
+})
+
+describe('journeyVerticalSlot（折线竖段找空隙）', () => {
+  const card = (x: number, y: number): JourneyLaneRect => ({ x, y, width: 264, height: 160 })
+  it('中点无遮挡时取中点', () => {
+    expect(journeyVerticalSlot(0, 800, [card(1000, 0)], 80)).toBe(400)
+  })
+  it('中点被卡片挡住时在区间内找最近空隙', () => {
+    // 区间 [0,800] 中点 400 落在卡片 (300~564)；380 左侧最近空隙 → 288
+    const x = journeyVerticalSlot(0, 800, [card(300, 0)], 80)
+    expect(x).toBeLessThan(300)
+  })
+  it('两端卡片自身不算遮挡（起点终点必须可达）', () => {
+    // 竖段 x 贴着端点卡片边是常态：中点空旷即可
+    expect(journeyVerticalSlot(0, 200, [card(-264, 0)], 80)).toBe(100)
   })
 })

@@ -9,7 +9,9 @@ import {
   JOURNEY_MIN_BOX_WIDTH,
   eventLocalToCanvasAbsolute,
   journeyGroupBox,
-  journeyLaneLayout
+  journeyLaneLayout,
+  journeyVerticalSlot,
+  journeyWrapLaneY
 } from '@shared/domain/journey-layout'
 import { parseJourneyDetail } from '@shared/contracts'
 import { useI18n } from '../../i18n'
@@ -525,8 +527,8 @@ export function JourneyGroupShape(props: Props) {
             listening={false}
           />
 
-          {renderSequenceFlow(journey, locals, colors)}
-          {renderBusinessEdges(journey, locals, isAdjacent, colors, edgeLabelOf, laneBase, laneLayout.businessLaneOffset)}
+          {renderSequenceFlow(journey, locals, colors, boxX, laneBase)}
+          {renderBusinessEdges(journey, locals, isAdjacent, colors, edgeLabelOf, laneBase, laneLayout.businessLaneOffset, boxX, boxX + boxW)}
           {renderRecordLinks(props, locals, { originX, originY, boxRight: boxX + boxW, colors, laneBase, linkLaneOffset: laneLayout.linkLaneOffset }, linkLabelOf)}
 
           {locals.map(({ event, rect }) => (
@@ -1006,16 +1008,23 @@ type LocalEvent = { event: CanvasJourney['events'][number]; rect: LocalRect }
 function renderSequenceFlow(
   journey: CanvasJourney,
   locals: LocalEvent[],
-  colors: ThemeColors
+  colors: ThemeColors,
+  boxX: number,
+  laneCeiling: number
 ) {
   const nodes: ReactNode[] = []
+  /** 折线/回环横段的卡片避让候选：除这条线两端卡片外的全部事件卡。 */
+  const wrapBlockersOf = (fromIdx: number, toIdx: number) =>
+    locals
+      .map((item) => item.rect)
+      .filter((_, index) => index !== fromIdx && index !== toIdx)
+      .map((rect) => ({ x: rect.x, y: rect.y, width: rect.w, height: rect.h }))
   /*
-   * 换行回环防叠：多条回环共用盒左缘竖道、"卡片底边+28"的 laneY 在卡片被
-   * 自由拖动后可能重合——线压线看不出来。这里逐条分配：竖道 x 排开、
-   * laneY 单调递增（仍尽量贴近本行卡片下方）。
+   * 换行回环防叠：多条回环的竖道沿**托盘左缘内侧**排开（盒随卡片四向扩张，
+   * 竖道必须跟着盒缘走——旧实现钉在世界原点附近，色块右移后竖道被甩到色块
+   * 外面）；横平段 laneY 从候选位逐层下移避开中间卡片。
    */
   let wrapSlot = 0
-  let lastWrapLaneY = -Infinity
   for (let i = 0; i + 1 < locals.length; i += 1) {
     const from = locals[i].rect
     const to = locals[i + 1].rect
@@ -1024,14 +1033,19 @@ function renderSequenceFlow(
     const x2 = to.x
     const y2 = to.y + to.h / 2
 
-    // 换行了（下一个事件回到最左列）：不能直接连——那会横穿整行。
-    // 改走「本行下方空隙 → 左侧留白 → 进入下一个事件的左边」，
-    // 两段都在节点之外，永远不会压住内容。
+    // 换行了（下一个事件在当前事件左侧）：不能直接连——那会横穿整行。
+    // 改走「源卡片下方 → 托盘左缘内侧竖道 → 进入下一个事件的左边」。
     if (x2 <= x1) {
       const slot = wrapSlot++
-      const laneY = Math.max(from.y + from.h + JOURNEY_GAP_Y / 2, lastWrapLaneY + 14)
-      lastWrapLaneY = laneY
-      const marginX = -PAD + 8 + slot * 8
+      const blockers = wrapBlockersOf(i, i + 1).filter(
+        (card) => card.x + card.width > boxX + 8 + slot * 8
+      )
+      const laneY = journeyWrapLaneY(
+        Math.max(from.y + from.h + JOURNEY_GAP_Y / 2, y2 + JOURNEY_GAP_Y / 2),
+        blockers,
+        laneCeiling
+      )
+      const marginX = boxX + 8 + slot * 8
       nodes.push(
         <Connector
           key={`seq-${journey.placement.id}-${i}`}
@@ -1055,10 +1069,13 @@ function renderSequenceFlow(
       continue
     }
 
+    // 同行相邻：中点折线，竖直段若与别的卡片相交则在区间内找空隙。
+    const blockers = wrapBlockersOf(i, i + 1)
+    const slotX = journeyVerticalSlot(x1, x2, blockers, Math.min(y1, y2) + 20)
     const points =
       Math.abs(y1 - y2) < 1
         ? [x1, y1, x2, y2]
-        : [x1, y1, x1 + (x2 - x1) / 2, y1, x1 + (x2 - x1) / 2, y2, x2, y2]
+        : [x1, y1, slotX, y1, slotX, y2, x2, y2]
     nodes.push(
       <Connector
         key={`seq-${journey.placement.id}-${i}`}
@@ -1088,7 +1105,10 @@ function renderBusinessEdges(
   labelOf: (type: string) => string,
   laneBase: number,
   /** 通道层位分配（业务边层段），与跨记录线分层互不重叠。 */
-  laneOffset: (index: number) => number
+  laneOffset: (index: number) => number,
+  /** 托盘左/右缘（局部坐标）：竖道 clamp 在盒内，不随卡片布局漂出色块。 */
+  boxLeft: number,
+  boxRight: number
 ) {
   const byId = new Map(locals.map((item) => [item.event.id, item]))
   const nodes: ReactNode[] = []
@@ -1102,27 +1122,31 @@ function renderBusinessEdges(
     let arrow: { x: number; y: number; dir: 'left' | 'right' | 'up' | 'down' }
 
     if (isAdjacent(edge.from_event_id, edge.to_event_id)) {
-      // 同行带内相邻：列间隙里走最短路径，一眼看出「紧接上一步」。
+      // 行带内相邻：中点折线，竖直段若与别的卡片相交则在区间内找空隙。
       const x1 = from.rect.x
       const y1 = from.rect.y + from.rect.h / 2
       const x2 = to.rect.x + to.rect.w
       const y2 = to.rect.y + to.rect.h / 2
-      const midX = (x1 + x2) / 2
+      const blockers = locals
+        .filter((item) => item.event.id !== edge.from_event_id && item.event.id !== edge.to_event_id)
+        .map((item) => ({ x: item.rect.x, y: item.rect.y, width: item.rect.w, height: item.rect.h }))
+      const midX = journeyVerticalSlot(x1, x2, blockers, Math.min(y1, y2) + 20)
       points = Math.abs(y1 - y2) < 1 ? [x1, y1, x2, y2] : [x1, y1, midX, y1, midX, y2, x2, y2]
       arrow = { x: x2, y: y2, dir: 'left' }
     } else {
       /*
-       * 跨列 / 跨行带：竖直段只落在**列间隙**，横平段只落在**底部通道**。
-       * 两条路都在节点之外，因此无论中间隔着几行几列都不会穿过别人。
-       * 方向仍是 from → to（新 → 旧），不为视觉便利颠倒语义。
+       * 跨列 / 跨行带：竖直段落在**列间隙或托盘边缘内侧**，横平段只落在
+       * **底部通道**。竖道 clamp 在托盘内——旧实现卡片自由拖动后竖道可以
+       * 漂到色块外面（用户看到的"线溢出色块"）。方向仍是 from → to（新 → 旧）。
        */
       const fromRight = to.rect.x > from.rect.x
-      const exitX = fromRight
-        ? from.rect.x + from.rect.w + JOURNEY_GAP_X / 2
-        : from.rect.x - JOURNEY_GAP_X / 2
-      const enterX = fromRight
-        ? to.rect.x - JOURNEY_GAP_X / 2
-        : to.rect.x + to.rect.w + JOURNEY_GAP_X / 2
+      const clampX = (x: number) => Math.min(Math.max(x, boxLeft + 8), boxRight - 8)
+      const exitX = clampX(
+        fromRight ? from.rect.x + from.rect.w + JOURNEY_GAP_X / 2 : from.rect.x - JOURNEY_GAP_X / 2
+      )
+      const enterX = clampX(
+        fromRight ? to.rect.x - JOURNEY_GAP_X / 2 : to.rect.x + to.rect.w + JOURNEY_GAP_X / 2
+      )
       const laneY = laneBase + laneOffset(index)
       points = [
         fromRight ? from.rect.x + from.rect.w : from.rect.x,
