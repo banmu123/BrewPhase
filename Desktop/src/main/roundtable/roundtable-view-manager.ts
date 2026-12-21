@@ -54,6 +54,12 @@ export class RoundtableViewManager {
   private rects = new Map<string, PanelRect>()
   /** 工作空间是否应当可见（overlay 打开或 detached）。 */
   private visible = false
+  /**
+   * 浮层遮挡守卫：标题栏的下拉浮层（如「添加网页」）展开时会落进
+   * canvas 区域，而原生 view 永远在 DOM 之上、z-index 无法盖过它——
+   * 浮层会被网页卡片盖住。浮层打开期间临时隐藏原生 view，关闭后恢复。
+   */
+  private popoverGuarded = false
 
   constructor(private readonly params: RoundtableViewManagerParams) {}
 
@@ -106,12 +112,22 @@ export class RoundtableViewManager {
     return this.visible
   }
 
+  /**
+   * 浮层遮挡守卫：true = 临时隐藏全部原生 view（浮层展开期间），
+   * false = 按工作空间可见性恢复。DOM 浮层无法盖住原生层，只能让原生层让开。
+   */
+  setPopoverGuard(active: boolean): void {
+    if (this.popoverGuarded === active) return
+    this.popoverGuarded = active
+    this.applyVisibility()
+  }
+
   /** 全部托管视图按可见性收敛（隐藏 = 保父容器与 rect，只为再次打开时秒回）。 */
   private applyVisibility(): void {
     for (const tabId of this.hosted.keys()) {
       const view = this.params.getView(tabId)
       if (!view) continue
-      view.setVisible(this.visible)
+      view.setVisible(this.visible && !this.popoverGuarded)
     }
   }
 
@@ -151,7 +167,8 @@ export class RoundtableViewManager {
       const x = Math.min(Math.max(0, Math.round(rect.x)), maxX)
       const y = Math.min(Math.max(0, Math.round(rect.y)), maxY)
       view.setBounds({ x, y, width, height })
-      if (this.visible) view.setVisible(true)
+      // 浮层守卫期间 rects 变化也不得把 view 重新显示出来（否则浮层又被盖住）。
+      if (this.visible && !this.popoverGuarded) view.setVisible(true)
     }
   }
 

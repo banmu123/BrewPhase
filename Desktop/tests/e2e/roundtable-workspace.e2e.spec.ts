@@ -423,3 +423,32 @@ test('防重叠：把面板拖到另一个面板正中，落点被推到最近�
     rmWithRetry(dataDir, { recursive: true, force: true })
   }
 })
+
+test('添加网页浮层展开时原生 view 让开，关闭后恢复可见', async () => {
+  test.setTimeout(80_000)
+  const { app, page, dataDir } = await launch()
+  try {
+    await enterWorkspace(page)
+    const firstTab = await addWebViaWorkspace(page, `${fixture.url('/popover')}`)
+    const mainId = await mainWindowId(app)
+    await expectRoundtableViewsAlive(app, { tabIds: [firstTab], hostWindowId: mainId })
+
+    // 打开「添加网页」浮层：DOM 浮层无法盖过原生层，守卫必须让原生 view 隐藏。
+    await page.locator('.rt-workspace__add > button').first().click()
+    await expect(page.locator('.rt-workspace__add-pop')).toBeVisible()
+    await expect
+      .poll(async () => {
+        const views = await readViews(app)
+        return views.filter((v) => v.tabId === firstTab).every((v) => v.visible === false)
+      }, { timeout: 10_000 })
+      .toBe(true)
+
+    // 再次点击「添加网页」关闭浮层：守卫解除，原生 view 恢复可见。
+    await page.locator('.rt-workspace__add > button').first().click()
+    await expect(page.locator('.rt-workspace__add-pop')).toHaveCount(0)
+    await expectRoundtableViewsAlive(app, { tabIds: [firstTab], hostWindowId: mainId })
+  } finally {
+    await app.close()
+    rmWithRetry(dataDir, { recursive: true, force: true })
+  }
+})

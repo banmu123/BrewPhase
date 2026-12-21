@@ -1000,6 +1000,14 @@ export function registerIpc(params: {
     return null
   })
 
+  // 标题栏浮层（添加网页）展开时临时隐藏原生 view：原生层永远在 DOM 之上，
+  // DOM 浮层无法用 z-index 盖过它，只能让原生层暂时让开；关闭后按可见性恢复。
+  handle(IPC.roundtablePopoverGuard, (input) => {
+    const { active } = input as { active: boolean }
+    roundtableViews.setPopoverGuard(Boolean(active))
+    return null
+  })
+
   // 圆桌内直接新建网页：创建真实 WebCard（park 到卡片架）→ join →
   // 布局给默认位。同一平台允许多张卡；URL 走既有浏览器安全校验。
   handle(IPC.roundtableAddWeb, (input) => {

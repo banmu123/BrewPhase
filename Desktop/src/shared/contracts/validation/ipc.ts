@@ -289,6 +289,8 @@ export const IPC = {
   roundtableLayoutWorkspaceSize: 'roundtable-layout:workspace-size',
   roundtableLayoutActive: 'roundtable-layout:active',
   roundtablePanelBounds: 'roundtable-layout:panel-bounds',
+  /** 标题栏浮层（添加网页）展开时临时隐藏原生 view，避免 DOM 浮层被原生层盖住。 */
+  roundtablePopoverGuard: 'roundtable:popover-guard',
   roundtableAddWeb: 'roundtable:add-web',
   roundtableLayoutRebind: 'roundtable-layout:rebind',
   // Phase 4.2：真实 WebCard 驱动的圆桌问答。tabId 是参与者身份，主进程
@@ -616,6 +618,7 @@ export const ipcRequestSchemas = {
       )
       .max(24)
   }),
+  [IPC.roundtablePopoverGuard]: z.object({ active: z.boolean() }),
   [IPC.roundtableAddWeb]: z.object({ url: z.string().min(1).max(2048) }),
   [IPC.roundtableLayoutRebind]: z.object({
     oldTabId: z.string().min(1).max(64),
