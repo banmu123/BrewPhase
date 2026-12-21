@@ -27,6 +27,7 @@ import type {
   AIRoundtableParticipantStatus,
   AIRoundtableTaskSnapshot
 } from './roundtable-ai'
+import type { RelaySnapshot, RelayStartInput } from './roundtable-relay'
 import type { RoundtableLayoutSnapshot } from '../roundtable'
 import type {
   RemoteCancelResult,
@@ -127,6 +128,7 @@ export * from './personal-direction'
 export * from './agents'
 export * from './ai-chat'
 export * from './roundtable-ai'
+export * from './roundtable-relay'
 export * from './data-location'
 export * from './update'
 export * from './local-workspace'
@@ -541,6 +543,13 @@ export interface RendererApi {
     describe: (tabIds: string[]) => Promise<AIRoundtableParticipantStatus[]>
     /** 广播当前任务快照（无任务时是 null）；两个圆桌窗口都收到。 */
     onChanged: (listener: (snapshot: AIRoundtableTaskSnapshot | null) => void) => () => void
+  }
+  /** GPT ↔ Claude 交叉互答（第一阶段固定 GPT → Claude → GPT 三轮）。 */
+  roundtableRelay: {
+    start: (input: RelayStartInput) => Promise<RelaySnapshot>
+    cancel: () => Promise<void>
+    last: () => Promise<RelaySnapshot | null>
+    onChanged: (listener: (snapshot: RelaySnapshot | null) => void) => () => void
   }
   /** AI Agent 自动配置：检测 → 预览 → 用户确认后写入。 */
   agents: {

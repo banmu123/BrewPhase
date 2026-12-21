@@ -16,6 +16,7 @@ import { useRoundtableAIStore } from './roundtable-ai-store'
 import { useRoundtableLayoutStore } from './roundtable-layout-store'
 import { useRoundtableStore } from './roundtable-store'
 import { WEB_CARD_MIME } from './WebCardShelf'
+import { RoundtableRelayBar } from './RoundtableRelayBar'
 
 /**
  * AI 圆桌。
@@ -122,6 +123,8 @@ function DockedRoundtable() {
         </button>
       </header>
       <RoundtableBody participants={participants} />
+      {/* 交叉互答最小交互条：回答只在上方两张真实网页里出现，这里不重复展示。 */}
+      <RoundtableRelayBar />
     </div>
   )
 }

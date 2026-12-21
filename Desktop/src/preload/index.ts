@@ -14,6 +14,7 @@ import {
   type RoundtableSnapshot
 } from '../shared/roundtable'
 import { ROUNDTABLE_AI_TASK_CHANGED_CHANNEL } from '../shared/contracts/roundtable-ai'
+import { ROUNDTABLE_RELAY_CHANGED_CHANNEL } from '../shared/contracts/roundtable-relay'
 import { ACCOUNT_CHANGED_CHANNEL } from '../shared/contracts/account'
 import { UPDATE_CHANGED_CHANNEL, type UpdateState } from '../shared/contracts/update'
 import { REMOTE_CHANNELS, type RemoteStatus } from '../shared/contracts/remote'
@@ -156,6 +157,17 @@ const api: RendererApi = {
       const wrapped = (_event: unknown, payload: unknown) => listener(payload as never)
       ipcRenderer.on(ROUNDTABLE_AI_TASK_CHANGED_CHANNEL, wrapped)
       return () => ipcRenderer.removeListener(ROUNDTABLE_AI_TASK_CHANGED_CHANNEL, wrapped)
+    }
+  },
+  // GPT ↔ Claude 交叉互答（固定三轮）。进度广播到两个圆桌窗口。
+  roundtableRelay: {
+    start: (input) => invoke(IPC.roundtableRelayStart, input),
+    cancel: () => invoke(IPC.roundtableRelayCancel),
+    last: () => invoke(IPC.roundtableRelayLast),
+    onChanged: (listener) => {
+      const wrapped = (_event: unknown, payload: unknown) => listener(payload as never)
+      ipcRenderer.on(ROUNDTABLE_RELAY_CHANGED_CHANNEL, wrapped)
+      return () => ipcRenderer.removeListener(ROUNDTABLE_RELAY_CHANGED_CHANNEL, wrapped)
     }
   },
   // 圆桌自由布局工作空间：布局唯一状态在主进程；渲染层

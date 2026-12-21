@@ -123,12 +123,17 @@ function __bpTypeInto(el, text) {
     range.collapse(false)
     sel.removeAllRanges()
     sel.addRange(range)
-    if (document.execCommand('insertText', false, text)) return true
+    // execCommand 返回 true 不代表文本真的写对了：长文本 / 含尖括号的转发
+    // 消息在部分 contenteditable 上会被多写入字符。校验归一化后一致才算成功，
+    // 否则落到下面的 textContent 兜底——写入校验失败比发出上一轮问题更糟。
+    if (document.execCommand('insertText', false, text)) {
+      if (__bpNormalize(__bpInputText(el)) === __bpNormalize(text)) return true
+    }
   } catch (e) {}
   try {
     el.textContent = text
     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }))
-    return true
+    return __bpNormalize(__bpInputText(el)) === __bpNormalize(text)
   } catch (e) { return false }
 }
 function __bpClickFirst(cands) {

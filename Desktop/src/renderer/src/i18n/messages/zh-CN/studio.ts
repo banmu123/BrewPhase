@@ -133,6 +133,13 @@ export const studio = {
     dragHint: '拖出 BrewPhase 窗口外松手，圆桌独立成窗口',
     dragBackHint: '拖回主窗口的圆桌位松手即归位'
   },
+  /** GPT ↔ Claude 交叉互答：最小交互条，回答只在真实网页里看。 */
+  relay: {
+    placeholder: '输入一个问题，让 GPT 与 Claude 互相回应…',
+    start: '开始互答',
+    stop: '停止后续传递',
+    step: (current: number, total: number) => `互答进行中 · 第 ${current}/${total} 步（回答直接显示在各自网页中）`
+  },
   coffee: {
     overline: 'COFFEE / SHELF',
     hint: '像书架上的包装袋，一层一层收着。',

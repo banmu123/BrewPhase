@@ -14,6 +14,22 @@ import { pollUntilAnswerStable, probeWithRetry, type EngineTuning } from './auto
 import { isTerminalTaskState, type AIChatTaskState, type PageProbe } from './automation/types'
 
 /**
+ * 单轮执行的取消控制（跨模型 relay 用它串行取消，不依赖 roundtable 单任务记录）。
+ * 与 runParticipant 内部的 run.cancelled 同一语义：驱动轮询循环退出。
+ */
+export type TurnControl = { isCancelled(): boolean }
+
+/** 单轮执行结果：与 AIRoundtableTaskResult 同语义，但供调度服务直接消费。 */
+export type TurnOutcome = {
+  tabId: string
+  platformId: string
+  displayName: string
+  state: AIChatTaskState
+  content: string
+  note: string
+}
+
+/**
  * 圆桌的参与者执行服务：**真实 WebCard 驱动**的多平台并行问答。
  *
  * 与遗留 Multi-AI（ai-chat-service + AgentPageManager）的根本区别：
@@ -207,11 +223,11 @@ export class ParticipantService {
     }
 
     // 能力筛选：主进程按实时 URL 识别——普通资料 / 未适配 / 已销毁的页面不参与。
-    const capable: Array<{ run: ParticipantRun; context: AIWebCardContext }> = []
+    const capable: ParticipantRun[] = []
     const skipped: string[] = []
     for (const tabId of [...new Set(input.participantTabIds)]) {
       const matched = this.matchParticipant(tabId)
-      if (matched) capable.push(matched)
+      if (matched) capable.push(matched.run)
       else skipped.push(tabId)
     }
     if (capable.length === 0) {
@@ -219,7 +235,7 @@ export class ParticipantService {
     }
 
     // 问题先行落库（与遗留路径同一纪律）：中途崩溃，这轮问题也在库里。
-    const conversationId = this.createConversation(input.prompt, capable.map((item) => item.run.platformId))
+    const conversationId = this.createConversation(input.prompt, capable.map((item) => item.platformId))
     this.currentConversationId = conversationId
 
     const record: ParticipantTaskRecord = {
@@ -228,16 +244,16 @@ export class ParticipantService {
       createdAt: Date.now(),
       runs: new Map()
     }
-    for (const item of capable) {
-      item.run.state = 'checking'
-      record.runs.set(item.run.tabId, item.run)
+    for (const run of capable) {
+      run.state = 'checking'
+      record.runs.set(run.tabId, run)
     }
     this.current = record
     this.persisted = new Set()
     this.notify(this.snapshotOf(record))
 
     // 参与者之间没有先后：全部同时推进，谁失败谁自己负责。
-    await Promise.allSettled(capable.map((item) => this.runParticipant(record, item.run, item.context)))
+    await Promise.allSettled(capable.map((run) => this.runParticipant(record, run)))
     this.persistTaskResults(record)
     this.notify(this.snapshotOf(record))
     return { conversationId, snapshot: this.snapshotOf(record) }
@@ -269,50 +285,56 @@ export class ParticipantService {
 
   // MARK: - 单参与者执行
 
-  private async runParticipant(record: ParticipantTaskRecord, run: ParticipantRun, context: AIWebCardContext): Promise<void> {
+  private async runParticipant(record: ParticipantTaskRecord, run: ParticipantRun): Promise<void> {
+    const outcome = await this.performTurn(run, record.prompt, { isCancelled: () => run.cancelled })
+    this.apply(record, run, outcome.state, outcome.content, outcome.note)
+  }
+
+  /**
+   * 单轮网页执行的**唯一实现**：probe → submit → poll，所有安全边界都在这里。
+   * 并行问答（runParticipant）与跨模型 relay（executeTurn）共用它，绝不复制
+   * 出第二套网页自动化逻辑。每一步都重新解析 tabId / URL，取消由 control 驱动。
+   */
+  private async performTurn(run: ParticipantRun, prompt: string, control: TurnControl): Promise<TurnOutcome> {
+    const outcome = (state: AIChatTaskState, content = '', note = ''): TurnOutcome => ({
+      tabId: run.tabId,
+      platformId: run.platformId,
+      displayName: run.displayName,
+      state,
+      content,
+      note
+    })
     try {
       // checking：登录没登录、输入框能不能用。每一步都重新解析——
       // 页面随时可能被用户关掉或导航走。
-      const probe = await this.probeForTask(run, context)
-      if (run.cancelled) {
-        this.apply(record, run, 'cancelled')
-        return
-      }
+      const probe = await probeWithRetry(
+        {
+          isCancelled: control.isCancelled,
+          readProbe: async () => await run.adapter.probe(this.requireContext(run))
+        },
+        this.params.tuning
+      )
+      if (control.isCancelled()) return outcome('cancelled')
       if (!probe.loggedIn) {
-        if (probe.reason === 'login_page') {
-          this.apply(record, run, 'login_required', '', 'login required')
-        } else {
-          this.apply(record, run, 'unsupported_page', '', probe.reason || 'input not found')
-        }
-        return
+        return probe.reason === 'login_page'
+          ? outcome('login_required', '', 'login required')
+          : outcome('unsupported_page', '', probe.reason || 'input not found')
       }
       if (!probe.inputReady && !probe.generating) {
-        this.apply(record, run, 'unsupported_page', '', 'composer not ready')
-        return
+        return outcome('unsupported_page', '', 'composer not ready')
       }
 
       // sending：写入并提交，拿回答基线（基线在 Adapter 内部、点击前统计）。
-      if (run.cancelled) {
-        this.apply(record, run, 'cancelled')
-        return
-      }
-      this.apply(record, run, 'sending')
+      if (control.isCancelled()) return outcome('cancelled')
       const live = this.requireContext(run)
-      const submit = await run.adapter.submit(live, record.prompt)
-      if (!submit.ok) {
-        this.apply(record, run, 'failed', '', submit.reason || 'submit failed')
-        return
-      }
-      if (run.cancelled) {
-        this.apply(record, run, 'cancelled')
-        return
-      }
+      const submit = await run.adapter.submit(live, prompt)
+      if (!submit.ok) return outcome('failed', '', submit.reason || 'submit failed')
+      if (control.isCancelled()) return outcome('cancelled')
 
       // generating：轮询到「停止按钮消失 + 文本稳定 + 序号晚于基线」。
-      this.apply(record, run, 'generating')
-      const outcome = await pollUntilAnswerStable(
+      const polled = await pollUntilAnswerStable(
         {
-          isCancelled: () => run.cancelled,
+          isCancelled: control.isCancelled,
           currentURL: () => this.requireContext(run).url,
           ownsURL: (url) => run.adapter.matches(url),
           readProbe: async () => await run.adapter.poll(this.requireContext(run))
@@ -320,22 +342,29 @@ export class ParticipantService {
         submit.baseline,
         this.params.tuning
       )
-      this.apply(record, run, outcome.state, outcome.content, outcome.note)
+      return outcome(polled.state, polled.content, polled.note)
     } catch (error) {
       // 页面销毁 / 导航中 / 进程崩溃：只算这一位参与者的事。
-      this.apply(record, run, 'failed', '', String(error instanceof Error ? error.message : error))
+      return outcome('failed', '', String(error instanceof Error ? error.message : error))
     }
   }
 
-  /** 任务用探测：完整重试（SPA 挂载可能很慢），未登录页是确定性结论。 */
-  private async probeForTask(run: ParticipantRun, context: AIWebCardContext): Promise<PageProbe> {
-    return probeWithRetry(
-      {
-        isCancelled: () => run.cancelled,
-        readProbe: async () => await run.adapter.probe(this.requireContext(run))
-      },
-      this.params.tuning
-    )
+  /**
+   * 跨模型 relay 的单轮调用：把 tabId 指向的真实网页当成一次独立问答执行。
+   * 与 ask() 的区别：只驱动指定一张卡、prompt 由调度服务给出（用于转发上一位
+   * 模型的回答），不走并行任务记录、不写 conversation —— 由调度服务负责编排
+   * 与落库。安全边界（成员校验 / 实时 URL 平台校验 / 每步重新解析 / 取消）与
+   * 并行问答完全共用 performTurn。
+   */
+  async executeTurn(tabId: string, prompt: string, control: TurnControl = { isCancelled: () => false }): Promise<TurnOutcome> {
+    if (!this.params.isParticipant(tabId)) {
+      throw new Error(`not a roundtable participant: ${tabId}`)
+    }
+    const matched = this.matchParticipant(tabId)
+    if (!matched) {
+      throw new Error(`not an adaptable AI page: ${tabId}`)
+    }
+    return this.performTurn(matched.run, prompt, control)
   }
 
   /** describe 用的轻探测：少量重试，失败也只是「状态未知」，不炸 UI。 */

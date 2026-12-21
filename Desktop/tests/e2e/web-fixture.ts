@@ -18,6 +18,8 @@ export type WebFixture = {
 export type AIFixture = {
   /** 形如 `127.0.0.1:<port>`——BREWPHASE_AI_TEST_HOST 接缝要的就是这个。 */
   host: string
+  /** 每次经真实 Adapter 写入并提交的 prompt（按平台），供交叉互答验收消息准确性。 */
+  prompts: (platform: 'chatgpt' | 'claude') => string[]
   close: () => Promise<void>
 }
 
@@ -104,6 +106,7 @@ function __bpFixtureSend() {
   var input = document.getElementById('prompt-textarea')
   var text = (input.innerText || '').trim()
   window.__lastPrompt = text
+  fetch('/__record?platform=chatgpt&text=' + encodeURIComponent(text))
   var stop = document.createElement('button')
   stop.setAttribute('data-testid', 'stop-button')
   document.body.appendChild(stop)
@@ -141,6 +144,7 @@ function __bpFixtureSend() {
   var input = document.querySelector('.ProseMirror')
   var text = (input.innerText || '').trim()
   window.__lastPrompt = text
+  fetch('/__record?platform=claude&text=' + encodeURIComponent(text))
   var stream = document.getElementById('stream')
   stream.setAttribute('data-is-streaming', 'true')
   // 刻意比 ChatGPT 夹具慢得多：先完成者先显示、取消同步都要这个时间窗。
@@ -155,10 +159,19 @@ function __bpFixtureSend() {
 </script></body></html>`
 
 export async function startAIFixture(): Promise<AIFixture> {
+  const recorded = { chatgpt: [] as string[], claude: [] as string[] }
   const server: Server = createServer((request, response) => {
     const parsed = new URL(request.url ?? '/', 'http://fixture.local')
     const path = parsed.pathname
     const mode = parsed.searchParams.get('mode')
+    if (path === '/__record') {
+      const platform = parsed.searchParams.get('platform')
+      const text = parsed.searchParams.get('text') ?? ''
+      if (platform === 'chatgpt' || platform === 'claude') recorded[platform].push(text)
+      response.writeHead(204)
+      response.end()
+      return
+    }
     response.setHeader('content-type', 'text/html; charset=utf-8')
     if (path.startsWith('/chatgpt')) response.end(mode === 'login' ? GPT_LOGIN_PAGE : GPT_PAGE)
     else if (path.startsWith('/claude')) response.end(mode === 'login' ? GPT_LOGIN_PAGE : CLAUDE_PAGE)
@@ -168,6 +181,7 @@ export async function startAIFixture(): Promise<AIFixture> {
   const port = (server.address() as { port: number }).port
   return {
     host: `127.0.0.1:${port}`,
+    prompts: (platform) => [...recorded[platform]],
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve())

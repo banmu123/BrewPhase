@@ -15,6 +15,7 @@ import {
   useRoundtableStore
 } from '../features/studio/roundtable-store'
 import { subscribeRoundtableAI, useRoundtableAIStore } from '../features/studio/roundtable-ai-store'
+import { subscribeRoundtableRelay, useRoundtableRelayStore } from '../features/studio/roundtable-relay-store'
 import {
   subscribeRoundtableLayout,
   useRoundtableLayoutStore
@@ -104,6 +105,9 @@ export function App() {
     // 圆桌的 Multi-AI 任务状态：同一份广播，两个窗口同态。
     const unsubscribeAI = subscribeRoundtableAI()
     void useRoundtableAIStore.getState().hydrate()
+    // GPT ↔ Claude 互答进度：同一份广播，两个窗口同态。
+    const unsubscribeRelay = subscribeRoundtableRelay()
+    void useRoundtableRelayStore.getState().hydrate()
     // 圆桌自由布局：同一份广播，两个窗口同态。
     const unsubscribeLayout = subscribeRoundtableLayout()
     void useRoundtableLayoutStore.getState().hydrate()
@@ -113,6 +117,7 @@ export function App() {
       unsubscribeRoundtable()
       unsubscribeDragFrames()
       unsubscribeAI()
+      unsubscribeRelay()
       unsubscribeLayout()
     }
   }, [])

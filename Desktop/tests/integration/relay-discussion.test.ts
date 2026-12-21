@@ -1,0 +1,316 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { openDatabase, type DatabaseHandle } from '../../src/main/database/client'
+import { aiConversations } from '../../src/main/database/schema'
+import { selectMessages } from '../../src/main/database/repositories/ai-conversations'
+import { ParticipantService, type ParticipantPageResolver } from '../../src/main/ai-chat/participant-service'
+import { AIAdapterRegistry, platformMatcher } from '../../src/main/ai-chat/adapters/registry'
+import type { AIPlatformAdapter, AIWebCardContext } from '../../src/main/ai-chat/adapters/types'
+import { RoundtableDiscussionService } from '../../src/main/roundtable/roundtable-discussion-service'
+import type { RelaySnapshot } from '@shared/contracts/roundtable-relay'
+
+/**
+ * GPT → Claude → GPT 交叉互答链路测试（真实 ParticipantService + 假 Adapter）。
+ *
+ * 这里验证的是**调度与消息准确性**：三轮串行、每轮 prompt 内容、回答不串台、
+ * 不重复发送、失败即停、取消、落库。网页脚本由 E2E 夹具页在真实 Chromium 里
+ * 验证（见 roundtable-relay.e2e.spec.ts）——本测试不冒充真实平台验收。
+ */
+
+type FakePage = {
+  tabId: string
+  platformId: 'chatgpt' | 'claude'
+  url: string
+  loggedIn: boolean
+  inputReady: boolean
+  submitOk: boolean
+  submitFails: number
+  destroyed: boolean
+  navigatedAway: boolean
+  /** 预设的每一轮回答（按提交次数取）。 */
+  answers: string[]
+  seq: number
+  generating: boolean
+}
+
+class RelayWorld {
+  pages = new Map<string, FakePage>()
+  /** 每次真实写入编辑器的 prompt，按 tabId 分列。 */
+  prompts = new Map<string, string[]>()
+  isMember = (tabId: string): boolean => this.pages.has(tabId) && !this.pages.get(tabId)!.destroyed
+
+  resolver: ParticipantPageResolver = {
+    resolve: (tabId) => {
+      const page = this.pages.get(tabId)
+      if (!page || page.destroyed) return null
+      return { tabId, webContents: page as unknown as Electron.WebContents, url: page.url, title: page.platformId }
+    }
+  }
+
+  addPage(page: FakePage): void {
+    this.pages.set(page.tabId, page)
+    this.prompts.set(page.tabId, [])
+  }
+
+  submitted(tabId: string): string[] {
+    return this.prompts.get(tabId) ?? []
+  }
+
+  adapter(platformId: 'chatgpt' | 'claude', host: string): AIPlatformAdapter {
+    const world = this
+    return {
+      id: platformId,
+      displayName: platformId.toUpperCase(),
+      allowedHosts: [host],
+      homeURL: `https://${host}/`,
+      matches: (url) => platformMatcher(platformId, [host])(url),
+      async probe(context) {
+        const page = world.pages.get(context.tabId)
+        if (!page) throw new Error('tab closed')
+        return {
+          loggedIn: page.loggedIn,
+          reason: page.loggedIn ? '' : 'login_page',
+          inputReady: page.inputReady,
+          generating: false,
+          answer: '',
+          answerSeq: 0
+        }
+      },
+      async submit(context, prompt) {
+        const page = world.pages.get(context.tabId)
+        if (!page) throw new Error('tab closed')
+        if (page.submitFails > 0) {
+          page.submitFails -= 1
+          return { ok: false, reason: 'input_write_failed', baseline: 0 }
+        }
+        if (!page.submitOk) return { ok: false, reason: 'send_button_not_found', baseline: 0 }
+        world.prompts.get(context.tabId)!.push(prompt)
+        // 基线 = 当前序号；下一轮 poll 返回更新的序号才算新回答。
+        return { ok: true, reason: '', baseline: page.seq }
+      },
+      async poll(context) {
+        const page = world.pages.get(context.tabId)
+        if (!page) throw new Error('tab closed')
+        if (page.destroyed || page.navigatedAway) throw new Error('tab closed')
+        const submissions = world.prompts.get(context.tabId)!.length
+        const idx = Math.min(submissions - 1, page.answers.length - 1)
+        page.seq += 1
+        return {
+          generating: page.generating,
+          answer: page.answers[idx] ?? '',
+          answerSeq: page.seq
+        }
+      }
+    }
+  }
+
+  registry(): AIAdapterRegistry {
+    const registry = new AIAdapterRegistry()
+    registry.register({
+      id: 'chatgpt',
+      displayName: 'ChatGPT',
+      matches: platformMatcher('chatgpt', ['gpt.test']),
+      adapter: this.adapter('chatgpt', 'gpt.test')
+    })
+    registry.register({
+      id: 'claude',
+      displayName: 'Claude',
+      matches: platformMatcher('claude', ['claude.test']),
+      adapter: this.adapter('claude', 'claude.test')
+    })
+    return registry
+  }
+}
+
+function page(tabId: string, platformId: 'chatgpt' | 'claude', answers: string[]): FakePage {
+  return {
+    tabId,
+    platformId,
+    url: platformId === 'chatgpt' ? 'https://gpt.test/' : 'https://claude.test/',
+    loggedIn: true,
+    inputReady: true,
+    submitOk: true,
+    submitFails: 0,
+    destroyed: false,
+    navigatedAway: false,
+    answers,
+    seq: 0,
+    generating: false
+  }
+}
+
+let dir: string
+let handle: DatabaseHandle
+let world: RelayWorld
+let service: RoundtableDiscussionService
+let broadcasts: RelaySnapshot[]
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'bp-relay-'))
+  handle = openDatabase(join(dir, 'brewphase.db'))
+  world = new RelayWorld()
+  broadcasts = []
+  const participant = new ParticipantService({
+    db: handle.db,
+    resolver: world.resolver,
+    isParticipant: (tabId) => world.isMember(tabId),
+    registry: world.registry(),
+    broadcast: () => undefined,
+    tuning: { pollIntervalMs: 1, probeAttempts: 1, probeRetryMs: 1, timeoutMs: 1_500 },
+    describeProbe: { attempts: 1, retryMs: 1 }
+  })
+  service = new RoundtableDiscussionService({
+    db: handle.db,
+    participant,
+    broadcast: (_channel, snapshot) => {
+      if (snapshot) broadcasts.push(snapshot)
+    }
+  })
+})
+
+afterEach(() => {
+  handle.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+async function startHello(): Promise<RelaySnapshot> {
+  world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+  world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+  return service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+}
+
+describe('GPT → Claude → GPT 调度', () => {
+  it('完整三轮：两个 tabId 各自收到正确 prompt，回答不串台', async () => {
+    const snapshot = await startHello()
+    expect(snapshot.status).toBe('completed')
+    expect(snapshot.turns.map((t) => t.index)).toEqual([1, 2, 3])
+
+    // GPT 收到两条：原始问题 + 含 Claude 反馈的修订请求。
+    const gptPrompts = world.submitted('gpt-1')
+    expect(gptPrompts).toHaveLength(2)
+    expect(gptPrompts[0]).toBe('原始问题')
+    expect(gptPrompts[1]).toContain('GPT-FIRST')
+    expect(gptPrompts[1]).toContain('CLAUDE-REPLY')
+    expect(gptPrompts[1]).toContain('<CLAUDE_RESPONSE>')
+
+    // Claude 只收到一条：含 GPT 首答的回应请求。
+    const claudePrompts = world.submitted('claude-1')
+    expect(claudePrompts).toHaveLength(1)
+    expect(claudePrompts[0]).toContain('GPT-FIRST')
+    expect(claudePrompts[0]).toContain('<GPT_RESPONSE>')
+    expect(claudePrompts[0]).not.toContain('GPT-FINAL')
+  })
+
+  it('落库：一条用户问题 + 三条按序 assistant 回答（provider 区分）', async () => {
+    const snapshot = await startHello()
+    const messages = selectMessages(handle.db, snapshot.conversationId!)
+    expect(messages).toHaveLength(4)
+    expect(messages[0]).toMatchObject({ role: 'user', provider: 'user', content: '原始问题' })
+    expect(messages[1]).toMatchObject({ provider: 'chatgpt', content: 'GPT-FIRST' })
+    expect(messages[2]).toMatchObject({ provider: 'claude', content: 'CLAUDE-REPLY' })
+    expect(messages[3]).toMatchObject({ provider: 'chatgpt', content: 'GPT-FINAL' })
+    const conversations = handle.db.select().from(aiConversations).all()
+    expect(conversations).toHaveLength(1)
+    expect(conversations[0]).toMatchObject({ prompt: '原始问题', providers: 'chatgpt,claude' })
+  })
+
+  it('每轮广播进度，但不广播回答正文', async () => {
+    await startHello()
+    expect(broadcasts.length).toBeGreaterThan(0)
+    for (const snapshot of broadcasts) {
+      for (const turn of snapshot.turns) {
+        expect(turn).not.toHaveProperty('content')
+      }
+    }
+  })
+
+  it('GPT 未登录：明确失败，Claude 不发消息', async () => {
+    const gpt = page('gpt-1', 'chatgpt', ['X'])
+    gpt.loggedIn = false
+    world.addPage(gpt)
+    world.addPage(page('claude-1', 'claude', ['Y']))
+    await expect(
+      service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    ).rejects.toThrow(/GPT card/)
+    expect(world.submitted('gpt-1')).toHaveLength(0)
+    expect(world.submitted('claude-1')).toHaveLength(0)
+  })
+
+  it('Claude 未登录：GPT 首答已完成，但不再发第三轮', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['Y'])
+    claude.loggedIn = false
+    world.addPage(claude)
+    await expect(
+      service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    ).rejects.toThrow(/Claude card/)
+    expect(world.submitted('gpt-1')).toHaveLength(0)
+    expect(world.submitted('claude-1')).toHaveLength(0)
+  })
+
+  it('Claude 写入失败：终止，不把 GPT 首答当 Claude 回答继续', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['Y'])
+    claude.submitFails = 1
+    world.addPage(claude)
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+  })
+
+  it('页面关闭（导航离场）：终止后续轮', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.navigatedAway = true
+    world.addPage(claude)
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+  })
+
+  it('用户中途停止：不再发送下一条消息', async () => {
+    const gpt = page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL'])
+    gpt.generating = true // 让第一轮停在轮询里，给 cancel 留窗口
+    world.addPage(gpt)
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const run = service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    // 等第一轮进入 sending 后取消。
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    service.cancel()
+    const snapshot = await run
+    expect(snapshot.status).toBe('cancelled')
+    expect(world.submitted('claude-1')).toHaveLength(0)
+  })
+
+  it('忙时重复开始：明确报错，不开第二场', async () => {
+    const gpt = page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL'])
+    gpt.generating = true
+    world.addPage(gpt)
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const run = service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    await expect(
+      service.start({ prompt: '再问一次', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    ).rejects.toThrow(/still running/)
+    service.cancel()
+    await run
+  })
+
+  it('回答过长导致转发超限：明确失败，不静默截断', async () => {
+    const huge = '长'.repeat(4_000)
+    world.addPage(page('gpt-1', 'chatgpt', [huge, 'GPT-FINAL']))
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.error).toMatch(/too long to relay without truncation/)
+    expect(world.submitted('claude-1')).toHaveLength(0)
+  })
+
+  it('两张卡是同一 tabId：拒绝开始', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['X']))
+    await expect(
+      service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'gpt-1' })
+    ).rejects.toThrow(/two different web cards/)
+  })
+})
