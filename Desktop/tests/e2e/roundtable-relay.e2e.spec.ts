@@ -79,9 +79,9 @@ async function dragCardToRoundtable(page: Page, tabId: string): Promise<void> {
   }, tabId)
 }
 
-async function setupTwoCards(page: Page): Promise<void> {
+async function setupTwoCards(page: Page, claudePath = '/claude'): Promise<void> {
   const { tabId: gpt } = await addCard(page, `http://${ai.host}/chatgpt`)
-  const { tabId: claude } = await addCard(page, `http://${ai.host}/claude`)
+  const { tabId: claude } = await addCard(page, `http://${ai.host}${claudePath}`)
   await page.locator('.roundtable').evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await dragCardToRoundtable(page, gpt)
   await dragCardToRoundtable(page, claude)
@@ -95,6 +95,10 @@ test('完整链路：GPT → Claude → GPT，三轮消息准确传递，网页�
   try {
     await setupTwoCards(page)
 
+    // fixture 跨测试共享，取本轮开始时的计数做相对断言。
+    const gptBefore = ai.prompts('chatgpt').length
+    const claudeBefore = ai.prompts('claude').length
+
     const question = '交叉互答的验收问题'
     await page.locator('.relay-bar__input').fill(question)
     await page.locator('.relay-bar__start').click()
@@ -102,7 +106,7 @@ test('完整链路：GPT → Claude → GPT，三轮消息准确传递，网页�
     // 进度条出现；以夹具实际收到的消息数作为三轮完成的可靠信号。
     await expect(page.locator('.relay-bar__status')).toBeVisible({ timeout: 15_000 })
     await expect.poll(
-      () => ai.prompts('chatgpt').length === 2 && ai.prompts('claude').length === 1,
+      () => ai.prompts('chatgpt').length === gptBefore + 2 && ai.prompts('claude').length === claudeBefore + 1,
       { timeout: 60_000 }
     ).toBe(true)
     await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 15_000 })
@@ -110,8 +114,8 @@ test('完整链路：GPT → Claude → GPT，三轮消息准确传递，网页�
     await expect(page.locator('.roundtable__answers')).toHaveCount(0) // 不新增讨论抽屉
 
     // 三步消息准确性（夹具页经 /__record 上报真实收到的文本）。
-    const gptPrompts = ai.prompts('chatgpt')
-    const claudePrompts = ai.prompts('claude')
+    const gptPrompts = ai.prompts('chatgpt').slice(gptBefore)
+    const claudePrompts = ai.prompts('claude').slice(claudeBefore)
     expect(gptPrompts).toHaveLength(2)
     expect(claudePrompts).toHaveLength(1)
 
@@ -134,11 +138,39 @@ test('完整链路：GPT → Claude → GPT，三轮消息准确传递，网页�
   }
 })
 
+test('Claude 回答节点结构变化：明确报读取失败，不把历史当新回答，也不进第三轮', async () => {
+  test.setTimeout(120_000)
+  const { app, page, dataDir } = await launch()
+  try {
+    // broken-answer 模式：Claude 发出消息后产生回答，但节点用陌生 class，
+    // Adapter 读不到 → 必须报「读取失败」，而不是把 GPT 首答当 Claude 回答。
+    await setupTwoCards(page, '/claude?mode=broken-answer')
+
+    // fixture 跨测试共享，取本轮开始时的计数做相对断言。
+    const gptBefore = ai.prompts('chatgpt').length
+    const claudeBefore = ai.prompts('claude').length
+
+    await page.locator('.relay-bar__input').fill('节点结构变化测试')
+    await page.locator('.relay-bar__start').click()
+
+    // Claude 确实收到了 GPT 的转发消息（发送链路正常）。
+    await expect.poll(() => ai.prompts('claude').length, { timeout: 60_000 }).toBe(claudeBefore + 1)
+    // 第二轮失败后整场终止；不再有第三轮 GPT 消息。
+    await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 60_000 })
+    await expect(page.locator('.relay-bar__status')).toHaveAttribute('data-error', 'true', { timeout: 15_000 })
+    expect(ai.prompts('chatgpt')).toHaveLength(gptBefore + 1)
+  } finally {
+    await app.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('停止后续传递：中途停止后不再向另一个模型发消息', async () => {
   test.setTimeout(120_000)
   const { app, page, dataDir } = await launch()
   try {
     await setupTwoCards(page)
+    const claudeBefore = ai.prompts('claude').length
     await page.locator('.relay-bar__input').fill('停止测试')
     await page.locator('.relay-bar__start').click()
     // 一旦出现停止按钮就点掉（第一轮 GPT 0.3s 出答案，窗口很短——用_claude 阶段更慢的 4s 更好）。
@@ -146,8 +178,8 @@ test('停止后续传递：中途停止后不再向另一个模型发消息', as
     await page.locator('.relay-bar__stop').click()
     await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 15_000 }) // 停止后不再 busy
     // 停止后 Claude 不应收到任何消息（若在第一轮前停）或第三轮不再发。
-    const claudePrompts = ai.prompts('claude')
-    expect(claudePrompts.length).toBeLessThanOrEqual(1)
+    // fixture 跨测试共享，用相对增量断言。
+    expect(ai.prompts('claude').length - claudeBefore).toBeLessThanOrEqual(1)
   } finally {
     await app.close()
     rmSync(dataDir, { recursive: true, force: true })

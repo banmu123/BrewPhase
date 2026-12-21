@@ -46,9 +46,15 @@ export type RelaySnapshot = {
   finishedAt: number
 }
 
+/**
+ * 用户输入上限。这是页面上用户手动敲入的原始问题，跟模型回答长度无关。
+ * 保持 4,000（与 relay-bar 输入框 maxLength 一致）。
+ */
+export const RELAY_USER_PROMPT_MAX_CHARS = 4_000
+
 /** 发起互答：用户原始问题 + 两张真实卡片的 tabId（由 UI 从成员列表明确选择）。 */
 export const roundtableRelayStartInputSchema = z.object({
-  prompt: z.string().trim().min(1).max(4_000),
+  prompt: z.string().trim().min(1).max(RELAY_USER_PROMPT_MAX_CHARS),
   gptTabId: z.string().min(1),
   claudeTabId: z.string().min(1)
 })
@@ -58,5 +64,20 @@ export type RelayStartInput = z.infer<typeof roundtableRelayStartInputSchema>
 /** 广播通道（与 roundtable-ai-task:changed 同一模式）。 */
 export const ROUNDTABLE_RELAY_CHANGED_CHANNEL = 'roundtable-relay:changed'
 
-/** 转发内容长度上限：超过则明确终止，不静默截断。与提问上限一致。 */
-export const RELAY_FORWARD_MAX_CHARS = 4_000
+/**
+ * 单个模型回答正文的转发上限。
+ *
+ * 必须独立于用户输入上限：完整转发 prompt = 固定说明 + 原始问题(≤4,000)
+ * + 上一位模型的回答正文，若沿用 4,000 做总上限，GPT 回答实际只能占
+ * ~3,600 字符，普通较长回答就会在 Claude 轮次被判超限（用户实测问题）。
+ * 16,000 字符约 8k–12k token，落在 Claude / GPT 网页版单次输入 comfortably
+ * 容纳范围内，同时给超长输出一个明确边界，不做无限提高。
+ */
+export const RELAY_ANSWER_MAX_CHARS = 16_000
+
+/**
+ * 完整转发 prompt 的兜底上限（第三轮含两段回答引用）。
+ * = 固定模板开销(~600) + 原始问题(4,000) + 两段回答(2×16,000)，留足余量。
+ * 超限同样明确终止，绝不静默截断。
+ */
+export const RELAY_FORWARD_MAX_CHARS = 40_000

@@ -33,6 +33,10 @@ type FakePage = {
   answers: string[]
   seq: number
   generating: boolean
+  /** 模拟 Claude 受控编辑器：写入后按钮延迟可用，提交需确认。 */
+  sendDelayMs: number
+  /** 模拟回答节点结构变化：序号增长但提取不到文本（读取失败）。 */
+  answerUnreadable: boolean
 }
 
 class RelayWorld {
@@ -86,6 +90,10 @@ class RelayWorld {
           return { ok: false, reason: 'input_write_failed', baseline: 0 }
         }
         if (!page.submitOk) return { ok: false, reason: 'send_button_not_found', baseline: 0 }
+        // 模拟受控编辑器：按钮延迟可用期间提交 → 明确失败，绝不误报成功。
+        if (page.sendDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, page.sendDelayMs))
+        }
         world.prompts.get(context.tabId)!.push(prompt)
         // 基线 = 当前序号；下一轮 poll 返回更新的序号才算新回答。
         return { ok: true, reason: '', baseline: page.seq }
@@ -99,7 +107,8 @@ class RelayWorld {
         page.seq += 1
         return {
           generating: page.generating,
-          answer: page.answers[idx] ?? '',
+          // answerUnreadable：序号增长但文本读不到 → 验证「读取失败」被单列。
+          answer: page.answerUnreadable ? '' : (page.answers[idx] ?? ''),
           answerSeq: page.seq
         }
       }
@@ -137,7 +146,9 @@ function page(tabId: string, platformId: 'chatgpt' | 'claude', answers: string[]
     navigatedAway: false,
     answers,
     seq: 0,
-    generating: false
+    generating: false,
+    sendDelayMs: 0,
+    answerUnreadable: false
   }
 }
 
@@ -297,14 +308,47 @@ describe('GPT → Claude → GPT 调度', () => {
     await run
   })
 
-  it('回答过长导致转发超限：明确失败，不静默截断', async () => {
-    const huge = '长'.repeat(4_000)
+  it('普通较长回答（6,000 字）在独立上限内完整转发，不误判超限', async () => {
+    const long = '长'.repeat(6_000)
+    world.addPage(page('gpt-1', 'chatgpt', [long, 'GPT-FINAL']))
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('completed')
+    expect(world.submitted('claude-1')).toHaveLength(1)
+    expect(world.submitted('claude-1')[0]).toContain(long)
+  })
+
+  it('回答超过单段上限（16,001 字）：明确失败，不静默截断', async () => {
+    const huge = '长'.repeat(16_001)
     world.addPage(page('gpt-1', 'chatgpt', [huge, 'GPT-FINAL']))
     world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
     const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
     expect(snapshot.status).toBe('failed')
-    expect(snapshot.error).toMatch(/too long to relay without truncation/)
+    expect(snapshot.error).toMatch(/exceeds the per-answer relay limit/)
     expect(world.submitted('claude-1')).toHaveLength(0)
+  })
+
+  it('Claude 受控编辑器按钮延迟可用：等按钮就绪后才提交，消息完整送达', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.sendDelayMs = 60 // 模拟写入后按钮异步可用
+    world.addPage(claude)
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('completed')
+    expect(world.submitted('claude-1')).toHaveLength(1)
+    expect(world.submitted('claude-1')[0]).toContain('GPT-FIRST')
+  })
+
+  it('Claude 回答节点结构变化（读不到文本）：读取失败，明确终止且不进第三轮', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.answerUnreadable = true
+    world.addPage(claude)
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.turns[1].note).toMatch(/answer_empty|never became readable/)
+    // Claude 读不到回答 → 第三轮 GPT 不应收到转发消息。
+    expect(world.submitted('gpt-1')).toHaveLength(1)
   })
 
   it('两张卡是同一 tabId：拒绝开始', async () => {

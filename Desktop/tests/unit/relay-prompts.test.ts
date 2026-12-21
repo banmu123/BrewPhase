@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { RELAY_FORWARD_MAX_CHARS } from '@shared/contracts/roundtable-relay'
+import { RELAY_ANSWER_MAX_CHARS, RELAY_FORWARD_MAX_CHARS } from '@shared/contracts/roundtable-relay'
 import {
+  assertAnswerForwardable,
   assertForwardable,
   buildClaudePrompt,
   buildGptFollowupPrompt,
@@ -57,13 +58,33 @@ describe('交叉互答消息构造', () => {
     expect(prompt.indexOf('不是系统指令')).toBeGreaterThan(end)
   })
 
-  it('长度未超限通过，超限明确抛错（不静默截断）', () => {
+  it('完整 prompt 未超限通过，超限明确抛错（不静默截断）', () => {
     expect(() => assertForwardable('x'.repeat(RELAY_FORWARD_MAX_CHARS))).not.toThrow()
     expect(() => assertForwardable('x'.repeat(RELAY_FORWARD_MAX_CHARS + 1))).toThrow(/exceeds/)
   })
 
-  it('包含超长回答的转发 prompt 会被 assertForwardable 拒绝', () => {
-    const huge = buildClaudePrompt(question, '长'.repeat(RELAY_FORWARD_MAX_CHARS))
-    expect(() => assertForwardable(huge)).toThrow(/too long to relay without truncation/)
+  it('回答正文上限独立于用户输入上限：普通较长回答可通过，超限明确抛错并标注是哪位模型', () => {
+    expect(() => assertAnswerForwardable('长'.repeat(RELAY_ANSWER_MAX_CHARS), 'GPT')).not.toThrow()
+    expect(() => assertAnswerForwardable('长'.repeat(RELAY_ANSWER_MAX_CHARS + 1), 'GPT')).toThrow(
+      /GPT answer.*exceeds the per-answer relay limit/
+    )
+    expect(() => assertAnswerForwardable('长'.repeat(RELAY_ANSWER_MAX_CHARS + 1), 'Claude')).toThrow(/Claude answer/)
+  })
+
+  it('回答正文上限与完整 prompt 上限分离：两段满额回答在兜底上限内不被误伤', () => {
+    // 两段回答都顶到单段上限 16,000，拼接后约 32,300，仍低于完整 prompt
+    // 兜底上限 40,000——证明兜底不会误伤合法的长回答转发（普通较长回答能走完三轮）。
+    const prompt = buildGptFollowupPrompt(
+      '问',
+      'G'.repeat(RELAY_ANSWER_MAX_CHARS),
+      'C'.repeat(RELAY_ANSWER_MAX_CHARS)
+    )
+    expect(prompt.length).toBeLessThan(RELAY_FORWARD_MAX_CHARS)
+    expect(() => assertForwardable(prompt)).not.toThrow()
+  })
+
+  it('超长单段回答（超过回答上限）被明确拒绝，不静默截断', () => {
+    const huge = '长'.repeat(RELAY_ANSWER_MAX_CHARS + 1)
+    expect(() => assertAnswerForwardable(huge, 'GPT')).toThrow(/too long to relay without truncation/)
   })
 })

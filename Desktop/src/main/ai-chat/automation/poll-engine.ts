@@ -83,6 +83,24 @@ export async function pollUntilAnswerStable(
   let lastAnswer = ''
   let stableRounds = 0
   let emptyRounds = 0
+  // 诊断记账：超时时据此区分三种失败，而不是一律报 timeout。
+  // A 没收到消息：从未出现新回答序号，也未见生成中；
+  // B 读取失败：出现过新回答 / 生成中，但始终提取不到文本；
+  // C 完成检测失败：生成中一直不结束（停止按钮选择器失效或真的没结束）。
+  let everNewAnswer = false
+  let everGenerating = false
+  let everNonEmptyAnswer = false
+  let lastGenerating = false
+  /**
+   * 见过生成中、随后生成结束，但没有任何新回答节点/文本——读取失败的候选信号。
+   *
+   * 注意：真实 Claude 发送后会从 /new 导航到 /chat/<id>，导航期间回答节点尚未
+   * 渲染，停止按钮却可能先出现又消失。若仅凭这个窗口就判失败会把正常的慢加载
+   * 误杀。因此这里要求「更长的稳定空窗 + 期间完全没有新节点或文本」才算读取失败，
+   * 宽限期显著长于原来的 4 轮（约 3.6s），给页面导航与节点渲染留足时间。
+   */
+  let postGenerationEmptyRounds = 0
+  const POST_GENERATION_EMPTY_GRACE = 12 // 12 × 900ms ≈ 11s 的稳定空窗才判读取失败
 
   while (Date.now() < deadline) {
     if (hooks.isCancelled()) {
@@ -104,6 +122,10 @@ export async function pollUntilAnswerStable(
     }
 
     const isNewAnswer = probe.answerSeq > baseline
+    if (isNewAnswer) everNewAnswer = true
+    if (probe.generating) everGenerating = true
+    if (probe.answer.length > 0) everNonEmptyAnswer = true
+    lastGenerating = probe.generating
     if (isNewAnswer && !probe.generating && probe.answer.length > 0) {
       if (probe.answer === lastAnswer) {
         stableRounds += 1
@@ -127,13 +149,41 @@ export async function pollUntilAnswerStable(
       if (isNewAnswer && probe.answer.length > 0) lastAnswer = probe.answer
     }
 
+    // 生成中→生成结束，但既没有新回答节点、也读不到文本：读取失败的候选信号。
+    // 这里刻意保守：必须持续足够长的稳定空窗（覆盖页面导航 + 节点渲染），
+    // 且期间 URL 仍归本平台、没有任何新节点或文本，才判失败。避免把正常的慢
+    // 加载 / 页面跳转误杀成「读取失败」。
+    if (everGenerating && !probe.generating && !isNewAnswer && probe.answer.length === 0) {
+      postGenerationEmptyRounds += 1
+      if (postGenerationEmptyRounds >= POST_GENERATION_EMPTY_GRACE) {
+        return {
+          state: 'failed',
+          content: '',
+          note: 'no readable answer after generation ended (the page may have changed or the reply failed)'
+        }
+      }
+    } else {
+      postGenerationEmptyRounds = 0
+    }
+
     await sleep(pollIntervalMs)
   }
 
+  // 三类失败给出可区分的原因，便于用户/日志判断是没发到、读不到、还是停不下来。
+  let diagnosis: string
+  if (!everNewAnswer && !everGenerating) {
+    diagnosis = 'no new answer observed (message may not have been delivered)'
+  } else if ((everNewAnswer || everGenerating) && !everNonEmptyAnswer) {
+    diagnosis = 'answer text never became readable (layout may have changed)'
+  } else if (lastGenerating) {
+    diagnosis = 'generation never ended (stop indicator may have changed)'
+  } else {
+    diagnosis = 'answer never stabilized'
+  }
   return {
     state: 'timeout',
     content: lastAnswer,
-    note: `no stable completion within ${Math.round(timeoutMs / 1000)}s`
+    note: `no stable completion within ${Math.round(timeoutMs / 1000)}s: ${diagnosis}`
   }
 }
 

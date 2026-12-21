@@ -106,6 +106,18 @@ function __bpPick(cands) {
 function __bpText(el) {
   return (el && el.innerText ? el.innerText : '').trim()
 }
+/**
+ * 从回答节点里读取「正文」：优先取语义化的富文本容器（Claude 的
+ * [data-cds="Prose"]、通用 .prose/.standard-markdown），避免把 "Claude 已回复："、
+ * 操作按钮、时间戳等 UI 噪声一起转发给下一个模型。取不到时退回节点 innerText。
+ */
+function __bpAnswerText(el) {
+  if (!el) return ''
+  var body = el.querySelector('[data-cds="Prose"], .standard-markdown, .prose, [data-reply-words="true"]')
+  var text = body && body.innerText ? body.innerText : ''
+  if (text.trim()) return text.trim()
+  return __bpText(el)
+}
 function __bpInputText(el) {
   if (!el) return ''
   if (typeof el.value === 'string') return el.value
@@ -147,6 +159,45 @@ function __bpClickFirst(cands) {
     } catch (e) {}
   }
   return false
+}
+/** 元素是否真的可交互：可见 + 未 disabled + 未 aria-disabled + 未被样式屏蔽。 */
+function __bpSendReady(el) {
+  if (!el) return false
+  if (el.disabled) return false
+  if ((el.getAttribute('aria-disabled') || '').toLowerCase() === 'true') return false
+  if (el.getAttribute('aria-hidden') === 'true') return false
+  var r = el.getBoundingClientRect()
+  if (r.width <= 0 || r.height <= 0) return false
+  try {
+    var s = window.getComputedStyle(el)
+    if (s.visibility === 'hidden' || s.display === 'none' || s.pointerEvents === 'none') return false
+  } catch (e) {}
+  return true
+}
+/** 只点击真正可用的发送按钮——点到 disabled 按钮等于没发，不能算成功。 */
+function __bpClickEnabled(cands) {
+  for (const sel of cands) {
+    try {
+      const list = document.querySelectorAll(sel)
+      for (const el of list) {
+        if (__bpSendReady(el)) { el.click(); return true }
+      }
+    } catch (e) {}
+  }
+  return false
+}
+/** 发送失败诊断：把页面上可见按钮的线索带进错误信息，便于定位真实选择器。 */
+function __bpButtonHints() {
+  return [...document.querySelectorAll('button, [role="button"]')]
+    .map(function (b) {
+      return {
+        a: b.getAttribute('aria-label'),
+        t: b.getAttribute('data-testid'),
+        d: !!(b.disabled || (b.getAttribute('aria-disabled') || '').toLowerCase() === 'true')
+      }
+    })
+    .filter(function (x) { return x.a || x.t })
+    .slice(0, 12)
 }
 `
 

@@ -1,4 +1,4 @@
-import { RELAY_FORWARD_MAX_CHARS } from '../../shared/contracts/roundtable-relay'
+import { RELAY_ANSWER_MAX_CHARS, RELAY_FORWARD_MAX_CHARS } from '../../shared/contracts/roundtable-relay'
 
 /**
  * 交叉互答的转发消息构造（纯函数，单测覆盖）。
@@ -67,8 +67,25 @@ export function buildGptFollowupPrompt(question: string, gptFirstAnswer: string,
 }
 
 /**
- * 转发前检查长度：超限必须明确终止（由调用方报错给用户），不静默截断。
+ * 检查被转发的回答正文长度：超限必须明确终止（由调用方报错给用户），不静默截断。
  * 截断会破坏定界标签与引用完整性，也可能让模型读到半句话。
+ *
+ * 单独检查回答正文（而非只看拼接后的 prompt）的意义：把「用户问题太长」
+ * 与「模型回答太长」分开定位，错误信息能直接告诉用户是哪一段超限。
+ */
+export function assertAnswerForwardable(answer: string, label: string): void {
+  if (answer.length > RELAY_ANSWER_MAX_CHARS) {
+    throw new Error(
+      `${label} answer is ${answer.length} chars, exceeds the per-answer relay limit of ${RELAY_ANSWER_MAX_CHARS}; ` +
+        'the answer is too long to relay without truncation'
+    )
+  }
+}
+
+/**
+ * 完整转发 prompt 的兜底检查（含固定说明与全部引用段）。
+ * 回答正文自身已由 assertAnswerForwardable 约束，这里防止模板/问题叠加后
+ * 仍产出超长输入；同样明确终止，不静默截断。
  */
 export function assertForwardable(prompt: string): void {
   if (prompt.length > RELAY_FORWARD_MAX_CHARS) {

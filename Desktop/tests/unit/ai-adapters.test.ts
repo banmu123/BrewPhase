@@ -67,8 +67,11 @@ describe('submitScript 的提交时序', () => {
     it(`${name}：回答基线在点击发送之前统计`, () => {
       const script = adapter.submitScript('问题')
       const baselineAt = script.indexOf('const baseline')
-      // HELPERS 里也有 __bpClickFirst 的定义；提交脚本里的**调用**是最后一次出现。
-      const clickAt = script.lastIndexOf('__bpClickFirst(')
+      // HELPERS 里有点击函数的定义；提交脚本里的**调用**是最后一次出现。
+      // ChatGPT 用 __bpClickFirst，Claude 用带 disabled 判断的 __bpClickEnabled。
+      const clickFirstAt = script.lastIndexOf('__bpClickFirst(')
+      const clickEnabledAt = script.lastIndexOf('__bpClickEnabled(')
+      const clickAt = Math.max(clickFirstAt, clickEnabledAt)
       expect(baselineAt).toBeGreaterThan(-1)
       expect(clickAt).toBeGreaterThan(baselineAt)
     })
@@ -86,6 +89,19 @@ describe('submitScript 的提交时序', () => {
       expect(script).toContain(JSON.stringify(DANGEROUS_PROMPT))
     })
   }
+
+  it('claude：异步等可用按钮 + 提交确认，杜绝点到 disabled 却误报成功', () => {
+    const script = AI_ADAPTERS.claude.submitScript('问题')
+    // 只点击真正可用的按钮（含 disabled / aria-disabled 判断）。
+    expect(script).toContain('__bpClickEnabled(')
+    expect(script).toContain('aria-disabled')
+    // 等待按钮就绪 + Enter 兜底。
+    expect(script).toContain('send_button_not_ready')
+    expect(script).toContain("key: 'Enter'")
+    // 提交确认：click() 之后还要确认消息真的进入对话。
+    expect(script).toContain('submit_not_confirmed')
+    expect(script).toContain('user-message')
+  })
 
   it('probeScript / pollScript 不嵌入用户文本', () => {
     for (const adapter of [AI_ADAPTERS.chatgpt, AI_ADAPTERS.claude]) {

@@ -130,28 +130,68 @@ const GPT_LOGIN_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>
 </main>
 </body></html>`
 
+/**
+ * Claude 夹具：模拟真实受控编辑器的异步发送按钮时序。
+ *
+ * 关键：发送按钮初始 disabled，输入内容后延迟 350ms 才变为可用；aria-label
+ * 用中文（真实中文界面）。这样能抓住「写入后立即点击 disabled 按钮」的回归——
+ * 旧实现同步点击、不判断 disabled，会误报 ok:true 却什么都没发出去。
+ * 发送时追加 user-message 节点（提交确认信号）并清空编辑器，与真实 Claude 一致。
+ *
+ * mode=broken-answer：回答节点用陌生 class，验证「读取失败」被明确识别，
+ * 而不是把历史回答当成新回答。
+ */
 const CLAUDE_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Claude fixture</title></head>
 <body>
 <div id="stream" data-is-streaming="false">
   <div class="ProseMirror" contenteditable="true" style="width:480px;height:64px;border:1px solid #999"></div>
-  <button aria-label="Send message" onclick="__bpFixtureSend()">Send</button>
+  <button aria-label="发送消息" data-testid="send-button" disabled onclick="__bpFixtureSend()">发送</button>
 </div>
 <script>
+var __mode = ''
+try { __mode = new URLSearchParams(location.search).get('mode') || '' } catch (e) {}
+var __sendBtn = document.querySelector('[data-testid="send-button"]')
+// 受控渲染仿真：输入内容后按钮延迟变为可用；清空后回到 disabled。
+var __input = document.querySelector('.ProseMirror')
+function __bpRefreshButton() {
+  var has = (__input.innerText || '').trim().length > 0
+  __sendBtn.disabled = !has
+  __sendBtn.setAttribute('aria-disabled', has ? 'false' : 'true')
+}
+__input.addEventListener('input', function () {
+  __bpRefreshButton()
+  // 异步可用：真实 Claude 受控编辑器写入后按钮不是立刻就绪。
+  __sendBtn.disabled = true
+  __sendBtn.setAttribute('aria-disabled', 'true')
+  setTimeout(__bpRefreshButton, 350)
+})
+__bpRefreshButton()
 function __bpEscape(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 function __bpFixtureSend() {
-  var input = document.querySelector('.ProseMirror')
-  var text = (input.innerText || '').trim()
+  if (__sendBtn.disabled) return
+  var text = (__input.innerText || '').trim()
   window.__lastPrompt = text
   fetch('/__record?platform=claude&text=' + encodeURIComponent(text))
+  // 提交确认：用户消息节点出现 + 编辑器清空（真实 Claude 发送后即如此）。
+  var userMsg = document.createElement('div')
+  userMsg.setAttribute('data-testid', 'user-message')
+  userMsg.innerText = text
+  document.body.appendChild(userMsg)
+  __input.textContent = ''
+  __bpRefreshButton()
   var stream = document.getElementById('stream')
   stream.setAttribute('data-is-streaming', 'true')
   // 刻意比 ChatGPT 夹具慢得多：先完成者先显示、取消同步都要这个时间窗。
   setTimeout(function () {
     stream.removeAttribute('data-is-streaming')
     var answer = document.createElement('div')
-    answer.setAttribute('data-testid', 'assistant-message')
+    if (__mode === 'broken-answer') {
+      answer.className = 'unexpected-answer-node'
+    } else {
+      answer.setAttribute('data-testid', 'assistant-message')
+    }
     answer.innerHTML = '## Claude 观点<br><br>- 收到的问题：' + __bpEscape(text) + '<br>- 来自 CLAUDE-FIXTURE 的并行回答'
     document.body.appendChild(answer)
   }, 4000)

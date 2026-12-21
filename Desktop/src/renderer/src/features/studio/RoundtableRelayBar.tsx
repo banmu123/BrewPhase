@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { useRoundtableStore } from './roundtable-store'
 import { useRoundtableRelayStore } from './roundtable-relay-store'
+import { RELAY_USER_PROMPT_MAX_CHARS } from '@shared/contracts'
 
 /**
  * GPT ↔ Claude 交叉互答的**最小交互条**。
@@ -48,7 +49,7 @@ export function RoundtableRelayBar() {
           placeholder={t.studio.relay.placeholder}
           aria-label={t.studio.relay.placeholder}
           value={draft}
-          maxLength={4000}
+          maxLength={RELAY_USER_PROMPT_MAX_CHARS}
           onChange={(event) => setDraft(event.target.value)}
           disabled={busy}
         />

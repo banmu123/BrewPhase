@@ -13,7 +13,7 @@ import {
   type RelayTurnRecord,
   type RelayTurnState
 } from '../../shared/contracts/roundtable-relay'
-import { assertForwardable, buildClaudePrompt, buildGptFollowupPrompt, buildGptOpeningPrompt } from './relay-prompts'
+import { assertAnswerForwardable, assertForwardable, buildClaudePrompt, buildGptFollowupPrompt, buildGptOpeningPrompt } from './relay-prompts'
 
 /**
  * GPT ↔ Claude 交叉互答调度（第一阶段固定 GPT → Claude → GPT 三轮）。
@@ -191,8 +191,15 @@ export class RoundtableDiscussionService {
         this.emit()
 
         // 转发前检查长度：超限明确失败，不静默截断。
+        // 先按回答正文逐段检查（错误信息能定位到是哪位模型的哪段回答），
+        // 再对拼接后的完整 prompt 做兜底检查。
         const prompt = spec.buildPrompt(ctx)
         try {
+          if (spec.index === 2) assertAnswerForwardable(ctx.gptFirstAnswer, 'GPT')
+          if (spec.index === 3) {
+            assertAnswerForwardable(ctx.gptFirstAnswer, 'GPT first')
+            assertAnswerForwardable(ctx.claudeAnswer, 'Claude')
+          }
           assertForwardable(prompt)
         } catch (error) {
           this.finishTurn(record, 'failed', 0, String(error instanceof Error ? error.message : error))

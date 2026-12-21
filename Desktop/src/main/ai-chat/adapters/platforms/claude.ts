@@ -22,7 +22,7 @@ export const claudeScripts = {
   ])
   const url = location.href
   const generating = !!document.querySelector(
-    'button[aria-label*="Stop"], button[data-testid*="stop"], [data-is-streaming="true"]'
+    'button[aria-label*="Stop"], button[aria-label*="停止"], button[data-testid*="stop"], button[data-testid*="stop-button"], [data-is-streaming="true"]'
   )
   if (input) return { loggedIn: true, reason: '', inputReady: true, generating, answer: '', answerSeq: 0 }
   const onAuth = /\\/login|\\/auth|signin/.test(url)
@@ -33,7 +33,7 @@ export const claudeScripts = {
 
   submitScript(prompt: string) {
     return `${PAGE_HELPERS}
-(() => {
+(async () => {
   const input = __bpPick([
     'div[contenteditable="true"].ProseMirror',
     'div[contenteditable="true"][aria-label]',
@@ -50,12 +50,66 @@ export const claudeScripts = {
   const baseline = document.querySelectorAll(
     '[data-testid="assistant-message"], .font-claude-message'
   ).length
-  const sent = __bpClickFirst([
+  // Claude 的发送按钮是受控渲染：文本写入后按钮可能仍处于 disabled，
+  // 或有短暂延迟才变为可用。同步点击 disabled 按钮不会发出消息，但脚本
+  // 曾误报 ok:true → 进入 poll 死等直到 timeout（用户实测的中断点）。
+  // 这里轮询等待按钮真正可用（最多 2.5s），中英文候选都覆盖。
+  const sendCands = [
     'button[aria-label="Send message"]',
+    'button[aria-label="发送消息"]',
+    'button[aria-label*="Send"]',
+    'button[aria-label*="发送"]',
     'button[data-testid="send-button"]',
-    'button[aria-label*="Send"]'
-  ])
-  if (!sent) return { ok: false, reason: 'send_button_not_found', baseline: 0 }
+    'button[data-testid*="send"]',
+    'button[type="submit"]',
+    'form button[type="submit"]'
+  ]
+  let sent = false
+  let disabledSeen = false
+  const deadline = Date.now() + 2500
+  while (!sent && Date.now() < deadline) {
+    // 记录是否见过 disabled，供超时诊断区分「按钮没出现」与「按钮一直禁用」。
+    for (const sel of sendCands) {
+      try {
+        for (const el of document.querySelectorAll(sel)) {
+          if (el.disabled || (el.getAttribute('aria-disabled') || '').toLowerCase() === 'true') disabledSeen = true
+        }
+      } catch (e) {}
+    }
+    sent = __bpClickEnabled(sendCands)
+    if (!sent) await new Promise((r) => setTimeout(r, 100))
+  }
+  // Enter 兜底：仅当写入校验已通过才尝试——ProseMirror 编辑器 Enter 即发送。
+  // 输入失败时绝不盲目回车，否则可能发出上一轮残留内容。
+  if (!sent) {
+    try {
+      input.focus()
+      const opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }
+      input.dispatchEvent(new KeyboardEvent('keydown', opts))
+      input.dispatchEvent(new KeyboardEvent('keypress', opts))
+      input.dispatchEvent(new KeyboardEvent('keyup', opts))
+      sent = true
+    } catch (e) {}
+  }
+  if (!sent) {
+    const dbg = __bpButtonHints()
+    return { ok: false, reason: 'send_button_not_ready ' + (disabledSeen ? '(stayed disabled) ' : '') + JSON.stringify(dbg), baseline: 0 }
+  }
+  // 提交确认：element.click() 成功不等于消息真的进入对话。轮询等待用户消息
+  // 节点出现或输入框被清空（发送后 Claude 会清空编辑器），最多 2s。
+  let confirmed = false
+  const confirmDeadline = Date.now() + 2000
+  while (!confirmed && Date.now() < confirmDeadline) {
+    const cleared = __bpNormalize(__bpInputText(input)) === ''
+    const userMsg = document.querySelector(
+      '[data-testid="user-message"], [data-message-author-role="user"], .font-user-message'
+    )
+    if (cleared || userMsg) confirmed = true
+    else await new Promise((r) => setTimeout(r, 100))
+  }
+  if (!confirmed) {
+    return { ok: false, reason: 'submit_not_confirmed', baseline: 0 }
+  }
   return { ok: true, reason: '', baseline }
 })()`
   },
@@ -64,11 +118,13 @@ export const claudeScripts = {
     return `${PAGE_HELPERS}
 (() => {
   const generating =
-    !!document.querySelector('button[aria-label*="Stop"], button[data-testid*="stop"]') ||
+    !!document.querySelector('button[aria-label*="Stop"], button[aria-label*="停止"], button[data-testid*="stop"], button[data-testid*="stop-button"]') ||
     !!document.querySelector('[data-is-streaming="true"]')
+  // 节点结构变化是「读取失败」而非「没收到消息」：多候选覆盖新版 Claude。
   const answers = document.querySelectorAll('[data-testid="assistant-message"], .font-claude-message')
   const last = answers.length > 0 ? answers[answers.length - 1] : null
-  return { loggedIn: true, reason: '', inputReady: false, generating, answer: __bpText(last), answerSeq: answers.length }
+  // 只读正文容器，避免把 "Claude 已回复：" / 操作按钮 / 时间戳转发给下一轮模型。
+  return { loggedIn: true, reason: '', inputReady: false, generating, answer: __bpAnswerText(last), answerSeq: answers.length }
 })()`
   }
 }
