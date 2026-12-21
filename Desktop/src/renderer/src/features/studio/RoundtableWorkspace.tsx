@@ -512,6 +512,18 @@ export function AddWebPopover() {
   const [error, setError] = useState<string | null>(null)
   const addWeb = useRoundtableLayoutStore((state) => state.addWeb)
 
+  /*
+   * 浮层展开时落在 canvas 区域，而网页卡片是原生 WebContentsView——原生层
+   * 永远在 DOM 之上，z-index 无法盖过它（卡片往上吸附后浮层下半截被盖住）。
+   * 打开时让主进程临时隐藏原生 view，关闭 / 卸载时恢复。
+   */
+  useEffect(() => {
+    void api.roundtableWorkspace.setPopoverGuard(open)
+    return () => {
+      void api.roundtableWorkspace.setPopoverGuard(false)
+    }
+  }, [open])
+
   const submit = async (value: string): Promise<void> => {
     setError(null)
     try {

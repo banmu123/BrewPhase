@@ -526,6 +526,8 @@ export interface RendererApi {
     setActive: (tabId: string) => Promise<RoundtableLayoutSnapshot>
     /** 面板内容区 rects（宿主窗口相对坐标）→ 主进程 setBounds 原生视图。 */
     reportBounds: (rects: Array<{ tabId: string; x: number; y: number; width: number; height: number }>) => Promise<void>
+    /** 浮层展开时临时隐藏原生 view（原生层在 DOM 之上，无法用 z-index 盖过）。 */
+    setPopoverGuard: (active: boolean) => Promise<void>
     /** 圆桌内直接新建网页（真实 WebCard + join + 默认布局）。 */
     addWeb: (url: string) => Promise<RoundtableSnapshot>
     /** 幽灵面板重开：新建真实标签并把原几何 rebind 到新 tabId。 */

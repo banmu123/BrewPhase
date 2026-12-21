@@ -178,6 +178,7 @@ const api: RendererApi = {
     setWorkspaceSize: (width, height) => invoke(IPC.roundtableLayoutWorkspaceSize, { width, height }),
     setActive: (tabId) => invoke(IPC.roundtableLayoutActive, { tabId }),
     reportBounds: (rects) => invoke(IPC.roundtablePanelBounds, { rects }),
+    setPopoverGuard: (active) => invoke(IPC.roundtablePopoverGuard, { active }),
     addWeb: (url) => invoke(IPC.roundtableAddWeb, { url }),
     /** 幽灵面板重开：新建真实标签并把原几何 rebind 到新 tabId。 */
     rebind: (oldTabId, url) => invoke(IPC.roundtableLayoutRebind, { oldTabId, url }),
