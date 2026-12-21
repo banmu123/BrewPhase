@@ -55,7 +55,13 @@ export const chatgptScripts = {
     return { ok: false, reason: 'input_write_failed', baseline: 0 }
   }
   // 基线在点击发送**之前**统计：发送后新回答可能瞬间出现。
-  const baseline = document.querySelectorAll('[data-message-author-role="assistant"]').length
+  // 2026-12 实测：新版 ChatGPT 已移除 data-message-author-role，回答容器改为
+  // [data-turn-response="answer"]，且用虚拟列表——节点计数会抖动，基线必须用
+  // __bpTurnSeq（turn-key 集合）与 poll 保持同一语义。
+  const baseline = __bpTurnSeq(
+    [...document.querySelectorAll('[data-turn-response="answer"], [data-message-author-role="assistant"]')],
+    ['data-turn-key', 'data-chatgpt-selection-message-id', 'data-message-id']
+  )
   const sendCands = [
     'button[data-testid="send-button"]',
     '[data-testid="send-button"]',
@@ -77,6 +83,9 @@ export const chatgptScripts = {
     if (!sent) await new Promise((r) => setTimeout(r, 100))
   }
   // 兜底：按钮始终没出现时在编辑器上模拟 Enter（ChatGPT 回车发送）。
+  // 2026-12 实测新版几乎不用 data-testid，发送按钮写入后以
+  // aria-label="发送" type="submit" 出现——上面候选里的 button[type="submit"]
+  // 可命中；Enter 兜底在按钮就绪判断失败时仍然保留。
   if (!sent) {
     try {
       input.focus()
@@ -95,6 +104,22 @@ export const chatgptScripts = {
       .slice(0, 10)
     return { ok: false, reason: 'send_button_not_found ' + JSON.stringify(dbg), baseline: 0 }
   }
+  // 提交确认（与 Claude 同一纪律）：element.click()/Enter 不等于消息真的进入
+  // 对话。轮询等待用户消息节点出现或输入框被清空（发送后 ChatGPT 会清空），
+  // 最多 2s；确认不到宁可报失败，不误报成功进入 poll 死等。
+  let confirmed = false
+  const confirmDeadline = Date.now() + 2000
+  while (!confirmed && Date.now() < confirmDeadline) {
+    const cleared = __bpNormalize(__bpInputText(input)) === ''
+    const userMsg = document.querySelector(
+      '[data-conversation-role="user"], [data-user-message-bubble="true"], [data-testid="user-message"], [data-message-author-role="user"], .font-user-message'
+    )
+    if (cleared || userMsg) confirmed = true
+    else await new Promise((r) => setTimeout(r, 100))
+  }
+  if (!confirmed) {
+    return { ok: false, reason: 'submit_not_confirmed', baseline: 0 }
+  }
   return { ok: true, reason: '', baseline }
 })()`
   },
@@ -106,9 +131,17 @@ export const chatgptScripts = {
     !!document.querySelector('button[data-testid="stop-button"]') ||
     !!document.querySelector('button[aria-label*="停止"]') ||
     !!document.querySelector('button[aria-label*="Stop"]')
-  const answers = document.querySelectorAll('[data-message-author-role="assistant"]')
+  // 2026-12 实测新版容器：data-message-author-role 已消失，改用
+  // [data-turn-response="answer"]；正文在其内部 data-markdown-text-style
+  // 容器里（__bpAnswerText 负责提取），避免把操作按钮/时间戳带进转发。
+  // answerSeq 用 __bpTurnSeq（turn-key 集合）——虚拟列表下节点计数会抖动，
+  // 与 submit 的基线同一语义才能判出「新回答」。
+  const answers = [
+    ...document.querySelectorAll('[data-turn-response="answer"], [data-message-author-role="assistant"]')
+  ]
   const last = answers.length > 0 ? answers[answers.length - 1] : null
-  return { loggedIn: true, reason: '', inputReady: false, generating, answer: __bpText(last), answerSeq: answers.length }
+  const answerSeq = __bpTurnSeq(answers, ['data-turn-key', 'data-chatgpt-selection-message-id', 'data-message-id'])
+  return { loggedIn: true, reason: '', inputReady: false, generating, answer: __bpAnswerText(last), answerSeq }
 })()`
   }
 }

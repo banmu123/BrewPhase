@@ -107,16 +107,28 @@ function __bpFixtureSend() {
   var text = (input.innerText || '').trim()
   window.__lastPrompt = text
   fetch('/__record?platform=chatgpt&text=' + encodeURIComponent(text))
+  // 提交确认信号：user 节点（新版属性）+ 清空输入框，与真实 ChatGPT 一致。
+  var userMsg = document.createElement('div')
+  userMsg.setAttribute('data-conversation-role', 'user')
+  userMsg.setAttribute('data-user-message-bubble', 'true')
+  userMsg.innerText = text
+  document.body.appendChild(userMsg)
+  input.textContent = ''
   var stop = document.createElement('button')
   stop.setAttribute('data-testid', 'stop-button')
   document.body.appendChild(stop)
   setTimeout(function () {
     stop.remove()
     var answer = document.createElement('div')
+    // 2026-12 新版容器：data-message-author-role 已消失，adapter 用
+    // data-turn-response="answer" + data-turn-key（虚拟列表下的稳定序号）；
+    // 正文包在 markdown 容器里（验证正文提取路径）。
     answer.setAttribute('data-message-author-role', 'assistant')
+    answer.setAttribute('data-turn-response', 'answer')
+    answer.setAttribute('data-turn-key', 'fixture-gpt-' + Date.now() + '-' + Math.random().toString(36).slice(2))
     // 平台真实回答是富文本渲染：<br> 才能让 innerText 提取出换行
     // （textContent 里的 \\n 会被 white-space:normal 折叠成空格）。
-    answer.innerHTML = '## GPT 观点<br><br>- 收到的问题：' + __bpEscape(text) + '<br>- 来自 GPT-FIXTURE 的并行回答'
+    answer.innerHTML = '<div data-markdown-text-style="assistant-message">## GPT 观点<br><br>- 收到的问题：' + __bpEscape(text) + '<br>- 来自 GPT-FIXTURE 的并行回答</div>'
     document.body.appendChild(answer)
   }, 300)
 }

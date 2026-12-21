@@ -107,13 +107,40 @@ function __bpText(el) {
   return (el && el.innerText ? el.innerText : '').trim()
 }
 /**
- * 从回答节点里读取「正文」：优先取语义化的富文本容器（Claude 的
- * [data-cds="Prose"]、通用 .prose/.standard-markdown），避免把 "Claude 已回复："、
- * 操作按钮、时间戳等 UI 噪声一起转发给下一个模型。取不到时退回节点 innerText。
+ * 回答序号（跨虚拟列表稳定）：新版 ChatGPT 用虚拟列表渲染对话，视口外的旧
+ * 回答节点会被卸载，「节点计数」会在发送后抖动（如 2→1→2），永远无法超过
+ * 发送前统计的基线——提取就永远判不出「新回答」。这里改用**回答标识集合**：
+ * 在 window 上维护已见过的 turn-key（uuid，虚拟化不影响已挂载节点的属性），
+ * 每见一个新 key 序号 +1，单调不减。节点没有可用 key 时（旧版页面 / 夹具
+ * 未提供）退回节点计数。
+ * submitScript 与 pollScript 必须用同一份 key 提取规则，基线语义才成立。
+ */
+function __bpTurnSeq(nodes, keyAttrs) {
+  var keys = []
+  for (var i = 0; i < nodes.length; i++) {
+    var k = ''
+    for (var j = 0; j < keyAttrs.length; j++) {
+      var v = nodes[i].getAttribute && nodes[i].getAttribute(keyAttrs[j])
+      if (v) { k = v; break }
+    }
+    if (k) keys.push(k)
+  }
+  if (!window.__bpTurnSeqState) window.__bpTurnSeqState = { seen: {}, max: 0 }
+  var st = window.__bpTurnSeqState
+  for (var m = 0; m < keys.length; m++) {
+    if (!(keys[m] in st.seen)) { st.max += 1; st.seen[keys[m]] = st.max }
+  }
+  return st.max > 0 ? st.max : nodes.length
+}
+/**
+ * 从回答节点里读取「正文」：优先取语义化的富文本容器（ChatGPT 新版的
+ * data-markdown-text-style、Claude 的 [data-cds="Prose"]、通用 .prose 等），
+ * 避免把 "Claude 已回复："、操作按钮、时间戳等 UI 噪声一起转发给下一个模型。
+ * 取不到时退回节点 innerText。
  */
 function __bpAnswerText(el) {
   if (!el) return ''
-  var body = el.querySelector('[data-cds="Prose"], .standard-markdown, .prose, [data-reply-words="true"]')
+  var body = el.querySelector('[data-cds="Prose"], [data-markdown-text-style="assistant-message"], .standard-markdown, .prose, [data-reply-words="true"]')
   var text = body && body.innerText ? body.innerText : ''
   if (text.trim()) return text.trim()
   return __bpText(el)

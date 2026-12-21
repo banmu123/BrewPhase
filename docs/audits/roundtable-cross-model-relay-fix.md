@@ -4,7 +4,7 @@
 - 分支：`feat/roundtable-cross-model-relay`（在现有功能分支上修复，未新建分支）
 - 基线：`a587651fbd7ac95b5974c8190b00aa0e8e21a312`（`origin/feat/roundtable-cross-model-relay`，修复前一致）
 - 日期：2026-12-21
-- 结论：**代码层面修复完成并通过全部自动化验证；真实 Claude 网页已做最小化诊断发送并二次修复（见第七节）。完整三方互答的最终轮由用户本人确认。**
+- 结论：**代码层面修复完成并通过全部自动化验证；真实 Claude 与真实 ChatGPT 网页均已做最小化诊断发送并完成三轮修复（见第七节）。真正的主因是 ChatGPT 新版改版（回答选择器失效 + 虚拟列表），完整三方互答的最终轮由用户本人确认。**
 
 > 证据口径：本文把「代码证实」「真实运行验证（夹具 E2E）」「待人工验证」分开标注。
 > 夹具 E2E 跑的是生产 Adapter / ParticipantService / RoundtableDiscussionService 代码，
@@ -196,21 +196,72 @@ RESULT {"completed":true,"finalAnswer":"验证 ok"}
 二轮修复后回归：typecheck 0 error；完整测试套件 **138 文件 / 2234 passed / 0 failed**；
 中继 E2E **3 passed**（读取失败场景因宽限期调整从 12.8s 变为 20.1s，符合预期）。
 
-### 7.5 仍未代替用户执行的部分
+### 7.5 第三轮修复：真正的失败点在 ChatGPT（用户二轮实测后）
 
-用户实测的那次完整 GPT→Claude→GPT 三方互答（尤其 GPT 最终轮）仍由用户本人确认。
-诊断期间在真实 Claude 页面发送过 3 条无害测试消息（"请只回复：收到" 等），
-留在该账号的 Claude 对话历史里，未删除（属用户账号数据，不擅自清理）。
+用户用二轮代码再次实测，仍报 `no readable answer after generation ended`。这次先核对
+relay 落库记录——**三次 relay 的会话里全部只有 user 消息、没有任何 assistant 回答落库**，
+即三次都在**第一轮 GPT** 就失败，从未到达 Claude。此前两轮把 Claude 当主因是误判方向
+（用户看到「GPT 已正常回答」是肉眼看到的网页内容，不是 BrewPhase 提取到了回答）。
+
+#### 真实 ChatGPT DOM 实测（真实运行验证）
+
+- `[data-message-author-role="assistant"]` = **0**：这个经典选择器在 2026-12 新版已完全消失。
+- 全页 message 相关 `data-testid` = 0（新版几乎不用 data-testid）。
+- 新版结构：回答容器 `[data-turn-response="answer"]`（每轮 1 个），正文在其内部
+  `[data-markdown-text-style="assistant-message"]` 容器（实测 4,337 字完整回答，干净无噪声）；
+  `data-conversation-role="assistant"` 命中的是 H4 标题（"ChatGPT 说："），不能当回答容器。
+- 发送按钮：空输入时是「开始语音」，写入文本后出现 `aria-label="发送" type="submit"`。
+- **虚拟列表**：页面带 `data-virtualized-turn`，发送后视口外的旧回答节点被卸载，
+  「节点计数」实测抖动（2→1→2），永远无法超过发送前统计的基线——这就是
+  `isNewAnswer` 永远不成立、报 "no readable answer" 的机制。
+- 停止按钮：`aria-label*="停止"` 命中（everGenerating=true 的来源），`data-testid="stop-button"` 已失效。
+
+#### 三轮修复内容
+
+- `chatgpt.ts`：
+  - baseline 与 poll 改用 `[data-turn-response="answer"]`（旧属性保留兜底，DOM 去重不重复计数）；
+  - poll 正文改走 `__bpAnswerText`（`[data-markdown-text-style="assistant-message"]` 容器优先）；
+  - submit 增加提交确认（与 Claude 同一纪律，`submit_not_confirmed` 防误报），user 节点候选
+    覆盖新版 `[data-conversation-role="user"]` / `[data-user-message-bubble="true"]`。
+- `types.ts`：新增 `__bpTurnSeq`——在 window 上维护已见 turn-key 集合，序号单调不减，
+  **跨虚拟列表稳定**；无可用 key 时退回节点计数（旧版/夹具兜底）。submit 与 poll 用同一套
+  key 规则保证基线语义。
+- `web-fixture.ts`：GPT 夹具发送后清空输入框 + 追加新版 user 节点 + 回答节点带
+  `data-turn-response="answer"`、`data-turn-key` 与 markdown 正文容器（覆盖全部新路径）。
+
+#### 三轮真实验证（真实 ChatGPT 页面，真实运行验证）
+
+```
+SUBMIT {"ok":true,"baseline":2,"reason":""}
+POLL0-1 {"seq":2,"isNew":false}（新回答 turn-key 未挂载，不误采纳旧回答文本）
+POLL2 {"seq":3,"isNew":true}（新回答出现）
+POLL3+ {"gen":false,"answer":"验证通过"}
+RESULT {"completed":true,"finalAnswer":"验证通过"}
+```
+
+发送（命中真实发送按钮，非 Enter 兜底）、虚拟列表下的序号判定、正文提取全部正确。
+
+#### 三轮修复后回归
+
+typecheck 0 error；完整测试套件 **138 文件 / 2234 passed / 0 failed**；中继 E2E **3 passed**。
+
+### 7.6 仍未代替用户执行的部分
+
+用户实测的完整 GPT→Claude→GPT 三方互答仍由用户本人确认。诊断期间在真实 Claude 账号
+发送过 3 条、真实 ChatGPT 账号发送过 3 条无害测试消息（"请只回复：收到" / "验证 ok" /
+"验证通过" 等），留在各自对话历史里未删除（属用户账号数据，不擅自清理）。
 
 ---
 
 ## 八、剩余风险
 
-1. 真实 Claude 网页的发送按钮 `aria-label`、停止按钮、回答节点 class 随官方改版可能变化；
-   本次已扩充候选并加失败诊断，但**最终以真实网页实测为准**，未实测前不能宣称兼容当前线上版本。
-2. 提交确认依赖「用户消息节点出现或输入框清空」两个信号；若真实 Claude 某一版两者都没有，
-   会返回 `submit_not_confirmed` 而非误报成功——这是有意的保守失败，需要真实实测校准。
-3. 16,000 单段上限是工程折中值；若用户有更长的回答转发需求，需要重新评估网页输入框承载能力。
+1. 两家平台都会继续改版：本轮已按 2026-12 实测 DOM 修复并保留旧选择器兜底 + 失败诊断，
+   但后续改版仍可能需要再次更新候选（现所有失败诊断都会带按钮/节点线索）。
+2. `__bpTurnSeq` 依赖页面 window 状态（不刷新即有效）；用户在生成中手动刷新页面会重置
+   序号，该轮会走超时兜底——可接受，不产生错误数据。
+3. 提交确认依赖「用户消息节点出现或输入框清空」；两家实测均满足。若未来某版都不满足，
+   会保守报 `submit_not_confirmed` 而非误报成功。
+4. 16,000 单段上限是工程折中值；若用户有更长的回答转发需求，需要重新评估网页输入框承载能力。
 
 ---
 
