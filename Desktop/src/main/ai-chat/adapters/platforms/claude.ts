@@ -66,6 +66,7 @@ export const claudeScripts = {
   ]
   let sent = false
   let disabledSeen = false
+  let retried = 0
   const deadline = Date.now() + 2500
   while (!sent && Date.now() < deadline) {
     // 记录是否见过 disabled，供超时诊断区分「按钮没出现」与「按钮一直禁用」。
@@ -77,7 +78,24 @@ export const claudeScripts = {
       } catch (e) {}
     }
     sent = __bpClickEnabled(sendCands)
-    if (!sent) await new Promise((r) => setTimeout(r, 100))
+    if (!sent) {
+      // 文本在编辑器里但发送按钮没出现 = 框架没感知这次写入（偶发竞态）。
+      // 重新聚焦并重写一次唤醒框架（与 ChatGPT 同一策略）。
+      if (retried < 2 && __bpNormalize(__bpInputText(input)) === __bpNormalize(${literal(prompt)})) {
+        retried += 1
+        try {
+          input.focus()
+          const sx = window.getSelection()
+          const rx = document.createRange()
+          rx.selectNodeContents(input)
+          sx.removeAllRanges()
+          sx.addRange(rx)
+          document.execCommand('delete', false)
+          document.execCommand('insertText', false, ${literal(prompt)})
+        } catch (e) {}
+      }
+      await new Promise((r) => setTimeout(r, 100))
+    }
   }
   // Enter 兜底：仅当写入校验已通过才尝试——ProseMirror 编辑器 Enter 即发送。
   // 输入失败时绝不盲目回车，否则可能发出上一轮残留内容。

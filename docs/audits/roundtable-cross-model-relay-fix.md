@@ -245,7 +245,49 @@ RESULT {"completed":true,"finalAnswer":"验证通过"}
 
 typecheck 0 error；完整测试套件 **138 文件 / 2234 passed / 0 failed**；中继 E2E **3 passed**。
 
-### 7.6 仍未代替用户执行的部分
+### 7.7 第四轮修复：连续两问卡死（用户实测）
+
+用户实测：第一次互答成功，紧接着发第二个问题，GPT 发送卡住。现场证据（CDP 只读）：
+
+- GPT 输入框残留第二次 relay 的问题文本（`"\n\n\n我应该如何学习FDE"`，前置 3 个换行）；
+- **发送按钮完全消失**（输入框有文本但框架认为它是空的）；
+- relay 数据库里两次会话都只有 user 消息——两次都在 GPT 轮卡住。
+
+#### 根因 1（第四轮自己引入，致命）：PAGE_HELPERS 注释里的 `\n` 转义灾难
+
+第四轮 paste 修复时在 `__bpTypeInto` 注释里写了 `"\n\n\n残留+新文本"`——**PAGE_HELPERS
+是模板字符串，`\n` 求值后变成真换行，行注释被截断**，后面的中文文本变成裸代码 →
+`SyntaxError: Invalid or unexpected token`（经 vm.Script 精确定位到该行）→
+**整个 PAGE_HELPERS 失效 → 所有 probe/submit/poll 全部失败** → 成员状态"未知"、
+互答完全卡死。此失误同时解释了 E2E 三连挂与用户两次卡死。
+
+> 教训：修改 PAGE_HELPERS 后必须做「模板求值后语法验证」（new vm.Script(evaluated)），
+> 字面文本语法通过不代表求值后通过。本轮已把该验证纳入修复流程。
+
+#### 根因 2：execCommand 写入偶发「框架无感知」
+
+真实 ChatGPT/ProseMirror 对 `execCommand('insertText')` 偶发「DOM 变了但框架状态没更新」：
+输入框有文本、发送按钮不出现、Enter 兜底也无效（框架认为输入框为空）。
+
+#### 第四轮修复
+
+1. `types.ts`：移除无效的合成 paste 路径（实测 isTrusted=false 被 ProseMirror 忽略）；
+   `__bpTypeInto` 开头加「输入框已等于目标文本则短路成功」；
+   `createScriptAdapter.submit` 增加主进程兜底——页面写入失败时用
+   `webContents.insertText`（可信输入）重写一次后重跑提交脚本（对 Claude 实测有效）。
+2. `chatgpt.ts` / `claude.ts`：等待发送按钮期间，检测「文本在但按钮未出现」即
+   重新聚焦重写一次唤醒框架（最多 2 次），消除 execCommand 偶发竞态。
+3. 注释去掉反斜杠转义并加入防回归警示注释。
+
+#### 第四轮验证
+
+- typecheck 0 error；**模板求值后语法验证 OK**（len 5116）；
+- 完整套件 **138 文件 / 2234 passed / 0 failed**；中继 E2E **3 passed**；
+- 真实网页：Claude 全链路（聚焦清空 → 可信写入 → 发送 → 提交确认 → 完成提取"链路正常"）通过；
+  GPT 的 CDP insertText 实测对 ChatGPT 无效（写入但框架无感知）——**这正是生产 fallback
+  用 Electron 主进程 API 且 GPT 靠「重写唤醒」补齐的原因**；用户需再次实测确认。
+
+### 7.8 仍未代替用户执行的部分
 
 用户实测的完整 GPT→Claude→GPT 三方互答仍由用户本人确认。诊断期间在真实 Claude 账号
 发送过 3 条、真实 ChatGPT 账号发送过 3 条无害测试消息（"请只回复：收到" / "验证 ok" /

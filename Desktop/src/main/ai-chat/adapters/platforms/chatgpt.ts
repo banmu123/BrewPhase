@@ -77,10 +77,28 @@ export const chatgptScripts = {
   // 是语音按钮），写入完立即点会点空（2026-12 用户实测 send_button_not_found）。
   // 这里轮询等按钮出现（最多 2.5s）再点。
   let sent = false
+  let retried = 0
   const deadline = Date.now() + 2500
   while (!sent && Date.now() < deadline) {
     sent = __bpClickFirst(sendCands)
-    if (!sent) await new Promise((r) => setTimeout(r, 100))
+    if (!sent) {
+      // 文本在输入框里但发送按钮没出现 = 框架没感知这次写入（偶发竞态，
+      // 用户实测导致消息永远发不出去）。重新聚焦并重写一次唤醒框架。
+      if (retried < 2 && __bpNormalize(__bpInputText(input)) === __bpNormalize(${literal(prompt)})) {
+        retried += 1
+        try {
+          input.focus()
+          const sx = window.getSelection()
+          const rx = document.createRange()
+          rx.selectNodeContents(input)
+          sx.removeAllRanges()
+          sx.addRange(rx)
+          document.execCommand('delete', false)
+          document.execCommand('insertText', false, ${literal(prompt)})
+        } catch (e) {}
+      }
+      await new Promise((r) => setTimeout(r, 100))
+    }
   }
   // 兜底：按钮始终没出现时在编辑器上模拟 Enter（ChatGPT 回车发送）。
   // 2026-12 实测新版几乎不用 data-testid，发送按钮写入后以

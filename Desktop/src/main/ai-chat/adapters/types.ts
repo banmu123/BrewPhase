@@ -154,21 +154,40 @@ function __bpNormalize(text) {
   return String(text || '').replace(/\\s+/g, '')
 }
 function __bpTypeInto(el, text) {
+  // 短路：输入框里已经是对目标文本（上一次主进程 insertText 写好的）时，
+  // 直接算写入成功——不重写、不清空，交由调用方直接走发送。
+  if (__bpNormalize(__bpInputText(el)) === __bpNormalize(text)) return true
+  try { el.focus() } catch (e) {}
+  // 先清空：上一次失败的残留文本会叠加在输入框里（用户实测出现过多个
+  // 换行加上残留文本的叠加形态），叠加会让写入校验永远失败。
+  // 注意：本函数位于模板字符串里，注释中绝不能出现反斜杠转义序列
+  // （模板求值会把它们变成真实换行/字符，截断行注释导致整段脚本语法失效）。
+  try {
+    var sel0 = window.getSelection()
+    var r0 = document.createRange()
+    r0.selectNodeContents(el)
+    sel0.removeAllRanges()
+    sel0.addRange(r0)
+    document.execCommand('delete', false)
+  } catch (e) {}
+  // 路径 1：execCommand insertText（contenteditable 的常规通道）。
+  // execCommand 返回 true 不代表文本真的写对了：长文本 / 含尖括号的转发消息
+  // 在部分编辑器上会被多写入字符。校验归一化后一致才算成功。
+  // 若「DOM 写进了但框架状态没更新」（发送按钮不出现），主进程会用
+  // webContents.insertText 以可信输入重写一次后重跑本脚本（见 types.ts）。
   try {
     el.focus()
-    const sel = window.getSelection()
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    range.collapse(false)
-    sel.removeAllRanges()
-    sel.addRange(range)
-    // execCommand 返回 true 不代表文本真的写对了：长文本 / 含尖括号的转发
-    // 消息在部分 contenteditable 上会被多写入字符。校验归一化后一致才算成功，
-    // 否则落到下面的 textContent 兜底——写入校验失败比发出上一轮问题更糟。
+    var sel2 = window.getSelection()
+    var range2 = document.createRange()
+    range2.selectNodeContents(el)
+    range2.collapse(false)
+    sel2.removeAllRanges()
+    sel2.addRange(range2)
     if (document.execCommand('insertText', false, text)) {
       if (__bpNormalize(__bpInputText(el)) === __bpNormalize(text)) return true
     }
   } catch (e) {}
+  // 路径 2：textContent + input（兜底——框架感知最弱，仅保底）。
   try {
     el.textContent = text
     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }))
@@ -262,6 +281,17 @@ export function createScriptAdapter(params: {
       return (await context.webContents.executeJavaScript(probeScript())) as AIProbeResult
     },
     async submit(context, prompt) {
+      const first = (await context.webContents.executeJavaScript(submitScript(prompt))) as AISubmitResult
+      // 页面脚本写入失败（execCommand 偶发框架无感知）时，用主进程的
+      // webContents.insertText 以**可信用户输入**重写一次再重跑提交脚本——
+      // 第二次脚本的写入短路会直接确认文本，然后走发送。
+      if (first.ok) return first
+      if (!/write/i.test(first.reason)) return first
+      try {
+        await context.webContents.insertText(prompt)
+      } catch {
+        return first
+      }
       return (await context.webContents.executeJavaScript(submitScript(prompt))) as AISubmitResult
     },
     async poll(context) {

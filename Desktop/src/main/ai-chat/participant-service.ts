@@ -186,6 +186,10 @@ export class ParticipantService {
       }
 
       const probe = await this.probeQuietly(adapter, { tabId, webContents: page.webContents, url: page.url, title: page.title })
+      if (!probe.loggedIn || (!probe.inputReady && !probe.generating)) {
+        // 可观测性：成员识别失败时把 probe 的真实原因留在日志里（改版排障靠它）。
+        console.error('[participant] probe not ready', tabId, JSON.stringify(probe).slice(0, 300))
+      }
       statuses.push({
         tabId,
         platformId: descriptor.id,
