@@ -106,6 +106,11 @@ function makeWorld(options: {
         calls.push({ kind: 'abort-set', script })
         return true
       }
+      if (script.includes("el.focus()")) {
+        // 兜底清空循环的脚本聚焦（FOCUS_TARGET_SCRIPT）。
+        calls.push({ kind: 'focusTarget', script })
+        return true
+      }
       if (script.includes('clearCheck')) {
         // 兜底清空校验：按序列返回残留文本，用尽后回落为空（清空成功）。
         calls.push({ kind: 'clearCheck', script })
@@ -629,9 +634,10 @@ describe('2026-12-22 键盘兜底清空校验（editor holds 4286 vs expected 20
     expect(result.phase).toBe('write')
     expect(result.reason).toContain('could not clear the editor after 3 attempts')
     expect(result.reason).toContain('not typing over stale content')
-    // 绝不带残留叠加输入：char/键盘输入事件数为 0，第二次提交从未发生。
+    // 绝不带残留叠加输入：char 事件只允许每轮清空的**单个空格触发字符**
+    // （3 轮 = 3 个），不存在 prompt 内容的逐字符输入；第二次提交从未发生。
     const charEvents = world.inputEvents.filter((e) => e.type === 'char')
-    expect(charEvents).toHaveLength(0)
+    expect(charEvents.map((e) => e.keyCode)).toEqual([' ', ' ', ' '])
     expect(kind(world.calls).filter((k) => k === 'submit')).toHaveLength(1)
     // 清空校验恰好执行 3 轮。
     expect(kind(world.calls).filter((k) => k === 'clearCheck')).toHaveLength(3)
@@ -648,7 +654,8 @@ describe('2026-12-22 键盘兜底清空校验（editor holds 4286 vs expected 20
     // 清空校验 2 次（第 1 次残留、第 2 次干净），随后逐字符输入发生。
     expect(kind(world.calls).filter((k) => k === 'clearCheck')).toHaveLength(2)
     const charEvents = world.inputEvents.filter((e) => e.type === 'char')
-    expect(charEvents.length).toBeGreaterThan(0)
+    // 2 个空格触发字符 + prompt「问题」逐字符 2 个 = 4。
+    expect(charEvents.map((e) => e.keyCode)).toEqual([' ', ' ', '问', '题'])
     expect(kind(world.calls).filter((k) => k === 'submit')).toHaveLength(2)
   })
 

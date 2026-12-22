@@ -183,6 +183,19 @@ export const VERIFY_EDITOR_SCRIPT = `(() => {
 })()`
 
 /**
+ * 兜底清空前聚焦标记编辑器。实测（2026-12-22，真实 Claude 页面 CDP 实验）：
+ * 程序化鼠标点击（sendInputEvent mouseDown/mouseUp 命中编辑器中心坐标）**不能**
+ * 让 contenteditable 聚焦（activeElement 仍为 BODY），而脚本 el.focus() 有效；
+ * 聚焦后可信键盘（Ctrl+A / Backspace / char 输入）全部正常路由到编辑器。
+ */
+export const FOCUS_TARGET_SCRIPT = `(() => {
+  const el = document.querySelector('[data-bp-focus-target="1"]')
+  if (!el) return false
+  try { el.focus() } catch (e) {}
+  return document.activeElement === el || !!(el.contains && el.contains(document.activeElement))
+})()`
+
+/**
  * 兜底清空校验：读取标记编辑器的当前文本。与 VERIFY_EDITOR_SCRIPT 读同一个
  * 元素，独立常量（带 clearCheck 标记）供测试替身区分「清空校验」与「写入校验」
  * 两类读取——两者的期望相反：清空校验要求空，写入校验要求与 prompt 一致。
@@ -306,21 +319,39 @@ function __bpText(el) {
  * submitScript 与 pollScript 必须用同一份 key 提取规则，基线语义才成立。
  */
 function __bpTurnSeq(nodes, keyAttrs) {
+  // 每个节点取 key：自身属性优先；自身没有时用 closest() 向上找最近的候选
+  // 属性节点——2026-12-22 真实页面实测：ChatGPT 把 data-turn-key 放在包含
+  // answer 的外层 turn 容器上，answer 节点自身没有 key；只读自身属性会让
+  // key 提取落空、退回节点计数，虚拟列表卸载旧回答时序号抖动 → 永不稳定。
+  // key 带「属性名:值」前缀，防止自身属性与祖先属性的不同来源撞 key。
+  // 一个 turn 容器可能包含多个 answer 节点——同一次调用内同一 key 只计一次。
   var keys = []
+  var seenInCall = {}
   for (var i = 0; i < nodes.length; i++) {
     var k = ''
     for (var j = 0; j < keyAttrs.length; j++) {
       var v = nodes[i].getAttribute && nodes[i].getAttribute(keyAttrs[j])
-      if (v) { k = v; break }
+      if (v) { k = keyAttrs[j] + ':' + v; break }
     }
-    if (k) keys.push(k)
+    for (var a = 0; a < keyAttrs.length && !k; a++) {
+      var anc = nodes[i].closest ? nodes[i].closest('[' + keyAttrs[a] + ']') : null
+      if (anc && anc.getAttribute) {
+        var av = anc.getAttribute(keyAttrs[a])
+        if (av) k = keyAttrs[a] + ':' + av
+      }
+    }
+    if (k && !seenInCall[k]) { seenInCall[k] = true; keys.push(k) }
   }
-  if (!window.__bpTurnSeqState) window.__bpTurnSeqState = { seen: {}, max: 0 }
+  if (!window.__bpTurnSeqState) window.__bpTurnSeqState = { seen: {}, max: 0, keyMode: false }
   var st = window.__bpTurnSeqState
+  if (keys.length > 0) st.keyMode = true
   for (var m = 0; m < keys.length; m++) {
     if (!(keys[m] in st.seen)) { st.max += 1; st.seen[keys[m]] = st.max }
   }
-  return st.max > 0 ? st.max : nodes.length
+  // 模式一致性：本次观察过程一旦见过任何 key（keyMode=true），永远用 key
+  // 计数——绝不退回节点计数。fallback（节点计数）只在从未见过 key 的页面上
+  // 使用；两种模式在同一观察过程内切换正是序号抖动的来源。
+  return st.keyMode ? st.max : nodes.length
 }
 /**
  * 从回答节点里读取「正文」：优先取语义化的富文本容器（ChatGPT 新版的
@@ -671,18 +702,16 @@ export function createScriptAdapter(params: {
         // 可能「DOM 变了但框架状态没更新」（输入框有文本、发送按钮不出现）。
         try {
           console.error('[adapter] keyboard fallback begins, first reason=', String(first.reason).slice(0, 80))
-          // ProseMirror 会回滚「未同步 selection 的程序化 DOM 修改」——execCommand /
-          // paste / char 在选区未就位时全部被 PM 重绘掉（用户实测：输入框有文本、
-          // 发送按钮永远不出现）。正确顺序：可信鼠标点击输入框（同步 PM selection，
-          // focusScript 同时给目标打 data-bp-focus-target 标记）→ 全选（macOS
-          // Command+A / Windows·Linux Ctrl+A）→ Backspace 清空 → 可信键盘输入
-          // （换行用 Shift+Enter，见 buildKeyboardInputEvents）。
+          // 聚焦与清空的正确顺序（2026-12-22 真实 Claude 页面 CDP 实验确立）：
+          // 程序化鼠标点击（mouseDown/Up 命中编辑器中心）**不能**聚焦
+          // contenteditable（activeElement 停在 BODY）；脚本 el.focus() 有效；
+          // 聚焦后一次真实键盘输入让 PM 把 DOM 重绘到 doc 状态（孤儿文本清除），
+          // 之后 Ctrl+A + Backspace 才能真正清空。focusScript 负责给目标打标记
+          // 并确认存在，实际聚焦由清空循环里的 FOCUS_TARGET_SCRIPT 完成。
           const target = (await page.executeJavaScript(focusScript())) as { x: number; y: number } | null
           console.error('[adapter] keyboard fallback focus target=', JSON.stringify(target))
           if (!target) return first
           page.focus()
-          page.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 })
-          page.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left' })
           await new Promise((r) => setTimeout(r, 150))
           const selectAllModifiers = selectAllModifiersFor(process.platform)
           // —— 清空（校验 + 有界重试）——
@@ -694,17 +723,21 @@ export function createScriptAdapter(params: {
           const CLEAR_ATTEMPTS = 3
           let cleared = false
           for (let attempt = 0; attempt < CLEAR_ATTEMPTS && !cleared; attempt++) {
-            // 页面级编辑命令：鼠标点击后 selection 已同步，selectAll/delete 是
-            // PM 会接受的编辑命令路径（比纯组合键多一道保险）。
+            // 步骤 1：脚本聚焦标记编辑器——聚焦后可信键盘事件才路由到编辑器
+            // （实测鼠标点击聚焦无效）。
             try {
-              await page.executeJavaScript(
-                `(() => { document.execCommand('selectAll', false); return document.execCommand('delete', false) })()`
-              )
+              await page.executeJavaScript(FOCUS_TARGET_SCRIPT)
             } catch {
-              // 个别环境脚本失败：组合键路径仍在。
+              // 标记缺失等异常：组合键路径仍会尝试。
             }
-            // 平台组合键（macOS Cmd+A 是菜单快捷键，程序化事件到不了原生菜单；
-            // Windows/Linux 由渲染进程处理）+ webContents selectAll() 幂等兜底。
+            // 步骤 2：触发字符（真实键盘输入）。PM 在「doc 与 DOM 不一致」（孤儿
+            // 文本）状态下，一次真实键盘输入会让 PM 把 DOM 重绘到 doc 状态——
+            // 孤儿文本随之清除，之后的全选删除才能生效。
+            page.sendInputEvent({ type: 'char', keyCode: ' ' })
+            await new Promise((r) => setTimeout(r, 150))
+            // 步骤 3：全选 + 删除。平台组合键（macOS Cmd+A 是菜单快捷键，
+            // 程序化事件到不了原生菜单；Windows/Linux 由渲染进程处理）+
+            // webContents selectAll() 幂等兜底。
             page.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: selectAllModifiers })
             page.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: selectAllModifiers })
             try {
@@ -716,9 +749,10 @@ export function createScriptAdapter(params: {
             page.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
             page.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
             await new Promise((r) => setTimeout(r, 120))
+            // 步骤 4：校验清空结果（忽略纯空白）。
             const checkRaw = (await page.executeJavaScript(CLEAR_EDITOR_SCRIPT)) as string
             const check = JSON.parse(checkRaw) as { text?: string }
-            cleared = (check.text ?? '').trim() === ''
+            cleared = (check.text ?? '').replace(/\s/g, '') === ''
             console.error('[adapter] clear attempt', attempt + 1, 'cleared=', cleared, 'editor len=', String(check.text ?? '').length)
           }
           if (!cleared) {
