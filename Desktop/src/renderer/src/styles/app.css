@@ -3577,7 +3577,7 @@ textarea {
   box-shadow: var(--shadow-hover);
 }
 
-/* 缩略图：真实空间构成（等比缩放的节点 + +N 溢出 + 空画布品牌封面） */
+/* 缩略图：真实空间构成（等比缩放的记录卡 / Journey 分组 / 便签 / 笔迹 + +N 溢出） */
 .canvas-thumb {
   position: relative;
   width: 100%;
@@ -3586,47 +3586,116 @@ textarea {
   border-bottom: 1px solid var(--hairline);
 }
 
-.canvas-thumb__node {
+.canvas-thumb__strokes {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.canvas-thumb__node,
+.canvas-thumb__journey {
   position: absolute;
   border-radius: 4px;
   overflow: hidden;
   background: var(--card);
   box-shadow: 0 1px 3px rgba(42, 33, 26, 0.14);
+  z-index: 2;
 }
 
-.canvas-thumb__node img {
+.canvas-thumb__node--text {
+  background: #fbf8f0;
+}
+
+.canvas-thumb__node--note {
+  background: #f6f2df;
+}
+
+.canvas-thumb__cover {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 
-.canvas-thumb__node--text {
-  background: var(--card);
-}
-
-.canvas-thumb__lines {
+.canvas-thumb__content {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 3px;
-}
-
-.canvas-thumb__lines i {
-  height: 1.6px;
-  border-radius: 1px;
-  background: var(--ink-soft);
-  opacity: 0.55;
-}
-
-.canvas-thumb__symbol {
-  width: 100%;
+  gap: 1px;
+  padding: 3px 4px;
   height: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.canvas-thumb__badge {
+  font-size: 7px;
+  line-height: 1;
+  color: var(--ink-faint);
+  flex: none;
+}
+
+.canvas-thumb__label {
+  font-size: var(--thumb-fs, 7px);
+  line-height: 1.25;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  word-break: break-all;
+}
+
+.canvas-thumb__journey {
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid rgba(168, 80, 63, 0.28);
+}
+
+.canvas-thumb__journey-head {
   display: flex;
   align-items: center;
-  justify-content: center;
-  font-size: 8px;
-  color: var(--ink-faint);
+  gap: 2px;
+  padding: 2px 3px;
+  background: rgba(168, 80, 63, 0.08);
+  font-size: var(--thumb-fs, 7px);
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.canvas-thumb__journey-head i {
+  font-style: normal;
+  color: #a8503f;
+  flex: none;
+}
+
+.canvas-thumb__events {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.canvas-thumb__event {
+  padding: 2px 3px;
+  border-radius: 2px;
+  background: var(--paper);
+  border: 1px solid var(--hairline);
+  font-size: max(4px, calc(var(--thumb-fs, 7px) - 1px));
+  line-height: 1.2;
+  color: var(--ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .canvas-thumb__more {
