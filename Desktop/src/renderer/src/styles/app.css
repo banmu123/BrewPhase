@@ -7034,6 +7034,78 @@ textarea {
   background: var(--sheet-deep);
 }
 
+/* GPT ↔ Claude 交叉互答：紧凑交互条。回答不在这里展示——只在两张真实
+   网页里出现；这里只放一个问题输入框、开始/停止按钮与一行进度文字。 */
+.relay-bar {
+  flex: none;
+  padding: 10px 14px;
+  border-top: 1px solid var(--hairline);
+  background: var(--sheet-deep);
+}
+
+.relay-bar__row {
+  display: flex;
+  gap: 10px;
+}
+
+.relay-bar__input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  padding: 8px 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--ink);
+}
+
+.relay-bar__input:focus {
+  outline: none;
+  border-color: var(--sage);
+}
+
+.relay-bar__input:disabled {
+  color: var(--ink-faint);
+  background: var(--sheet-deep);
+  cursor: not-allowed;
+}
+
+.relay-bar__start,
+.relay-bar__stop {
+  flex: none;
+  font-size: 12.5px;
+  padding: 8px 16px;
+  color: var(--on-espresso);
+  background: var(--espresso);
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.relay-bar__start:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.relay-bar__stop {
+  background: var(--roast);
+}
+
+.relay-bar__status {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.relay-bar__status[data-error='true'] {
+  color: var(--roast);
+}
+
+.rt-window__body .relay-bar {
+  order: 2;
+}
+
 .roundtable__ask-form {
   display: flex;
   gap: 10px;

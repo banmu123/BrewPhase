@@ -136,6 +136,13 @@ export const studio = {
     dragHint: 'Drag past the BrewPhase window edge and release to detach',
     dragBackHint: 'Drag back to the roundtable slot in the main window to dock'
   },
+  /** GPT ↔ Claude cross-relay: minimal bar; answers stay in the real web pages. */
+  relay: {
+    placeholder: 'Ask a question for GPT and Claude to exchange…',
+    start: 'Start relay',
+    stop: 'Stop relay',
+    step: (current: number, total: number) => `Relay running · step ${current}/${total} (answers appear in each web page)`
+  },
   coffee: {
     overline: 'COFFEE / SHELF',
     hint: 'Like bags on a shelf, kept one layer at a time.',

@@ -38,6 +38,17 @@ export function isTerminalTaskState(state: AIChatTaskState): boolean {
   )
 }
 
+/**
+ * 消息归属判定用的文本归一化（纯函数，单测覆盖）：剥离全部空白后对比。
+ * 页面侧脚本（PAGE_HELPERS.__bpNormalize）与主进程侧必须用同一规则，
+ * 「本轮系统消息」的识别才成立。
+ */
+export function normalizeForMatch(text: string): string {
+  return String(text ?? '')
+    .replace(/\s+/g, '')
+    .trim()
+}
+
 /** 单个平台的当前可用性（Accounts 页与 Multi-AI 顶部都展示它）。 */
 export type AIPlatformStatus = {
   provider: AIProvider

@@ -133,6 +133,8 @@ export function registerIpc(params: {
   aiChat: AIChatService
   /** 圆桌真实 WebCard 问答：tabId 驱动的参与者执行。 */
   roundtableAI: ParticipantService
+  /** 圆桌 GPT ↔ Claude 交叉互答调度（固定三轮）。 */
+  roundtableRelay: import('../roundtable/roundtable-discussion-service').RoundtableDiscussionService
   /** 圆桌自由布局：布局唯一状态。 */
   roundtableLayout: RoundtableLayoutManager
   /** 圆桌原生视图托管。 */
@@ -175,6 +177,7 @@ export function registerIpc(params: {
     bridgeStatus,
     aiChat,
     roundtableAI,
+    roundtableRelay,
     roundtableLayout,
     roundtableViews,
     browser,
@@ -931,6 +934,23 @@ export function registerIpc(params: {
     const { tabIds } = input as { tabIds: string[] }
     return roundtableAI.describeParticipants(tabIds)
   })
+
+  // GPT ↔ Claude 交叉互答：主线程串行三轮 GPT → Claude → GPT；进度由
+  // discussion service 广播到两个圆桌窗口，回答正文只在各自真实网页里。
+  handle(IPC.roundtableRelayStart, (input) => {
+    const value = input as { prompt: string; gptTabId: string; claudeTabId: string }
+    if (roundtableRelay.isBusy()) {
+      throw new ApplicationError('VALIDATION_ERROR', 'another roundtable discussion is running')
+    }
+    return roundtableRelay.start(value)
+  })
+
+  handle(IPC.roundtableRelayCancel, () => {
+    roundtableRelay.cancel()
+    return null
+  })
+
+  handle(IPC.roundtableRelayLast, () => roundtableRelay.lastSnapshot())
 
   // ---- 圆桌自由布局工作空间----
   // 布局唯一状态在 RoundtableLayoutManager；原生视图托管在

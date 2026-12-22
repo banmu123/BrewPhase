@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "pnpm mcp:build && vitest run",
     "test:watch": "vitest",
+    "test:real-dom": "vitest run --config vitest.real-dom.config.ts",
     "test:live": "METADATA_LIVE_SMOKE=1 vitest run --config vitest.live.config.ts",
     "e2e": "playwright test",
     "mcp:build": "vite build --config vite.mcp.config.ts",

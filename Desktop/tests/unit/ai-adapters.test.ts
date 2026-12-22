@@ -1,3 +1,4 @@
+import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import {
   AI_ADAPTERS,
@@ -67,16 +68,83 @@ describe('submitScript 的提交时序', () => {
     it(`${name}：回答基线在点击发送之前统计`, () => {
       const script = adapter.submitScript('问题')
       const baselineAt = script.indexOf('const baseline')
-      // HELPERS 里也有 __bpClickFirst 的定义；提交脚本里的**调用**是最后一次出现。
-      const clickAt = script.lastIndexOf('__bpClickFirst(')
+      // HELPERS 里有点击函数的定义；提交脚本里的**调用**是最后一次出现。
+      // ChatGPT 用 __bpClickFirst，Claude 用带 disabled 判断的 __bpClickEnabled。
+      const clickFirstAt = script.lastIndexOf('__bpClickFirst(')
+      const clickEnabledAt = script.lastIndexOf('__bpClickEnabled(')
+      const clickAt = Math.max(clickFirstAt, clickEnabledAt)
       expect(baselineAt).toBeGreaterThan(-1)
       expect(clickAt).toBeGreaterThan(baselineAt)
+    })
+
+    it(`${name}：用户消息基线也在点击发送之前统计（P0-3）`, () => {
+      const script = adapter.submitScript('问题')
+      const userBeforeAt = script.indexOf('const userBefore')
+      const clickFirstAt = script.lastIndexOf('__bpClickFirst(')
+      const clickEnabledAt = script.lastIndexOf('__bpClickEnabled(')
+      const clickAt = Math.max(clickFirstAt, clickEnabledAt)
+      expect(userBeforeAt).toBeGreaterThan(-1)
+      expect(clickAt).toBeGreaterThan(userBeforeAt)
     })
 
     it(`${name}：写入结果校验存在（没写进去不点发送）`, () => {
       const script = adapter.submitScript('问题')
       expect(script).toContain('input_write_failed')
       expect(script).toContain('__bpNormalize')
+    })
+
+    it(`${name}：P0-1 提交状态机——发送后失败只报 unknown，绝不自动重发`, () => {
+      const script = adapter.submitScript('问题')
+      // 发送动作发生后的失败只允许 submit_outcome_unknown / cancelled_after_submit。
+      expect(script).toContain('submit_outcome_unknown')
+      expect(script).toContain('cancelled_after_submit')
+      // 「输入框被清空」不再是成功信号（可能先清框、后异步渲染节点）。
+      expect(script).not.toContain('cleared ||')
+      expect(script).not.toContain('submit_not_confirmed')
+    })
+
+    it(`${name}：P0-2 页面侧取消标记贯穿等待循环`, () => {
+      const script = adapter.submitScript('问题')
+      // 主进程写入的取消标记；发送等待循环、循环结束后、确认循环都要检查。
+      expect(script).toContain('__bpSubmitAbort')
+      expect(script).toContain('cancelled_before_submit')
+      // 统计检查点数量：至少 3 处（发送等待 / 循环结束返回前 / 确认循环）。
+      const checks = script.split('abortCheck()').length - 1
+      expect(checks).toBeGreaterThanOrEqual(3)
+    })
+
+    it(`${name}：问题1——页面脚本不含合成 Enter，按钮不可用返回 phase send`, () => {
+      const script = adapter.submitScript('问题')
+      // 合成 Enter 会让「发送动作已发生」被误判 → 结果未知、键盘兜底永远走不到。
+      expect(script).not.toContain('KeyboardEvent')
+      expect(script).toContain("phase: 'send'")
+    })
+
+    it(`${name}：问题2——提交确认用统一用户消息追踪（虚拟列表/节点身份）`, () => {
+      const script = adapter.submitScript('问题')
+      // 发送前建立追踪基线（不是裸计数）。
+      expect(script).toContain('__bpUserTrackBegin')
+      // 文本匹配只检查新识别出的节点（fresh），不是历史全部节点。
+      expect(script).toContain('__bpUserTrackScan')
+      expect(script).toContain('scan.fresh')
+      expect(script).toContain('indexOf(expected)')
+      // 旧的「节点数增长」确认机制已移除。
+      expect(script).not.toContain('nodes.length > userBefore')
+    })
+
+    it(`${name}：问题2——poll 用同一套用户消息追踪规则`, () => {
+      const script = adapter.pollScript()
+      expect(script).toContain('__bpUserTrackScan')
+    })
+
+    it(`${name}：问题3——写入校验能发现换行丢失（逐行比较而非去空白）`, () => {
+      const script = adapter.submitScript('问题')
+      expect(script).toContain('__bpWriteMatches')
+    })
+
+    it(`${name}：P0-3 poll 返回最新用户消息文本（归属判定依据）`, () => {
+      const script = adapter.pollScript()
+      expect(script).toContain('lastUserText')
     })
 
     it(`${name}：用户文本经 JSON.stringify 注入，无脚本注入面`, () => {
@@ -87,10 +155,36 @@ describe('submitScript 的提交时序', () => {
     })
   }
 
+  it('claude：异步等可用按钮 + 提交确认，杜绝点到 disabled 却误报成功', () => {
+    const script = AI_ADAPTERS.claude.submitScript('问题')
+    // 只点击真正可用的按钮（含 disabled / aria-disabled 判断）。
+    expect(script).toContain('__bpClickEnabled(')
+    expect(script).toContain('aria-disabled')
+    // 等待按钮就绪；按钮始终不可用时返回 phase send（不再合成 Enter）。
+    expect(script).toContain('send_button_not_ready')
+    expect(script).not.toContain('KeyboardEvent')
+    // 提交确认：click() 之后还要按「新节点 + 文本归属」确认消息真的进入对话。
+    expect(script).toContain('submit_outcome_unknown')
+    expect(script).toContain('user-message')
+  })
+
   it('probeScript / pollScript 不嵌入用户文本', () => {
     for (const adapter of [AI_ADAPTERS.chatgpt, AI_ADAPTERS.claude]) {
       expect(adapter.probeScript()).not.toContain(DANGEROUS_PROMPT)
       expect(adapter.pollScript()).not.toContain(DANGEROUS_PROMPT)
+    }
+  })
+
+  it('脚本求值后语法有效（vm.Script 固定流程——模板拼接事故防线）', () => {
+    // 模板字符串 + 注释中的转义序列一旦求值出错会截断脚本；这里对
+    // 「PAGE_HELPERS + 各脚本 + 求值后的用户文本」整体做语法验证。
+    for (const [name, adapter] of [
+      ['chatgpt', AI_ADAPTERS.chatgpt],
+      ['claude', AI_ADAPTERS.claude]
+    ] as const) {
+      expect(() => new vm.Script(adapter.probeScript(), { filename: `${name}.probe` })).not.toThrow()
+      expect(() => new vm.Script(adapter.submitScript(DANGEROUS_PROMPT), { filename: `${name}.submit` })).not.toThrow()
+      expect(() => new vm.Script(adapter.pollScript(), { filename: `${name}.poll` })).not.toThrow()
     }
   })
 

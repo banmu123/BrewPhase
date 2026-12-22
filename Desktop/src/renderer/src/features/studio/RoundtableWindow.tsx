@@ -10,6 +10,7 @@ import { useRoundtableLayoutStore } from './roundtable-layout-store'
 import { useRoundtableStore } from './roundtable-store'
 import { RoundtableAnswers, ROUNDTABLE_MIME } from './RoundtableSection'
 import { AddWebPopover, RoundtableWorkspace } from './RoundtableWorkspace'
+import { RoundtableRelayBar } from './RoundtableRelayBar'
 
 /**
  * 圆桌独立窗口的壳。
@@ -114,6 +115,9 @@ export function RoundtableWindow() {
 
       <div className="rt-window__body">
         <RoundtableWorkspace host="detached" />
+
+        {/* GPT ↔ Claude 交叉互答：最小交互条，回答只在两张真实网页面板里出现。 */}
+        <RoundtableRelayBar />
 
         {/* Multi-AI 提问条（开始讨论）暂时屏蔽（ROUNDTABLE_ASK_UI_ENABLED）：
             独立窗口底部只留工作空间，恢复时整块（提问条 + 讨论抽屉）随开关回来。 */}

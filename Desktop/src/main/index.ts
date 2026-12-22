@@ -61,6 +61,7 @@ import { AIChatService } from './ai-chat/ai-chat-service'
 import { ParticipantService } from './ai-chat/participant-service'
 import { RoundtableLayoutManager } from './roundtable/roundtable-layout-manager'
 import { RoundtableViewManager } from './roundtable/roundtable-view-manager'
+import { RoundtableDiscussionService } from './roundtable/roundtable-discussion-service'
 import { BookmarkService } from './browser/bookmark-service'
 import { ChromeService } from './integrations/chrome/chrome-service'
 import { resolveDataLocation, setActiveDataDir } from './data-location'
@@ -667,6 +668,19 @@ async function bootstrap(): Promise<void> {
   })
   participantServiceRef = participantService
 
+  // GPT ↔ Claude 交叉互答调度：复用同一 ParticipantService 的单轮执行链，
+  // 只做三轮编排 / 转发 / 落库；进度广播到所有窗口（含圆桌独立窗口）。
+  const discussionService = new RoundtableDiscussionService({
+    db: db.db,
+    participant: participantService,
+    broadcast: (channel, snapshot) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed()) continue
+        window.webContents.send(channel, snapshot)
+      }
+    }
+  })
+
   // Multi-AI（AI Workspace / 圆桌 Phase 4.1）：后台页面管理 + 并行调度。
   // 通知必须**广播给所有窗口**——圆桌独立窗口（#bpRoundtable）也是合法的
   // 提交入口，getAllWindows()[0] 的顺序不可靠（浮窗、圆桌窗口加入后漂移），
@@ -906,6 +920,7 @@ async function bootstrap(): Promise<void> {
     canvasActivity,
     aiChat: aiChatService,
     roundtableAI: participantService,
+    roundtableRelay: discussionService,
     roundtableLayout: roundtableLayoutManager,
     roundtableViews: roundtableViewManager,
     bridgeStatus,

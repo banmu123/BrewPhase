@@ -5,6 +5,7 @@ import { canvasNodeMoveSchema, canvasNodeResizeSchema, canvasNoteSchema, canvasS
 import { mcpClientCreateInputSchema, mcpScopeSchema } from '../mcp'
 import { aiAskInputSchema, aiProviderSchema } from '../ai-chat'
 import { roundtableAIAskInputSchema, roundtableAIDescribeInputSchema } from '../roundtable-ai'
+import { roundtableRelayStartInputSchema } from '../roundtable-relay'
 import {
   CONTEXT_MAX_FILES,
   LOCAL_WORKSPACE_NAME_MAX,
@@ -300,6 +301,10 @@ export const IPC = {
   roundtableAICancelParticipant: 'roundtable-ai:cancel-participant',
   roundtableAILastTask: 'roundtable-ai:last-task',
   roundtableAIDescribe: 'roundtable-ai:describe',
+  // GPT ↔ Claude 交叉互答（第一阶段固定三轮）。
+  roundtableRelayStart: 'roundtable-relay:start',
+  roundtableRelayCancel: 'roundtable-relay:cancel',
+  roundtableRelayLast: 'roundtable-relay:last',
 
   // AI Card Workspace Bridge：本地工作区 + 卡片绑定 + 只读文件
   // 访问 + 上下文打包。文件访问只接受 workspaceId + POSIX 相对路径——
@@ -582,6 +587,9 @@ export const ipcRequestSchemas = {
   [IPC.roundtableAICancelParticipant]: z.object({ tabId: z.string().min(1).max(64) }),
   [IPC.roundtableAILastTask]: z.void(),
   [IPC.roundtableAIDescribe]: roundtableAIDescribeInputSchema,
+  [IPC.roundtableRelayStart]: roundtableRelayStartInputSchema,
+  [IPC.roundtableRelayCancel]: z.void(),
+  [IPC.roundtableRelayLast]: z.void(),
 
   // Phase 4.2 workspace：自由布局。坐标都是工作区局部坐标。
   [IPC.roundtableWorkspaceEnter]: z.void(),
