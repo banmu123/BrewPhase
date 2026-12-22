@@ -98,30 +98,32 @@ const GPT_PAGE_SCRIPT_HEAD = `function __bpEscape(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 var __MODE = __BP_MODE__
+// 用户消息渲染（2026-12-22 真实页面结构实测）：data-conversation-role=user 落在
+// sr-only 无障碍标签（innerText 只有「你说：」，不含消息文本），真实文本在兄弟
+// 节点 data-user-message-bubble=true 上，两者同在 transcript-key 容器内。
+// Adapter 用 __bpPickFirstUserList 首选 bubble——fixture 完整仿真三层结构。
+// 提升为全局：needs-keyboard 模式的 keydown 监听器也要用它渲染消息。
+var __bpAppendUser = function (content) {
+  var turn = document.createElement('div')
+  turn.setAttribute('data-transcript-key', 'user-message-fx-' + Date.now() + '-' + Math.random().toString(36).slice(2))
+  var sr = document.createElement('h4')
+  sr.setAttribute('data-conversation-role', 'user')
+  sr.className = 'sr-only'
+  sr.innerText = '你说：'
+  var bubble = document.createElement('div')
+  bubble.setAttribute('data-user-message-bubble', 'true')
+  bubble.innerText = content
+  turn.appendChild(sr)
+  turn.appendChild(bubble)
+  document.body.appendChild(turn)
+  return bubble
+}
 function __bpFixtureSend() {
   var input = document.getElementById('prompt-textarea')
   var text = (input.innerText || '').trim()
   window.__lastPrompt = text
   fetch('/__record?platform=chatgpt&text=' + encodeURIComponent(text))
-  var appendUser = function (content) {
-    // 2026-12-22 真实页面结构实测：data-conversation-role=user 落在 sr-only
-    // 无障碍标签（innerText 只有「你说：」，不含消息文本），真实文本在兄弟
-    // 节点 data-user-message-bubble=true 上，两者同在 transcript-key 容器内。
-    // Adapter 用 __bpPickFirstUserList 首选 bubble——fixture 完整仿真三层结构。
-    var turn = document.createElement('div')
-    turn.setAttribute('data-transcript-key', 'user-message-fx-' + Date.now() + '-' + Math.random().toString(36).slice(2))
-    var sr = document.createElement('h4')
-    sr.setAttribute('data-conversation-role', 'user')
-    sr.className = 'sr-only'
-    sr.innerText = '你说：'
-    var bubble = document.createElement('div')
-    bubble.setAttribute('data-user-message-bubble', 'true')
-    bubble.innerText = content
-    turn.appendChild(sr)
-    turn.appendChild(bubble)
-    document.body.appendChild(turn)
-    return bubble
-  }
+  var appendUser = __bpAppendUser
   var appendStop = function () {
     var stop = document.createElement('button')
     stop.setAttribute('data-testid', 'stop-button')
@@ -189,6 +191,40 @@ if (__MODE === 'slow-send-button') {
   // 点击停止，页面侧取消标记应让等待循环退出，绝不点击发送。
   __sendBtn.style.display = 'none'
   setTimeout(function () { __sendBtn.style.display = '' }, 4000)
+}
+if (__MODE === 'needs-keyboard') {
+  // 键盘兜底全链路仿真：发送按钮**永不**出现 → 第一次 submit 必然
+  // send_button_not_found → 主进程键盘兜底（清空校验 + 逐字符重打 + 写入校验）
+  // → 第二次 submit 仍无按钮 → 主进程发一次可信 Enter（真实 keyDown 到达本页
+  // 监听器）→ 本页用真实输入框内容渲染用户消息并清空 → confirm 通过。
+  // 之后与默认路径一致：stop 按钮 + 300ms 后回答出现（否则 poll 永远等不到）。
+  // 顺带验证清空校验：普通 div 上 execCommand/Ctrl+A/Backspace 均有效，
+  // 清空循环应一次成功，编辑器内容恰为本轮 prompt（无叠加）。
+  __sendBtn.style.display = 'none'
+  document.addEventListener('keydown', function (e) {
+    // Shift+Enter 是可信键盘写入的软换行（buildKeyboardInputEvents），不是发送——
+    // 真实页面（PM）同样语义。只有无修饰键的裸 Enter 才触发发送。
+    if (e.key !== 'Enter' || e.shiftKey) return
+    var input = document.getElementById('prompt-textarea')
+    var text = (input.innerText || '').trim()
+    if (!text) return
+    window.__enterSeen = true
+    fetch('/__record?platform=chatgpt&text=' + encodeURIComponent(text))
+    __bpAppendUser(text)
+    input.textContent = ''
+    var stop = document.createElement('button')
+    stop.setAttribute('data-testid', 'stop-button')
+    document.body.appendChild(stop)
+    setTimeout(function () {
+      stop.remove()
+      var answer = document.createElement('div')
+      answer.setAttribute('data-message-author-role', 'assistant')
+      answer.setAttribute('data-turn-response', 'answer')
+      answer.setAttribute('data-turn-key', 'fixture-gpt-' + Date.now() + '-' + Math.random().toString(36).slice(2))
+      answer.innerHTML = '<div data-markdown-text-style="assistant-message">## GPT 观点<br><br>- 收到的问题：' + __bpEscape(text) + '<br>- 来自 GPT-FIXTURE 的并行回答</div>'
+      document.body.appendChild(answer)
+    }, 300)
+  })
 }
 `
 

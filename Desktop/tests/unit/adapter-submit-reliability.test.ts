@@ -49,6 +49,9 @@ function makeWorld(options: {
   precheckFocused?: boolean
   /** 可信 Enter 预检脚本读到的编辑器文本（默认用 editorText）。 */
   precheckText?: string
+  /** 兜底清空校验（CLEAR_EDITOR_SCRIPT）的响应序列：每次调用 shift 一个文本，
+   *  用尽后回落为空字符串（清空成功）。非空 = 仍有残留 → 有界重试。 */
+  clearCheckTexts?: string[]
 }) {
   const calls: RecordedCall[] = []
   const inputEvents: Array<Record<string, unknown>> = []
@@ -101,6 +104,18 @@ function makeWorld(options: {
       }
       if (script.includes('__bpSubmitAbort = true')) {
         calls.push({ kind: 'abort-set', script })
+        return true
+      }
+      if (script.includes('clearCheck')) {
+        // 兜底清空校验：按序列返回残留文本，用尽后回落为空（清空成功）。
+        calls.push({ kind: 'clearCheck', script })
+        order.push('clearCheck')
+        const next = (options.clearCheckTexts ?? []).shift()
+        return JSON.stringify({ clearCheck: true, text: next ?? '' })
+      }
+      if (script.includes("document.execCommand('selectAll'")) {
+        // 清空循环里的页面级编辑命令（selectAll + delete）。
+        calls.push({ kind: 'clear-cmd', script })
         return true
       }
       if (script.includes('__bpSubmitAbort = false')) {
@@ -598,5 +613,52 @@ describe('P0-3 pollUntilAnswerStable 的消息归属判定', () => {
     })
     expect(outcome.state).toBe('failed')
     expect(outcome.note).toContain('user sent a manual message')
+  })
+})
+
+describe('2026-12-22 键盘兜底清空校验（editor holds 4286 vs expected 2054 根因修复）', () => {
+  const writeFail: AISubmitResult = { ok: false, reason: 'input_write_failed', baseline: 0, phase: 'write' }
+
+  it('清空 3 轮仍有残留 → input_write_failed(could not clear)，零逐字符输入、不进入第二次提交', async () => {
+    const world = makeWorld({
+      submitResponses: [writeFail],
+      clearCheckTexts: ['残留甲', '残留乙', '残留丙']
+    })
+    const result = await world.adapter.submit(world.context, '问题')
+    expect(result.ok).toBe(false)
+    expect(result.phase).toBe('write')
+    expect(result.reason).toContain('could not clear the editor after 3 attempts')
+    expect(result.reason).toContain('not typing over stale content')
+    // 绝不带残留叠加输入：char/键盘输入事件数为 0，第二次提交从未发生。
+    const charEvents = world.inputEvents.filter((e) => e.type === 'char')
+    expect(charEvents).toHaveLength(0)
+    expect(kind(world.calls).filter((k) => k === 'submit')).toHaveLength(1)
+    // 清空校验恰好执行 3 轮。
+    expect(kind(world.calls).filter((k) => k === 'clearCheck')).toHaveLength(3)
+  })
+
+  it('清空第 2 轮成功 → 兜底继续：逐字符输入 + 写入校验 + 第二次提交', async () => {
+    const world = makeWorld({
+      submitResponses: [writeFail, okResult()],
+      clearCheckTexts: ['上一轮的残留内容'],
+      editorText: '问题'
+    })
+    const result = await world.adapter.submit(world.context, '问题')
+    expect(result.ok).toBe(true)
+    // 清空校验 2 次（第 1 次残留、第 2 次干净），随后逐字符输入发生。
+    expect(kind(world.calls).filter((k) => k === 'clearCheck')).toHaveLength(2)
+    const charEvents = world.inputEvents.filter((e) => e.type === 'char')
+    expect(charEvents.length).toBeGreaterThan(0)
+    expect(kind(world.calls).filter((k) => k === 'submit')).toHaveLength(2)
+  })
+
+  it('清空一次即干净（正常路径）→ 单轮清空、无额外重试', async () => {
+    const world = makeWorld({
+      submitResponses: [{ ok: false, reason: 'send_button_not_found []', baseline: 0, phase: 'send' }, okResult()],
+      editorText: '问题'
+    })
+    const result = await world.adapter.submit(world.context, '问题')
+    expect(result.ok).toBe(true)
+    expect(kind(world.calls).filter((k) => k === 'clearCheck')).toHaveLength(1)
   })
 })

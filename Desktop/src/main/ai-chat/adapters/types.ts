@@ -183,6 +183,17 @@ export const VERIFY_EDITOR_SCRIPT = `(() => {
 })()`
 
 /**
+ * 兜底清空校验：读取标记编辑器的当前文本。与 VERIFY_EDITOR_SCRIPT 读同一个
+ * 元素，独立常量（带 clearCheck 标记）供测试替身区分「清空校验」与「写入校验」
+ * 两类读取——两者的期望相反：清空校验要求空，写入校验要求与 prompt 一致。
+ */
+export const CLEAR_EDITOR_SCRIPT = `(() => {
+  const el = document.querySelector('[data-bp-focus-target="1"]')
+  const text = el ? (typeof el.value === 'string' ? el.value : (el.innerText || '')) : ''
+  return JSON.stringify({ clearCheck: true, text: text })
+})()`
+
+/**
  * 可信 Enter 发送前预检（本轮问题2）：焦点必须仍在被标记的目标输入框里，
  * 并返回该输入框当前文本——主进程再用 textMatchesForWrite 校验内容仍与
  * prompt 一致。任一不满足 → 不发送可信 Enter（返回 trusted_enter_precheck_failed，
@@ -644,11 +655,14 @@ export function createScriptAdapter(params: {
         }
 
         const first = await runSubmitScript()
+        console.error('[adapter] submit first: ok=', first.ok, 'phase=', String((first as { phase?: string }).phase ?? ''), 'reason=', String(first.reason).slice(0, 140))
         if (first.ok) return first
         // P0-1 状态机：只有「发送动作确实从未发生」的失败才允许自动兜底。
         // terminal（submit_outcome_unknown / cancelled_* / input_not_found / 未知）
         // 原样返回——performTurn 会停止当前 Relay，绝不触发第二次提交。
-        if (classifySubmitFailure(first.reason) === 'terminal') return first
+        const classified = classifySubmitFailure(first.reason)
+        console.error('[adapter] submit first classified as', classified)
+        if (classified === 'terminal') return first
         // 兜底前的最后一道取消检查：此刻发送从未发生，取消即安全退出。
         if (abortRequested || signal?.isCancelled()) {
           return { ok: false, reason: 'cancelled_before_submit', baseline: first.baseline, phase: 'cancelled' }
@@ -656,6 +670,7 @@ export function createScriptAdapter(params: {
         // 可信键盘兜底：ProseMirror 对不可信合成事件与部分程序化写入
         // 可能「DOM 变了但框架状态没更新」（输入框有文本、发送按钮不出现）。
         try {
+          console.error('[adapter] keyboard fallback begins, first reason=', String(first.reason).slice(0, 80))
           // ProseMirror 会回滚「未同步 selection 的程序化 DOM 修改」——execCommand /
           // paste / char 在选区未就位时全部被 PM 重绘掉（用户实测：输入框有文本、
           // 发送按钮永远不出现）。正确顺序：可信鼠标点击输入框（同步 PM selection，
@@ -663,27 +678,60 @@ export function createScriptAdapter(params: {
           // Command+A / Windows·Linux Ctrl+A）→ Backspace 清空 → 可信键盘输入
           // （换行用 Shift+Enter，见 buildKeyboardInputEvents）。
           const target = (await page.executeJavaScript(focusScript())) as { x: number; y: number } | null
+          console.error('[adapter] keyboard fallback focus target=', JSON.stringify(target))
           if (!target) return first
           page.focus()
           page.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 })
           page.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left' })
           await new Promise((r) => setTimeout(r, 150))
           const selectAllModifiers = selectAllModifiersFor(process.platform)
-          page.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: selectAllModifiers })
-          page.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: selectAllModifiers })
-          // 实测（Electron）：macOS 的 Cmd+A 是菜单快捷键（key equivalent），
-          // 程序化 sendInputEvent 到不了原生菜单 → 全选不生效、旧文本残留叠加。
-          // 平台组合键保留（Windows/Linux 由渲染进程处理），再用 webContents
-          // 的 selectAll() 幂等兜底，确保选区一定覆盖当前编辑器全部内容。
-          try {
-            page.selectAll()
-          } catch {
-            // 个别环境无 selectAll（测试替身）：组合键仍已尝试。
+          // —— 清空（校验 + 有界重试）——
+          // 2026-12-22 真实故障（editor holds 4286 chars, expected 2054）：PM
+          // 框架无感知时，第一次写入的 DOM 孤儿文本对 Ctrl+A/Backspace「不可见」
+          // （PM 内部 doc 为空，删除作用在空内容上），旧文本残留 + 逐字符输入
+          // 叠加翻倍。因此清空后**必须校验清空结果**，不干净就有界重试；3 轮
+          // 仍不干净立即报错——绝不带残留叠加输入。
+          const CLEAR_ATTEMPTS = 3
+          let cleared = false
+          for (let attempt = 0; attempt < CLEAR_ATTEMPTS && !cleared; attempt++) {
+            // 页面级编辑命令：鼠标点击后 selection 已同步，selectAll/delete 是
+            // PM 会接受的编辑命令路径（比纯组合键多一道保险）。
+            try {
+              await page.executeJavaScript(
+                `(() => { document.execCommand('selectAll', false); return document.execCommand('delete', false) })()`
+              )
+            } catch {
+              // 个别环境脚本失败：组合键路径仍在。
+            }
+            // 平台组合键（macOS Cmd+A 是菜单快捷键，程序化事件到不了原生菜单；
+            // Windows/Linux 由渲染进程处理）+ webContents selectAll() 幂等兜底。
+            page.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: selectAllModifiers })
+            page.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: selectAllModifiers })
+            try {
+              page.selectAll()
+            } catch {
+              // 个别环境无 selectAll（测试替身）：组合键仍已尝试。
+            }
+            await new Promise((r) => setTimeout(r, 80))
+            page.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
+            page.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+            await new Promise((r) => setTimeout(r, 120))
+            const checkRaw = (await page.executeJavaScript(CLEAR_EDITOR_SCRIPT)) as string
+            const check = JSON.parse(checkRaw) as { text?: string }
+            cleared = (check.text ?? '').trim() === ''
+            console.error('[adapter] clear attempt', attempt + 1, 'cleared=', cleared, 'editor len=', String(check.text ?? '').length)
           }
-          await new Promise((r) => setTimeout(r, 80))
-          page.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
-          page.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
-          await new Promise((r) => setTimeout(r, 120))
+          if (!cleared) {
+            const stillRaw = (await page.executeJavaScript(VERIFY_EDITOR_SCRIPT)) as string
+            const still = JSON.parse(stillRaw) as { text?: string }
+            console.error('[adapter] keyboard fallback: clear failed after', CLEAR_ATTEMPTS, 'attempts, editor holds', String(still.text ?? '').length, 'chars')
+            return {
+              ok: false,
+              baseline: first.baseline,
+              phase: 'write',
+              reason: `input_write_failed (keyboard fallback could not clear the editor after ${CLEAR_ATTEMPTS} attempts; editor still holds ${String(still.text ?? '').length} chars — not typing over stale content)`
+            }
+          }
           for (const event of buildKeyboardInputEvents(prompt)) {
             page.sendInputEvent(event as unknown as Electron.KeyboardInputEvent)
           }
@@ -694,6 +742,7 @@ export function createScriptAdapter(params: {
           const verifyRaw = (await page.executeJavaScript(VERIFY_EDITOR_SCRIPT)) as string
           const verify = JSON.parse(verifyRaw) as { text?: string }
           if (!textMatchesForWrite(verify.text ?? '', prompt)) {
+            console.error('[adapter] keyboard fallback: verify failed, editor holds', String(verify.text ?? '').length, 'chars, expected', prompt.length)
             return {
               ok: false,
               reason: `input_write_failed (keyboard fallback verification failed: editor holds ${String(verify.text ?? '').length} chars, expected ${prompt.length})`,
@@ -701,6 +750,7 @@ export function createScriptAdapter(params: {
               phase: 'write'
             }
           }
+          console.error('[adapter] keyboard fallback: cleared and typed', prompt.length, 'chars, verify ok')
         } catch (error) {
           console.error('[adapter] keyboard fallback threw', String(error instanceof Error ? error.message : error))
           return first
@@ -713,6 +763,7 @@ export function createScriptAdapter(params: {
         // 覆盖可信键盘写入的逐行内容）→ 校验 → 等待按钮 → 点击 → 确认。
         // 无论第二次结果如何都不再有第三次自动尝试——一轮最多一次自动兜底。
         const second = await runSubmitScript(true)
+        console.error('[adapter] submit second(trustedTyped): ok=', second.ok, 'phase=', String((second as { phase?: string }).phase ?? ''), 'reason=', String(second.reason).slice(0, 120))
         if (second.ok) return second
         // 问题1：兜底写入并校验通过，但发送按钮仍不可用（phase send = 发送动作从未
         // 发生）→ 检查取消 → 记录基线 → 用 sendInputEvent 发**一次**可信 Enter →
@@ -727,6 +778,7 @@ export function createScriptAdapter(params: {
           }
           try {
             await page.executeJavaScript(prepareSendScript())
+            console.error('[adapter] trusted enter: baseline prepared')
           } catch (error) {
             return submitOutcomeUnknown(String(error instanceof Error ? error.message : error))
           }
@@ -768,6 +820,7 @@ export function createScriptAdapter(params: {
           if (abortRequested || signal?.isCancelled()) {
             return { ok: false, reason: 'cancelled_before_submit', baseline: second.baseline, phase: 'cancelled' }
           }
+          console.error('[adapter] trusted enter: precheck passed, sending Enter')
           // 发送动作：只发一次可信 Enter（keyDown + keyUp；实测不会向
           // contenteditable 插入换行，只触发页面的 Enter 发送处理器）。
           page.focus()
@@ -775,7 +828,9 @@ export function createScriptAdapter(params: {
           page.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
           // 之后只做确认（只读，不再点击/不再输入）。
           try {
-            return (await page.executeJavaScript(confirmSubmitScript(prompt))) as AISubmitResult
+            const confirmed = (await page.executeJavaScript(confirmSubmitScript(prompt))) as AISubmitResult
+            console.error('[adapter] trusted enter confirm: ok=', confirmed.ok, 'reason=', String(confirmed.reason).slice(0, 120))
+            return confirmed
           } catch (error) {
             return submitOutcomeUnknown(String(error instanceof Error ? error.message : error))
           }

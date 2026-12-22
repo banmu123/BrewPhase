@@ -43,6 +43,12 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page; dataDir
     args: ['.', '--no-sandbox', '--disable-gpu'],
     env: launchEnv(dataDir)
   })
+  // 主进程 stderr 的 [adapter] 行是提交链路的关键排障日志（清空/重打/Enter 各阶段），
+  // 转发到测试输出——失败时能直接看到卡在哪一步。
+  app.process().stderr?.on('data', (chunk: Buffer) => {
+    const line = String(chunk)
+    if (line.includes('[adapter]')) console.log('[APP-STDERR]', line.trim().slice(0, 200))
+  })
   const page = await app.firstWindow()
   await pinLocale(page, 'zh-CN')
   await expect(page.locator('.studio-home')).toBeVisible()
@@ -309,6 +315,38 @@ test('2026-12-22 真实故障仿真：识别节点文本不含 prompt → outcom
     // GPT 恰好被提交一次（send 点击只发生一次），Claude 零次。
     expect(ai.prompts('chatgpt').length).toBe(gptBefore + 1)
     expect(ai.prompts('claude').length).toBe(claudeBefore)
+  } finally {
+    await app.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('2026-12-22 键盘兜底全链路：清空校验 + 逐字符重打 + 可信 Enter 确认', async () => {
+  test.setTimeout(180_000)
+  const { app, page, dataDir } = await launch()
+  try {
+    // needs-keyboard 仿真：发送按钮永不出现 → 第一次 submit 必然
+    // send_button_not_found → 主进程键盘兜底（清空校验通过后逐字符重打）
+    // → 第二次 submit 仍无按钮 → 主进程发一次可信 Enter → fixture 的
+    // keydown 监听器用真实输入框内容渲染用户消息并清空 → confirm 通过。
+    // 这条链路覆盖「editor holds 4286 vs expected 2054」修复后的完整路径。
+    await setupTwoCards(page, '/claude', '/chatgpt?mode=needs-keyboard')
+    const gptBefore = ai.prompts('chatgpt').length
+    const claudeBefore = ai.prompts('claude').length
+
+    const question = '键盘兜底链路验收'
+    await page.locator('.relay-bar__input').fill(question)
+    await page.locator('.relay-bar__start').click()
+    // 三轮全部经兜底 + 可信 Enter 完成：GPT 收到 2 条、Claude 收到 1 条。
+    await expect.poll(
+      () => ai.prompts('chatgpt').length === gptBefore + 2 && ai.prompts('claude').length === claudeBefore + 1,
+      { timeout: 150_000 }
+    ).toBe(true)
+    await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 15_000 })
+    // 完成后回到 idle：状态栏元素隐藏；任何时刻都不允许残留错误标记。
+    await expect(page.locator('.relay-bar__status[data-error="true"]')).toHaveCount(0, { timeout: 15_000 })
+    // 消息准确性：第一轮原始问题原样发出（经可信键盘逐字符写入）。
+    expect(ai.prompts('chatgpt').slice(gptBefore)[0]).toBe(question)
   } finally {
     await app.close()
     rmSync(dataDir, { recursive: true, force: true })
