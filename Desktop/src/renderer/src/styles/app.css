@@ -2464,6 +2464,20 @@ textarea {
   -webkit-app-region: no-drag;
 }
 
+/* .canvas-topbar 是窗口拖拽区（-webkit-app-region: drag，子元素会继承）。
+   下拉切换器与它的全屏遮罩必须显式退出拖拽区，否则真实鼠标点击会被
+   Electron 原生当成拖动窗口，DOM onClick（选画布 / 新建 / 重命名 / 删除 /
+   点遮罩关闭）全部不触发——表现为「点开画布名称后卡住」。
+   CDP/Playwright 派发 DOM 事件会绕过原生层，因此只能靠真实鼠标复现。 */
+.canvas-topbar button,
+.canvas-topbar input,
+.canvas-topbar kbd,
+.canvas-topbar .switcher-wrap,
+.canvas-topbar .switcher-pop,
+.canvas-topbar .pop-backdrop {
+  -webkit-app-region: no-drag;
+}
+
 .canvas-topbar .spacer {
   flex: 1;
 }
