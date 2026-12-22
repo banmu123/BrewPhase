@@ -108,6 +108,90 @@ export function selectAllModifiersFor(platform: NodeJS.Platform): Array<'meta' |
   return platform === 'darwin' ? ['meta'] : ['control']
 }
 
+/** 主进程侧逐行归一化（与页面脚本 __bpLineNormalize 同一规则，纯函数）。 */
+function lineNormalizeForWrite(text: string): string {
+  const lines = String(text ?? '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((line) => line.replace(/^\s+/, '').replace(/\s+$/, ''))
+  const out: string[] = []
+  for (const line of lines) {
+    const empty = line === ''
+    if (empty && (out.length === 0 || out[out.length - 1] === '')) continue
+    out.push(line)
+  }
+  while (out.length > 0 && out[out.length - 1] === '') out.pop()
+  return out.join('\n')
+}
+
+/**
+ * 写入校验（问题3，纯函数，单测覆盖）：
+ * - 多行文本逐行比较（合并连续空行后）——换行丢失一定能被发现；
+ * - 单行文本保持原有空白容错（__bpNormalize 去空白相等即可）。
+ */
+export function textMatchesForWrite(actual: string, expected: string): boolean {
+  if (lineNormalizeForWrite(actual) === lineNormalizeForWrite(expected)) return true
+  if (String(expected ?? '').indexOf('\n') === -1) {
+    return normalizeForMatch(actual) === normalizeForMatch(expected)
+  }
+  return false
+}
+
+/**
+ * 可信键盘输入的完整事件序列（问题3，纯函数，单测 + Electron 实测覆盖）。
+ *
+ * 换行**不能**用 char '\\n'：Electron sendInputEvent 实测 char '\\n' 不会产生
+ * 任何输入（换行全部丢失）；也不能用裸 Enter（会触发发送）。实测有效序列为
+ * `keyDown Enter(shift) → char '\\r'(shift) → keyUp Enter(shift)`，它触发
+ * beforeinput insertLineBreak，且不触发 Enter 发送处理器。
+ */
+export type KeyboardInputEventLike = {
+  type: 'keyDown' | 'keyUp' | 'char'
+  keyCode: string
+  modifiers?: Array<'shift' | 'meta' | 'control'>
+}
+
+export function buildKeyboardInputEvents(prompt: string): KeyboardInputEventLike[] {
+  const events: KeyboardInputEventLike[] = []
+  for (const ch of prompt) {
+    if (ch === '\n') {
+      events.push({ type: 'keyDown', keyCode: 'Enter', modifiers: ['shift'] })
+      events.push({ type: 'char', keyCode: '\r', modifiers: ['shift'] })
+      events.push({ type: 'keyUp', keyCode: 'Enter', modifiers: ['shift'] })
+    } else if (ch === '\r') {
+      continue
+    } else {
+      // 完整键盘序列（与真实打字一致）：keyDown → char → keyUp。
+      // 单独的 char 事件实测不被 ChatGPT composer 的状态联动识别。
+      events.push({ type: 'keyDown', keyCode: ch })
+      events.push({ type: 'char', keyCode: ch })
+      events.push({ type: 'keyUp', keyCode: ch })
+    }
+  }
+  return events
+}
+
+/**
+ * 写入校验脚本（问题3）：读取**被 focusScript 标记的那个编辑器**——不是页面
+ * 上第一个 contenteditable（页面上可能有隐藏的诱饵/多个编辑器）。
+ * focusScript 必须给目标元素设置 `data-bp-focus-target="1"`。
+ */
+export const VERIFY_EDITOR_SCRIPT = `(() => {
+  const el = document.querySelector('[data-bp-focus-target="1"]')
+  const text = el ? (typeof el.value === 'string' ? el.value : (el.innerText || '')) : ''
+  return JSON.stringify({ text })
+})()`
+
+/** 提交结束清理（P0-2 取消标记 + 问题3 焦点目标标记）。 */
+export const SUBMIT_CLEANUP_SCRIPT = `(() => {
+  try { delete window.__bpSubmitAbort } catch (e) {}
+  try {
+    var marked = document.querySelectorAll('[data-bp-focus-target]')
+    for (var i = 0; i < marked.length; i++) marked[i].removeAttribute('data-bp-focus-target')
+  } catch (e) {}
+  return true
+})()`
+
 /** 单次轮询读数：是否在生成 + 最近一条回答。 */
 export type AIPollResult = {
   generating: boolean
@@ -234,10 +318,91 @@ function __bpInputText(el) {
 function __bpNormalize(text) {
   return String(text || '').replace(/\\s+/g, '')
 }
+/**
+ * 逐行归一化（问题3）：去每行首尾空白、合并连续空行、去首尾空行。
+ * 与去全部空白的 __bpNormalize 不同——换行丢失（line1\\nline2 → line1line2）
+ * 在这里**一定能被发现**；只容忍空行数量 / 行尾空白的表示差异。
+ */
+function __bpLineNormalize(text) {
+  var lines = String(text == null ? '' : text).replace(/\\r/g, '').split('\\n')
+  var out = []
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].replace(/^\\s+/, '').replace(/\\s+$/, '')
+    var empty = line === ''
+    if (empty && (out.length === 0 || out[out.length - 1] === '')) continue
+    out.push(line)
+  }
+  while (out.length > 0 && out[out.length - 1] === '') out.pop()
+  return out.join('\\n')
+}
+/** 写入校验：多行文本逐行比较（换行丢失必败）；单行文本保持原空白容错。 */
+function __bpWriteMatches(actual, expected) {
+  if (__bpLineNormalize(actual) === __bpLineNormalize(expected)) return true
+  if (String(expected || '').indexOf('\\n') === -1) return __bpNormalize(actual) === __bpNormalize(expected)
+  return false
+}
+/**
+ * 用户消息追踪（问题2，提交确认与 poll 共用同一套识别规则）。
+ * 身份优先用节点稳定属性（keyAttrs：如 data-message-id / data-turn-key）；
+ * 没有稳定属性的节点在发送前打上 data-bp-user-seen 标记（Begin 调用时对
+ * 现有节点打标），之后「没有标记的节点」= 本轮新出现。
+ * seq 单调递增（已识别的 key/节点不再重复计数），不依赖当前 DOM 节点数量——
+ * 虚拟列表卸载旧节点不会让 seq 变小、新节点仍能被识别。
+ */
+var __BP_USER_SEEN_ATTR = 'data-bp-user-seen'
+function __bpUserKey(node, keyAttrs) {
+  for (var i = 0; i < keyAttrs.length; i++) {
+    var v = node.getAttribute && node.getAttribute(keyAttrs[i])
+    if (v) return keyAttrs[i] + ':' + v
+  }
+  return ''
+}
+function __bpUserTrackBegin(nodes, keyAttrs) {
+  var st = { initialized: true, keys: [], seq: 0 }
+  for (var i = 0; i < nodes.length; i++) {
+    var k = __bpUserKey(nodes[i], keyAttrs)
+    if (k) {
+      if (st.keys.indexOf(k) === -1) st.keys.push(k)
+    } else {
+      try { nodes[i].setAttribute(__BP_USER_SEEN_ATTR, '1') } catch (e) {}
+    }
+  }
+  window.__bpUserTrack = st
+  return { seq: 0, keys: st.keys.length }
+}
+function __bpUserTrackScan(nodes, keyAttrs) {
+  var st = window.__bpUserTrack
+  if (!st || !st.initialized) {
+    st = { initialized: false, keys: [], seq: 0 }
+    window.__bpUserTrack = st
+  }
+  var fresh = []
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i]
+    var k = __bpUserKey(n, keyAttrs)
+    var isNew = false
+    if (k) {
+      if (st.keys.indexOf(k) === -1) { st.keys.push(k); isNew = true }
+    } else {
+      var seen = false
+      try { seen = n.getAttribute(__BP_USER_SEEN_ATTR) === '1' } catch (e) {}
+      if (!seen) {
+        try { n.setAttribute(__BP_USER_SEEN_ATTR, '1') } catch (e) {}
+        if (st.initialized) isNew = true
+      }
+    }
+    if (isNew) {
+      st.seq += 1
+      fresh.push(__bpText(n))
+    }
+  }
+  var last = nodes.length > 0 ? __bpText(nodes[nodes.length - 1]) : ''
+  return { seq: st.seq, lastText: last, fresh: fresh }
+}
 function __bpTypeInto(el, text) {
-  // 短路：输入框里已经是对目标文本（上一次主进程 insertText 写好的）时，
+  // 短路：输入框里已经是对目标文本（上一次主进程 insertText / 可信键盘写好的）时，
   // 直接算写入成功——不重写、不清空，交由调用方直接走发送。
-  if (__bpNormalize(__bpInputText(el)) === __bpNormalize(text)) return true
+  if (__bpWriteMatches(__bpInputText(el), text)) return true
   try { el.focus() } catch (e) {}
   // 先清空：上一次失败的残留文本会叠加在输入框里（用户实测出现过多个
   // 换行加上残留文本的叠加形态），叠加会让写入校验永远失败。
@@ -253,9 +418,9 @@ function __bpTypeInto(el, text) {
   } catch (e) {}
   // 路径 1：execCommand insertText（contenteditable 的常规通道）。
   // execCommand 返回 true 不代表文本真的写对了：长文本 / 含尖括号的转发消息
-  // 在部分编辑器上会被多写入字符。校验归一化后一致才算成功。
+  // 在部分编辑器上会被多写入字符。校验（逐行、能发现换行丢失）一致才算成功。
   // 若「DOM 写进了但框架状态没更新」（发送按钮不出现），主进程会用
-  // webContents.insertText 以可信输入重写一次后重跑本脚本（见 types.ts）。
+  // 可信鼠标点击 + 可信键盘重写一次后重跑本脚本（见 types.ts）。
   try {
     el.focus()
     var sel2 = window.getSelection()
@@ -265,14 +430,14 @@ function __bpTypeInto(el, text) {
     sel2.removeAllRanges()
     sel2.addRange(range2)
     if (document.execCommand('insertText', false, text)) {
-      if (__bpNormalize(__bpInputText(el)) === __bpNormalize(text)) return true
+      if (__bpWriteMatches(__bpInputText(el), text)) return true
     }
   } catch (e) {}
   // 路径 2：textContent + input（兜底——框架感知最弱，仅保底）。
   try {
     el.textContent = text
     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }))
-    return __bpNormalize(__bpInputText(el)) === __bpNormalize(text)
+    return __bpWriteMatches(__bpInputText(el), text)
   } catch (e) { return false }
 }
 function __bpClickFirst(cands) {
@@ -346,12 +511,29 @@ export function createScriptAdapter(params: {
   allowedHosts: readonly string[]
   homeURL: string
   probeScript: () => string
-  submitScript: (prompt: string) => string
+  /**
+   * submitScript(prompt, opts)：opts.trustedTyped=true 表示当前编辑器内容
+   * 已由主进程可信键盘写入并校验通过——等待按钮期间**不得再重写文本**
+   * （问题3：旧唤醒重写会用 execCommand 覆盖掉逐行精确的多行内容）。
+   */
+  submitScript: (prompt: string, opts?: { trustedTyped?: boolean }) => string
   pollScript: () => string
-  /** 聚焦输入框并清空（供真实粘贴兜底前置）；返回 true 表示找到了编辑器。 */
+  /** 聚焦目标输入框并设置 data-bp-focus-target 标记；返回输入框中心坐标。 */
   focusScript: () => string
+  /**
+   * 问题1：可信 Enter 兜底前的基线记录脚本——发送前统计回答基线、
+   * 建立用户消息追踪（与 submitScript 用同一套 __bpUserTrackBegin），
+   * 结果存 window.__bpSendBaseline 供 confirmSubmitScript 读取。
+   */
+  prepareSendScript?: () => string
+  /**
+   * 问题1：可信 Enter 已经发出后的**只确认**脚本——等待本轮用户消息节点
+   * （节点身份 + 文本归属）出现；确认不了返回 submit_outcome_unknown；
+   * 绝不点击也不再次发送。
+   */
+  confirmSubmitScript?: (prompt: string) => string
 }): AIPlatformAdapter {
-  const { id, displayName, allowedHosts, homeURL, probeScript, submitScript, pollScript, focusScript } = params
+  const { id, displayName, allowedHosts, homeURL, probeScript, submitScript, pollScript, focusScript, prepareSendScript, confirmSubmitScript } = params
   return {
     id,
     displayName,
@@ -365,20 +547,15 @@ export function createScriptAdapter(params: {
     },
     async submit(context, prompt, signal) {
       const page = context.webContents
-      // P0-2：先注册取消监听、再初始化页面标记——注册与初始化之间的取消不漏。
-      // 页面脚本在自己内部的等待循环里轮询 window.__bpSubmitAbort（executeJavaScript
-      // 启动的脚本不会因为主进程不再 await 而停下，必须由页面侧自查）。
+      // 问题5：已取消的信号直接返回——不执行任何页面脚本。否则取消标记会先被
+      // 置为 true、紧接着又被初始化成 false，提交脚本照常执行、消息照样发出。
+      if (signal?.isCancelled()) {
+        return { ok: false, reason: 'cancelled_before_submit', baseline: 0, phase: 'cancelled' }
+      }
       let off: (() => void) | undefined
-      let abortRequested = signal ? signal.isCancelled() : false
+      let abortRequested = false
       const pushAbort = () => {
         void page.executeJavaScript('window.__bpSubmitAbort = true; true').catch(() => undefined)
-      }
-      if (signal) {
-        off = signal.onCancel(() => {
-          abortRequested = true
-          pushAbort()
-        })
-        if (abortRequested) pushAbort()
       }
       try {
         try {
@@ -388,10 +565,25 @@ export function createScriptAdapter(params: {
           // 但也不能假设安全），明确失败并停止当前 Relay，不自动重试。
           return submitOutcomeUnknown(String(error instanceof Error ? error.message : error))
         }
+        // P0-2：初始化之后再注册取消监听（反之取消标记会被初始化覆盖）。
+        // 页面脚本在自己内部的等待循环里轮询 window.__bpSubmitAbort（executeJavaScript
+        // 启动的脚本不会因为主进程不再 await 而停下，必须由页面侧自查）。
+        if (signal) {
+          off = signal.onCancel(() => {
+            abortRequested = true
+            pushAbort()
+          })
+          // 初始化 await 期间发生的取消：补写标记并立刻退出（发送从未发生）。
+          if (signal.isCancelled()) {
+            abortRequested = true
+            pushAbort()
+            return { ok: false, reason: 'cancelled_before_submit', baseline: 0, phase: 'cancelled' }
+          }
+        }
 
-        const runSubmitScript = async (): Promise<AISubmitResult> => {
+        const runSubmitScript = async (trustedTyped = false): Promise<AISubmitResult> => {
           try {
-            return (await page.executeJavaScript(submitScript(prompt))) as AISubmitResult
+            return (await page.executeJavaScript(submitScript(prompt, { trustedTyped }))) as AISubmitResult
           } catch (error) {
             // executeJavaScript 级异常（页面销毁 / 导航 / 渲染进程崩溃）：无法知道
             // 发送动作是否已经发生——按结果未知处理，绝不默认「没发出去」而重发。
@@ -409,16 +601,15 @@ export function createScriptAdapter(params: {
         if (abortRequested || signal?.isCancelled()) {
           return { ok: false, reason: 'cancelled_before_submit', baseline: first.baseline, phase: 'cancelled' }
         }
-        // 真实剪贴板粘贴兜底：ProseMirror 对不可信合成事件与部分程序化写入
+        // 可信键盘兜底：ProseMirror 对不可信合成事件与部分程序化写入
         // 可能「DOM 变了但框架状态没更新」（输入框有文本、发送按钮不出现）。
-        // webContents.paste() 是可信用户手势（等价 Ctrl+V），粘贴事件由
-        // ProseMirror 自己处理，框架必然感知——发送按钮随之出现。
         try {
           // ProseMirror 会回滚「未同步 selection 的程序化 DOM 修改」——execCommand /
           // paste / char 在选区未就位时全部被 PM 重绘掉（用户实测：输入框有文本、
-          // 发送按钮永远不出现）。正确顺序：可信鼠标点击输入框（同步 PM selection）
-          // → 全选（macOS Command+A / Windows·Linux Ctrl+A）→ Backspace 清空 →
-          // 逐字符可信键盘输入。
+          // 发送按钮永远不出现）。正确顺序：可信鼠标点击输入框（同步 PM selection，
+          // focusScript 同时给目标打 data-bp-focus-target 标记）→ 全选（macOS
+          // Command+A / Windows·Linux Ctrl+A）→ Backspace 清空 → 可信键盘输入
+          // （换行用 Shift+Enter，见 buildKeyboardInputEvents）。
           const target = (await page.executeJavaScript(focusScript())) as { x: number; y: number } | null
           if (!target) return first
           page.focus()
@@ -428,32 +619,32 @@ export function createScriptAdapter(params: {
           const selectAllModifiers = selectAllModifiersFor(process.platform)
           page.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: selectAllModifiers })
           page.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: selectAllModifiers })
+          // 实测（Electron）：macOS 的 Cmd+A 是菜单快捷键（key equivalent），
+          // 程序化 sendInputEvent 到不了原生菜单 → 全选不生效、旧文本残留叠加。
+          // 平台组合键保留（Windows/Linux 由渲染进程处理），再用 webContents
+          // 的 selectAll() 幂等兜底，确保选区一定覆盖当前编辑器全部内容。
+          try {
+            page.selectAll()
+          } catch {
+            // 个别环境无 selectAll（测试替身）：组合键仍已尝试。
+          }
           await new Promise((r) => setTimeout(r, 80))
           page.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
           page.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
           await new Promise((r) => setTimeout(r, 120))
-          for (const ch of prompt) {
-            // 完整键盘序列（与真实打字一致）：keyDown → char → keyUp。
-            // 单独的 char 事件实测不被 ChatGPT composer 的状态联动识别。
-            page.sendInputEvent({ type: 'keyDown', keyCode: ch })
-            page.sendInputEvent({ type: 'char', keyCode: ch })
-            page.sendInputEvent({ type: 'keyUp', keyCode: ch })
+          for (const event of buildKeyboardInputEvents(prompt)) {
+            page.sendInputEvent(event as unknown as Electron.KeyboardInputEvent)
           }
           // PM 的 DOM→state 同步是异步批处理：给足 flush 时间再校验。
           await new Promise((r) => setTimeout(r, 800))
-          // 写入验证：编辑器必须持有完整目标文本才允许进入第二次提交——
-          // 绝不因为输入失败而把上一轮残留内容发出去。
-          const verifyRaw = (await page.executeJavaScript(`(() => {
-            const el = document.querySelector('[contenteditable="true"]')
-            const text = el ? (typeof el.value === 'string' ? el.value : (el.innerText || '')) : ''
-            return JSON.stringify({ text })
-          })()`)) as string
+          // 写入验证（问题3）：读取**被聚焦/输入的那个编辑器**（标记元素），
+          // 逐行比较——换行丢失一定能发现；绝不因为输入失败进入第二次提交。
+          const verifyRaw = (await page.executeJavaScript(VERIFY_EDITOR_SCRIPT)) as string
           const verify = JSON.parse(verifyRaw) as { text?: string }
-          const actual = normalizeForMatch(verify.text ?? '')
-          if (actual !== normalizeForMatch(prompt)) {
+          if (!textMatchesForWrite(verify.text ?? '', prompt)) {
             return {
               ok: false,
-              reason: `input_write_failed (keyboard fallback verification failed: editor holds ${actual.length} chars, expected ${normalizeForMatch(prompt).length})`,
+              reason: `input_write_failed (keyboard fallback verification failed: editor holds ${String(verify.text ?? '').length} chars, expected ${prompt.length})`,
               baseline: first.baseline,
               phase: 'write'
             }
@@ -462,13 +653,52 @@ export function createScriptAdapter(params: {
           console.error('[adapter] keyboard fallback threw', String(error instanceof Error ? error.message : error))
           return first
         }
-        // 第二次提交脚本：写入短路（文本已是目标）→ 校验 → 发送 → 确认。
+        // 兜底写入与校验均已通过；发送前最后一道取消检查。
+        if (abortRequested || signal?.isCancelled()) {
+          return { ok: false, reason: 'cancelled_before_submit', baseline: first.baseline, phase: 'cancelled' }
+        }
+        // 第二次提交脚本：写入短路（文本已是目标，且 trustedTyped 禁止唤醒重写
+        // 覆盖可信键盘写入的逐行内容）→ 校验 → 等待按钮 → 点击 → 确认。
         // 无论第二次结果如何都不再有第三次自动尝试——一轮最多一次自动兜底。
-        return await runSubmitScript()
+        const second = await runSubmitScript(true)
+        if (second.ok) return second
+        // 问题1：兜底写入并校验通过，但发送按钮仍不可用（phase send = 发送动作从未
+        // 发生）→ 检查取消 → 记录基线 → 用 sendInputEvent 发**一次**可信 Enter →
+        // 之后只做确认；确认不了就返回 submit_outcome_unknown，绝不再次发送。
+        if (
+          classifySubmitFailure(second.reason) === 'retry_send' &&
+          prepareSendScript &&
+          confirmSubmitScript
+        ) {
+          if (abortRequested || signal?.isCancelled()) {
+            return { ok: false, reason: 'cancelled_before_submit', baseline: second.baseline, phase: 'cancelled' }
+          }
+          try {
+            await page.executeJavaScript(prepareSendScript())
+          } catch (error) {
+            return submitOutcomeUnknown(String(error instanceof Error ? error.message : error))
+          }
+          // 基线记录后、真正按下 Enter 之前的最后一道取消检查。
+          if (abortRequested || signal?.isCancelled()) {
+            return { ok: false, reason: 'cancelled_before_submit', baseline: second.baseline, phase: 'cancelled' }
+          }
+          // 发送动作：只发一次可信 Enter（keyDown + keyUp；实测不会向
+          // contenteditable 插入换行，只触发页面的 Enter 发送处理器）。
+          page.focus()
+          page.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+          page.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+          // 之后只做确认（只读，不再点击/不再输入）。
+          try {
+            return (await page.executeJavaScript(confirmSubmitScript(prompt))) as AISubmitResult
+          } catch (error) {
+            return submitOutcomeUnknown(String(error instanceof Error ? error.message : error))
+          }
+        }
+        return second
       } finally {
-        // P0-2 清理：注销取消监听并移除页面侧标记（任务完成后不留监听器与残留状态）。
+        // P0-2 清理：注销取消监听并移除页面侧标记（取消标记 + 焦点目标标记）。
         off?.()
-        void page.executeJavaScript('try { delete window.__bpSubmitAbort } catch (e) {}; true').catch(() => undefined)
+        void page.executeJavaScript(SUBMIT_CLEANUP_SCRIPT).catch(() => undefined)
       }
     },
     async poll(context) {

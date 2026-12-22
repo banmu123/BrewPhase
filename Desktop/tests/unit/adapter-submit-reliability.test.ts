@@ -28,31 +28,63 @@ function asSignal(control: TurnControl): SubmissionSignal {
  */
 
 const SUBMIT_MARKER = 'BP-TEST-SUBMIT'
+const PREPARE_MARKER = 'BP-TEST-PREPARE'
+const CONFIRM_MARKER = 'BP-TEST-CONFIRM'
 
 type RecordedCall = { kind: string; script: string }
 
 function makeWorld(options: {
   submitResponses: AISubmitResult[]
+  /** 可信 Enter 兜底路径的确认脚本响应队列。 */
+  confirmResponses?: AISubmitResult[]
   /** submitScript 调用时抛出（模拟 executeJavaScript 级异常）。 */
   submitThrows?: Error
   /** 编辑器当前文本（写入验证脚本读取）。 */
   editorText?: string
   /** 验证脚本执行时的钩子（模拟取消竞态等）。 */
   onVerify?: () => void
+  /** 基线脚本执行时的钩子（模拟「记录基线后、可信 Enter 前」取消竞态）。 */
+  onPrepare?: () => void
 }) {
   const calls: RecordedCall[] = []
   const inputEvents: Array<Record<string, unknown>> = []
+  /** 关键动作先后顺序（断言「基线先于可信 Enter、Enter 先于确认」）。 */
+  const order: string[] = []
   let responses = [...options.submitResponses]
+  const confirmResponses = [...(options.confirmResponses ?? [])]
+  const isPlainEnter = (event: Record<string, unknown>): boolean => {
+    if (event.type !== 'keyDown' || event.keyCode !== 'Enter') return false
+    const mods = event.modifiers
+    return !Array.isArray(mods) || mods.length === 0
+  }
   const webContents = {
     focus: vi.fn(),
-    sendInputEvent: vi.fn((event: Record<string, unknown>) => inputEvents.push(event)),
+    selectAll: vi.fn(),
+    sendInputEvent: vi.fn((event: Record<string, unknown>) => {
+      inputEvents.push(event)
+      order.push(isPlainEnter(event) ? 'enter' : 'input')
+    }),
     executeJavaScript: vi.fn(async (script: string) => {
       if (script.includes(SUBMIT_MARKER)) {
         calls.push({ kind: 'submit', script })
+        order.push('submit')
         if (options.submitThrows) throw options.submitThrows
         const next = responses.shift()
         if (!next) throw new Error('unexpected extra submit call')
         // Electron executeJavaScript 会把页面脚本返回的对象反序列化成对象。
+        return next
+      }
+      if (script.includes(PREPARE_MARKER)) {
+        calls.push({ kind: 'prepare', script })
+        order.push('prepare')
+        options.onPrepare?.()
+        return { baseline: 3, userSeq: 0 }
+      }
+      if (script.includes(CONFIRM_MARKER)) {
+        calls.push({ kind: 'confirm', script })
+        order.push('confirm')
+        const next = confirmResponses.shift()
+        if (!next) throw new Error('unexpected confirm call')
         return next
       }
       if (script.includes('__bpSubmitAbort = true')) {
@@ -69,10 +101,12 @@ function makeWorld(options: {
       }
       if (script.includes('getBoundingClientRect')) {
         calls.push({ kind: 'focus', script })
+        order.push('focus')
         return { x: 10, y: 10 }
       }
       if (script.includes('JSON.stringify({ text })')) {
         calls.push({ kind: 'verify', script })
+        order.push('verify')
         options.onVerify?.()
         return JSON.stringify({ text: options.editorText ?? '' })
       }
@@ -88,11 +122,13 @@ function makeWorld(options: {
     probeScript: () => '({})',
     submitScript: () => `/* ${SUBMIT_MARKER} */`,
     pollScript: () => '({})',
-    focusScript: () => '(() => { void document.querySelector("i").getBoundingClientRect(); return JSON.stringify({ x: 1, y: 1 }) })()'
-  })
+    focusScript: () => '(() => { void document.querySelector("i").getBoundingClientRect(); return JSON.stringify({ x: 1, y: 1 }) })()',
+    prepareSendScript: () => `/* ${PREPARE_MARKER} */`,
+    confirmSubmitScript: () => `/* ${CONFIRM_MARKER} */`
+  } as Parameters<typeof createScriptAdapter>[0])
 
   const context = { tabId: 't1', webContents, url: 'https://test.local/', title: 'T' }
-  return { adapter, context, calls, inputEvents, webContents }
+  return { adapter, context, calls, inputEvents, order, webContents }
 }
 
 function kind(calls: RecordedCall[]): string[] {
@@ -292,7 +328,7 @@ describe('P0-1 createScriptAdapter.submit 的重试状态机', () => {
     expect(result.phase).toBe('cancelled')
   })
 
-  it('进入 submit 前已取消 → 不做任何兜底，直接返回 cancelled_before_submit', async () => {
+  it('问题5：进入 submit 前已取消 → 不执行任何脚本（连初始化都不做），直接返回 cancelled_before_submit', async () => {
     const source = new TurnCancelSource()
     const world = makeWorld({
       submitResponses: [{ ok: false, reason: 'send_button_not_found []', baseline: 0, phase: 'send' }]
@@ -303,8 +339,128 @@ describe('P0-1 createScriptAdapter.submit 的重试状态机', () => {
     expect(result.phase).toBe('cancelled')
     expect(result.reason).toBe('cancelled_before_submit')
     expect(world.inputEvents).toHaveLength(0)
-    // 第二个响应没被消费——没有第二次提交。
+    // 已取消的信号不得发送：连 init / submit 脚本都不执行（避免 abort 标记
+    // 先被置位又被初始化为 false，消息照样发出）。
+    expect(world.calls).toHaveLength(0)
+    expect(world.webContents.executeJavaScript).not.toHaveBeenCalled()
+  })
+
+  it('问题3：多行文本换行丢失 → 写入校验失败，不进入第二次提交', async () => {
+    const prompt = 'line1\nline2'
+    const world = makeWorld({
+      submitResponses: [
+        { ok: false, reason: 'input_write_failed', baseline: 0, phase: 'write' },
+        okResult()
+      ],
+      // 兜底输入把换行丢了：去空白后与 prompt 相同，逐行比较必须发现差异。
+      editorText: 'line1line2'
+    })
+    const result = await world.adapter.submit(world.context, prompt)
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('input_write_failed')
     expect(kind(world.calls).filter((k) => k === 'submit')).toHaveLength(1)
+  })
+
+  it('问题3：换行用 Shift+Enter（keyDown Enter + char \\r + keyUp Enter），绝不发裸 Enter / char 换行', async () => {
+    const prompt = 'a\nb\nc'
+    const world = makeWorld({
+      submitResponses: [
+        { ok: false, reason: 'input_write_failed', baseline: 0, phase: 'write' },
+        okResult()
+      ],
+      editorText: prompt
+    })
+    const result = await world.adapter.submit(world.context, prompt)
+    expect(result.ok).toBe(true)
+    const newlineEvents = world.inputEvents.filter(
+      (e) =>
+        (e.type === 'keyDown' && e.keyCode === 'Enter') ||
+        (e.type === 'char' && (e.keyCode === '\r' || e.keyCode === '\n' || e.keyCode === 'Enter')) ||
+        (e.type === 'keyUp' && e.keyCode === 'Enter')
+    )
+    // 2 个换行 × 3 事件（keyDown + char + keyUp），全部带 shift 修饰键。
+    expect(newlineEvents).toHaveLength(6)
+    for (const ev of newlineEvents) expect(ev.modifiers).toEqual(['shift'])
+    expect(newlineEvents.map((e) => e.type)).toEqual([
+      'keyDown',
+      'char',
+      'keyUp',
+      'keyDown',
+      'char',
+      'keyUp'
+    ])
+    // 绝没有「裸 Enter」（会触发发送）也没有 char '\n'（换行会丢）。
+    const bareEnter = world.inputEvents.filter(
+      (e) => e.keyCode === 'Enter' && !(Array.isArray(e.modifiers) && e.modifiers.includes('shift'))
+    )
+    expect(bareEnter).toHaveLength(0)
+    const rawNewlineChars = world.inputEvents.filter((e) => e.type === 'char' && e.keyCode === '\n')
+    expect(rawNewlineChars).toHaveLength(0)
+  })
+
+  it('问题1：兜底校验通过但按钮仍不可用 → 检查取消+记录基线+单次可信 Enter+只做确认', async () => {
+    const prompt = '容错测试'
+    const world = makeWorld({
+      submitResponses: [
+        { ok: false, reason: 'input_write_failed', baseline: 0, phase: 'write' },
+        { ok: false, reason: 'send_button_not_ready []', baseline: 0, phase: 'send' }
+      ],
+      confirmResponses: [okResult({ baseline: 3, userMessageSeq: 1 })],
+      editorText: prompt
+    })
+    const result = await world.adapter.submit(world.context, prompt)
+    expect(result.ok).toBe(true)
+    expect(result.baseline).toBe(3)
+    // 关键动作顺序：兜底写入校验 → 二次提交（仍无按钮）→ 记录基线 → 可信 Enter → 只做确认。
+    const keyOrder = world.order.filter((o) => ['submit', 'focus', 'verify', 'prepare', 'enter', 'confirm'].includes(o))
+    expect(keyOrder).toEqual(['submit', 'focus', 'verify', 'submit', 'prepare', 'enter', 'confirm'])
+    // 可信 Enter 恰好一次（keyDown + keyUp，无 shift、无 char），绝不第二次发送。
+    const plainEnter = world.inputEvents.filter((e) => e.keyCode === 'Enter')
+    expect(plainEnter.map((e) => e.type)).toEqual(['keyDown', 'keyUp'])
+    expect(plainEnter.every((e) => !Array.isArray(e.modifiers) || e.modifiers.length === 0)).toBe(true)
+    // 没有第三次 submit 脚本调用。
+    expect(kind(world.calls).filter((k) => k === 'submit')).toHaveLength(2)
+  })
+
+  it('问题1：可信 Enter 之后确认失败 → 只返回 submit_outcome_unknown，绝不再次发送', async () => {
+    const prompt = '容错测试'
+    const world = makeWorld({
+      submitResponses: [
+        { ok: false, reason: 'send_button_not_found []', baseline: 0, phase: 'send' },
+        { ok: false, reason: 'send_button_not_found []', baseline: 0, phase: 'send' }
+      ],
+      confirmResponses: [submitOutcomeUnknown('confirm grace window elapsed')],
+      editorText: prompt
+    })
+    const result = await world.adapter.submit(world.context, prompt)
+    expect(result.ok).toBe(false)
+    expect(result.phase).toBe('confirm')
+    expect(result.reason).toContain('submit_outcome_unknown')
+    // 可信 Enter 只发生过一次；确认之后没有任何再次提交。
+    expect(world.inputEvents.filter((e) => e.keyCode === 'Enter')).toHaveLength(2) // keyDown + keyUp
+    expect(kind(world.calls).filter((k) => k === 'submit')).toHaveLength(2)
+  })
+
+  it('问题1：可信 Enter 之前检查取消 → 取消则变为 cancelled_before_submit，不按 Enter', async () => {
+    const source = new TurnCancelSource()
+    const prompt = '容错测试'
+    const world = makeWorld({
+      submitResponses: [
+        { ok: false, reason: 'send_button_not_found []', baseline: 0, phase: 'send' },
+        { ok: false, reason: 'send_button_not_found []', baseline: 0, phase: 'send' }
+      ],
+      editorText: prompt,
+      // 二次提交返回后、可信 Enter 之前取消：onVerify 太早（之前就会检查），
+      // 这里在 prepare 之后触发取消——需等基线脚本执行时再取消。
+      onPrepare: () => source.cancel()
+    })
+    const result = await world.adapter.submit(world.context, prompt, asSignal(source.control()))
+    expect(result.ok).toBe(false)
+    expect(result.phase).toBe('cancelled')
+    expect(result.reason).toBe('cancelled_before_submit')
+    // 取消发生在按下可信 Enter 之前：一次可信 Enter 都没有发出。
+    expect(world.inputEvents.filter((e) => e.keyCode === 'Enter')).toHaveLength(0)
+    expect(kind(world.calls)).not.toContain('confirm')
   })
 })
 
