@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Db } from '../database/client'
 import { insertConversation, insertMessage } from '../database/repositories/ai-conversations'
-import type { ParticipantService, TurnControl } from '../ai-chat/participant-service'
+import { TurnCancelSource, type ParticipantService, type TurnControl } from '../ai-chat/participant-service'
 import {
   isTerminalTaskState,
   type AIChatTaskState
@@ -65,6 +65,12 @@ type RelaySession = {
   cancelled: boolean
   snapshot: RelaySnapshot
   control: TurnControl
+  /**
+   * P0-2：取消事件源——cancel() 时触发监听，把取消即时推进到当前轮
+   * adapter submit 的页面侧等待循环（写入该轮 WebContents 的取消标记）。
+   * 每场独立实例；旧 session 退出时监听器随 signal 清理，不污染新任务。
+   */
+  cancelSource: TurnCancelSource
 }
 
 const EMPTY_SNAPSHOT: RelaySnapshot = {
@@ -98,8 +104,11 @@ export class RoundtableDiscussionService {
 
   cancel(): void {
     // 幂等：没有活跃 session 时是空操作；重复调用只重复置位，无副作用。
+    // P0-2：cancelSource.cancel() 同步触发监听——当前轮 adapter submit 内部的
+    // 页面侧等待循环立即收到通知并退出（未点击发送则绝不点击）。
     if (!this.active) return
     this.active.cancelled = true
+    this.active.cancelSource.cancel()
     this.active.snapshot.status = 'cancelled'
     this.active.snapshot.finishedAt = Date.now()
     this.emit()
@@ -158,11 +167,13 @@ export class RoundtableDiscussionService {
         startedAt: now,
         finishedAt: 0
       }
+      const cancelSource = new TurnCancelSource()
       const session: RelaySession = {
         taskId,
         cancelled: false,
         snapshot,
-        control: { isCancelled: () => session.cancelled }
+        control: cancelSource.control(),
+        cancelSource
       }
       this.active = session
       this.last = snapshot
@@ -217,8 +228,12 @@ export class RoundtableDiscussionService {
           this.finishTurn(record, 'sending', 0, '')
           const outcome = await this.params.participant.executeTurn(spec.tabId, prompt, session.control)
 
-          if (session.cancelled) {
-            this.finishTurn(record, 'failed', 0, 'cancelled by user')
+          // P0-2：取消按「用户停止」处理——note 保留精确阶段：
+          // cancelled_before_submit = 消息尚未提交（页面侧在点击前退出）；
+          // cancelled_after_submit = 消息可能已提交（无法撤回），但不再中继。
+          // 两种状态绝不混为一谈，也绝不继续发送下一轮。
+          if (session.cancelled || outcome.state === 'cancelled') {
+            this.finishTurn(record, 'failed', 0, outcome.note || 'cancelled by user')
             snapshot.status = 'cancelled'
             break
           }

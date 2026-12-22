@@ -94,31 +94,30 @@ function render(path: string, seen: number): string {
  * - Claude 刻意慢 4 秒：验证「先完成者先显示」与取消同步。
  * ============================================================ */
 
-const GPT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>ChatGPT fixture</title></head>
-<body>
-<div id="prompt-textarea" contenteditable="true" style="width:480px;height:64px;border:1px solid #999"></div>
-<button data-testid="send-button" onclick="__bpFixtureSend()">Send</button>
-<script>
-function __bpEscape(s) {
+const GPT_PAGE_SCRIPT_HEAD = `function __bpEscape(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
+var __MODE = __BP_MODE__
 function __bpFixtureSend() {
   var input = document.getElementById('prompt-textarea')
   var text = (input.innerText || '').trim()
   window.__lastPrompt = text
   fetch('/__record?platform=chatgpt&text=' + encodeURIComponent(text))
-  // 提交确认信号：user 节点（新版属性）+ 清空输入框，与真实 ChatGPT 一致。
-  var userMsg = document.createElement('div')
-  userMsg.setAttribute('data-conversation-role', 'user')
-  userMsg.setAttribute('data-user-message-bubble', 'true')
-  userMsg.innerText = text
-  document.body.appendChild(userMsg)
-  input.textContent = ''
-  var stop = document.createElement('button')
-  stop.setAttribute('data-testid', 'stop-button')
-  document.body.appendChild(stop)
-  setTimeout(function () {
-    stop.remove()
+  var appendUser = function (content) {
+    var userMsg = document.createElement('div')
+    userMsg.setAttribute('data-conversation-role', 'user')
+    userMsg.setAttribute('data-user-message-bubble', 'true')
+    userMsg.innerText = content
+    document.body.appendChild(userMsg)
+    return userMsg
+  }
+  var appendStop = function () {
+    var stop = document.createElement('button')
+    stop.setAttribute('data-testid', 'stop-button')
+    document.body.appendChild(stop)
+    return stop
+  }
+  var appendAnswer = function () {
     var answer = document.createElement('div')
     // 2026-12 新版容器：data-message-author-role 已消失，adapter 用
     // data-turn-response="answer" + data-turn-key（虚拟列表下的稳定序号）；
@@ -130,9 +129,54 @@ function __bpFixtureSend() {
     // （textContent 里的 \\n 会被 white-space:normal 折叠成空格）。
     answer.innerHTML = '<div data-markdown-text-style="assistant-message">## GPT 观点<br><br>- 收到的问题：' + __bpEscape(text) + '<br>- 来自 GPT-FIXTURE 的并行回答</div>'
     document.body.appendChild(answer)
-  }, 300)
+  }
+  if (__MODE === 'submit-unknown') {
+    // P0-1 仿真：send 已点击、输入框已清空，但用户消息节点**永远不出现**
+    // → 提交结果未知。适配器必须只记录一次发送且绝不自动重发。
+    input.textContent = ''
+    return
+  }
+  if (__MODE === 'late-user-node') {
+    // P0-3 仿真：先清空输入框，本轮用户消息节点延迟 900ms 才出现
+    // （真实页面「先清框、后异步渲染节点」），文本归属本轮 prompt。
+    input.textContent = ''
+    var lateStop = appendStop()
+    setTimeout(function () { appendUser(text) }, 900)
+    setTimeout(function () { lateStop.remove(); appendAnswer() }, 1200)
+    return
+  }
+  // 默认与 manual-interject：提交确认信号（user 节点 + 清空输入框）。
+  appendUser(text)
+  input.textContent = ''
+  var stop = appendStop()
+  if (__MODE === 'manual-interject') {
+    // P0-3 仿真：生成期间用户手动发送了一条新消息——文本与本轮系统
+    // 提交完全无关。poll 端必须识别为手动插话并中止，不进下一轮。
+    setTimeout(function () {
+      appendUser('用户在生成期间手动敲入的插话')
+    }, 800)
+  }
+  setTimeout(function () { stop.remove(); appendAnswer() }, 300)
 }
+var __sendBtn = document.querySelector('[data-testid="send-button"]')
+if (__MODE === 'slow-send-button') {
+  // P0-2 仿真：写入后发送按钮 4 秒后才出现（SPA 水合慢）——在等待窗口内
+  // 点击停止，页面侧取消标记应让等待循环退出，绝不点击发送。
+  __sendBtn.style.display = 'none'
+  setTimeout(function () { __sendBtn.style.display = '' }, 4000)
+}
+`
+
+function renderGptPage(mode: string): string {
+  const script = GPT_PAGE_SCRIPT_HEAD.replace('__BP_MODE__', JSON.stringify(mode))
+  return `<!doctype html><html><head><meta charset="utf-8"><title>ChatGPT fixture</title></head>
+<body>
+<div id="prompt-textarea" contenteditable="true" style="width:480px;height:64px;border:1px solid #999"></div>
+<button data-testid="send-button" onclick="__bpFixtureSend()">Send</button>
+<script>
+${script}
 </script></body></html>`
+}
 
 const GPT_LOGIN_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>ChatGPT fixture · login</title></head>
 <body>
@@ -225,7 +269,7 @@ export async function startAIFixture(): Promise<AIFixture> {
       return
     }
     response.setHeader('content-type', 'text/html; charset=utf-8')
-    if (path.startsWith('/chatgpt')) response.end(mode === 'login' ? GPT_LOGIN_PAGE : GPT_PAGE)
+    if (path.startsWith('/chatgpt')) response.end(mode === 'login' ? GPT_LOGIN_PAGE : renderGptPage(mode ?? ''))
     else if (path.startsWith('/claude')) response.end(mode === 'login' ? GPT_LOGIN_PAGE : CLAUDE_PAGE)
     else response.end('<!doctype html><html><body><main>ai fixture root</main></body></html>')
   })

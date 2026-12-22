@@ -9,15 +9,65 @@ import type {
 import { ROUNDTABLE_AI_MAX_PARTICIPANTS } from '../../shared/contracts/roundtable-ai'
 import { type AIAdapterRegistry } from './adapters/registry'
 import { createDefaultRegistry } from './adapters/platform-catalog'
-import type { AIPlatformAdapter, AIWebCardContext } from './adapters/types'
+import type { AIPlatformAdapter, AIWebCardContext, SubmissionSignal } from './adapters/types'
 import { pollUntilAnswerStable, probeWithRetry, type EngineTuning } from './automation/poll-engine'
 import { isTerminalTaskState, type AIChatTaskState, type PageProbe } from './automation/types'
 
 /**
  * 单轮执行的取消控制（跨模型 relay 用它串行取消，不依赖 roundtable 单任务记录）。
  * 与 runParticipant 内部的 run.cancelled 同一语义：驱动轮询循环退出。
+ *
+ * P0-2：可选的 onCancel 订阅——adapter submit 的页面侧等待循环靠它拿到
+ * 「用户已停止」的即时通知（写入本轮 WebContents 的取消标记）。没有订阅
+ * 能力的调用方仍可用纯 isCancelled（取消在步骤边界生效）。
  */
-export type TurnControl = { isCancelled(): boolean }
+export type TurnControl = {
+  isCancelled(): boolean
+  /** 注册取消监听；返回注销函数。可选：旧调用方兼容。 */
+  onCancel?(listener: () => void): () => void
+}
+
+/**
+ * 取消事件的唯一来源（P0-2）：cancel() 幂等且只触发一次监听回调；
+ * 每个任务/每轮使用独立实例，旧任务的监听器注销后绝不影响新任务。
+ */
+export class TurnCancelSource {
+  private cancelled = false
+  private listeners = new Set<() => void>()
+
+  isCancelled(): boolean {
+    return this.cancelled
+  }
+
+  /** 幂等停止：首次调用触发全部监听，重复调用无副作用。 */
+  cancel(): void {
+    if (this.cancelled) return
+    this.cancelled = true
+    for (const listener of [...this.listeners]) {
+      try {
+        listener()
+      } catch {
+        // 监听器异常不阻断取消传播。
+      }
+    }
+  }
+
+  /** 派生 TurnControl：isCancelled + onCancel 订阅。 */
+  control(): TurnControl {
+    return {
+      isCancelled: () => this.cancelled,
+      onCancel: (listener) => {
+        if (this.cancelled) {
+          // 订阅时已取消：立即通知一次，避免错过取消事件。
+          listener()
+          return () => undefined
+        }
+        this.listeners.add(listener)
+        return () => this.listeners.delete(listener)
+      }
+    }
+  }
+}
 
 /** 单轮执行结果：与 AIRoundtableTaskResult 同语义，但供调度服务直接消费。 */
 export type TurnOutcome = {
@@ -88,6 +138,8 @@ type ParticipantRun = {
   url: string
   title: string
   cancelled: boolean
+  /** P0-2：本run的取消事件源——cancel() 触发监听，把取消推进到 adapter submit 内部。 */
+  cancelSource: TurnCancelSource
 }
 
 type ParticipantTaskRecord = {
@@ -268,8 +320,10 @@ export class ParticipantService {
     if (!record) return
     for (const run of record.runs.values()) {
       if (!isTerminalTaskState(run.state)) {
-        // cancelled 标志驱动轮询循环退出；state 只是展示。
+        // cancelled 标志驱动轮询循环退出；cancelSource 触发监听，把取消
+        // 即时推进到 adapter submit 的页面侧等待循环（P0-2）。
         run.cancelled = true
+        run.cancelSource.cancel()
         this.apply(record, run, 'cancelled', '', 'cancelled by user')
       }
     }
@@ -283,6 +337,7 @@ export class ParticipantService {
     const run = record.runs.get(tabId)
     if (!run || isTerminalTaskState(run.state)) return
     run.cancelled = true
+    run.cancelSource.cancel()
     this.apply(record, run, 'cancelled', '', 'removed from roundtable')
     this.notify(this.snapshotOf(record))
   }
@@ -290,7 +345,9 @@ export class ParticipantService {
   // MARK: - 单参与者执行
 
   private async runParticipant(record: ParticipantTaskRecord, run: ParticipantRun): Promise<void> {
-    const outcome = await this.performTurn(run, record.prompt, { isCancelled: () => run.cancelled })
+    // P0-2：并行路径同样走带 onCancel 的 control——用户停止能即时推进到
+    // adapter submit 的页面侧等待循环，而不是只在步骤边界生效。
+    const outcome = await this.performTurn(run, record.prompt, run.cancelSource.control())
     this.apply(record, run, outcome.state, outcome.content, outcome.note)
   }
 
@@ -329,15 +386,29 @@ export class ParticipantService {
       }
 
       // sending：写入并提交，拿回答基线（基线在 Adapter 内部、点击前统计）。
+      // P0-2：把控制器的取消通知传给 adapter——等待发送按钮期间用户停止，
+      // 页面脚本即时退出，绝不带病点击发送；点击前还有最后一道取消检查。
       if (control.isCancelled()) return outcome('cancelled')
       const live = this.requireContext(run)
-      const submit = await run.adapter.submit(live, prompt)
-      if (!submit.ok) return outcome('failed', '', submit.reason || 'submit failed')
+      const signal: SubmissionSignal = {
+        isCancelled: () => control.isCancelled(),
+        onCancel: (listener) => control.onCancel?.(listener) ?? (() => undefined)
+      }
+      const submit = await run.adapter.submit(live, prompt, signal)
+      if (!submit.ok) {
+        // P0-1/P0-2：提交阶段的取消（cancelled_before_submit / cancelled_after_submit）
+        // 是用户的停止动作，不是执行失败——映射为 cancelled 并保留精确原因。
+        if (submit.phase === 'cancelled' || /^cancelled_/.test(submit.reason)) {
+          return outcome('cancelled', '', submit.reason)
+        }
+        return outcome('failed', '', submit.reason || 'submit failed')
+      }
       if (control.isCancelled()) return outcome('cancelled')
 
       // generating：轮询到「停止按钮消失 + 文本稳定 + 序号晚于基线」。
       // 会话地址 / 页面标记 / 用户消息基线随提交结果下发——刷新、导航、用户
-      // 手动插话都会在 poll 端被精确识别并中止本轮。
+      // 手动插话都会在 poll 端被精确识别并中止本轮。submittedPrompt 供
+      // poll 端做消息归属判定（P0-3）：系统自己的消息不算手动插话。
       const polled = await pollUntilAnswerStable(
         {
           isCancelled: control.isCancelled,
@@ -346,7 +417,8 @@ export class ParticipantService {
           readProbe: async () => await run.adapter.poll(this.requireContext(run)),
           submittedURL: submit.submittedUrl,
           submittedPageToken: submit.pageToken,
-          expectedUserMessageSeq: submit.userMessageSeq
+          expectedUserMessageSeq: submit.userMessageSeq,
+          submittedPrompt: prompt
         },
         submit.baseline,
         this.params.tuning
@@ -416,7 +488,8 @@ export class ParticipantService {
         note: '',
         url: page.url,
         title: page.title,
-        cancelled: false
+        cancelled: false,
+        cancelSource: new TurnCancelSource()
       },
       context: { tabId, webContents: page.webContents, url: page.url, title: page.title }
     }

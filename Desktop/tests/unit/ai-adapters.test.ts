@@ -1,3 +1,4 @@
+import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import {
   AI_ADAPTERS,
@@ -76,10 +77,52 @@ describe('submitScript 的提交时序', () => {
       expect(clickAt).toBeGreaterThan(baselineAt)
     })
 
+    it(`${name}：用户消息基线也在点击发送之前统计（P0-3）`, () => {
+      const script = adapter.submitScript('问题')
+      const userBeforeAt = script.indexOf('const userBefore')
+      const clickFirstAt = script.lastIndexOf('__bpClickFirst(')
+      const clickEnabledAt = script.lastIndexOf('__bpClickEnabled(')
+      const clickAt = Math.max(clickFirstAt, clickEnabledAt)
+      expect(userBeforeAt).toBeGreaterThan(-1)
+      expect(clickAt).toBeGreaterThan(userBeforeAt)
+    })
+
     it(`${name}：写入结果校验存在（没写进去不点发送）`, () => {
       const script = adapter.submitScript('问题')
       expect(script).toContain('input_write_failed')
       expect(script).toContain('__bpNormalize')
+    })
+
+    it(`${name}：P0-1 提交状态机——发送后失败只报 unknown，绝不自动重发`, () => {
+      const script = adapter.submitScript('问题')
+      // 发送动作发生后的失败只允许 submit_outcome_unknown / cancelled_after_submit。
+      expect(script).toContain('submit_outcome_unknown')
+      expect(script).toContain('cancelled_after_submit')
+      // 「输入框被清空」不再是成功信号（可能先清框、后异步渲染节点）。
+      expect(script).not.toContain('cleared ||')
+      expect(script).not.toContain('submit_not_confirmed')
+    })
+
+    it(`${name}：P0-2 页面侧取消标记贯穿等待循环`, () => {
+      const script = adapter.submitScript('问题')
+      // 主进程写入的取消标记；发送等待循环、Enter 兜底前、确认循环都要检查。
+      expect(script).toContain('__bpSubmitAbort')
+      expect(script).toContain('cancelled_before_submit')
+      // 统计检查点数量：至少 3 处（发送等待 / Enter 兜底 / 确认循环）。
+      const checks = script.split('abortCheck()').length - 1
+      expect(checks).toBeGreaterThanOrEqual(3)
+    })
+
+    it(`${name}：P0-3 提交确认按「新节点 + 文本归属」判定`, () => {
+      const script = adapter.submitScript('问题')
+      // 节点数增长 + 归一化文本包含本轮 prompt，两条同时成立。
+      expect(script).toContain('nodes.length > userBefore')
+      expect(script).toContain('indexOf(expected)')
+    })
+
+    it(`${name}：P0-3 poll 返回最新用户消息文本（归属判定依据）`, () => {
+      const script = adapter.pollScript()
+      expect(script).toContain('lastUserText')
     })
 
     it(`${name}：用户文本经 JSON.stringify 注入，无脚本注入面`, () => {
@@ -98,8 +141,8 @@ describe('submitScript 的提交时序', () => {
     // 等待按钮就绪 + Enter 兜底。
     expect(script).toContain('send_button_not_ready')
     expect(script).toContain("key: 'Enter'")
-    // 提交确认：click() 之后还要确认消息真的进入对话。
-    expect(script).toContain('submit_not_confirmed')
+    // 提交确认：click() 之后还要按「新节点 + 文本归属」确认消息真的进入对话。
+    expect(script).toContain('submit_outcome_unknown')
     expect(script).toContain('user-message')
   })
 
@@ -107,6 +150,16 @@ describe('submitScript 的提交时序', () => {
     for (const adapter of [AI_ADAPTERS.chatgpt, AI_ADAPTERS.claude]) {
       expect(adapter.probeScript()).not.toContain(DANGEROUS_PROMPT)
       expect(adapter.pollScript()).not.toContain(DANGEROUS_PROMPT)
+    }
+  })
+
+  it('脚本求值后语法有效（vm.Script 固定流程——模板拼接事故防线）', () => {
+    // 模板字符串 + 注释中的转义序列一旦求值出错会截断脚本；这里对
+    // 「PAGE_HELPERS + 各脚本 + 求值后的用户文本」整体做语法验证。
+    for (const adapter of [AI_ADAPTERS.chatgpt, AI_ADAPTERS.claude]) {
+      expect(() => new vm.Script(adapter.probeScript(), { filename: `${adapter.id}.probe` })).not.toThrow()
+      expect(() => new vm.Script(adapter.submitScript(DANGEROUS_PROMPT), { filename: `${adapter.id}.submit` })).not.toThrow()
+      expect(() => new vm.Script(adapter.pollScript(), { filename: `${adapter.id}.poll` })).not.toThrow()
     }
   })
 

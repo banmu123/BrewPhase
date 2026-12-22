@@ -79,8 +79,8 @@ async function dragCardToRoundtable(page: Page, tabId: string): Promise<void> {
   }, tabId)
 }
 
-async function setupTwoCards(page: Page, claudePath = '/claude'): Promise<void> {
-  const { tabId: gpt } = await addCard(page, `http://${ai.host}/chatgpt`)
+async function setupTwoCards(page: Page, claudePath = '/claude', gptPath = '/chatgpt'): Promise<void> {
+  const { tabId: gpt } = await addCard(page, `http://${ai.host}${gptPath}`)
   const { tabId: claude } = await addCard(page, `http://${ai.host}${claudePath}`)
   await page.locator('.roundtable').evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await dragCardToRoundtable(page, gpt)
@@ -180,6 +180,107 @@ test('停止后续传递：中途停止后不再向另一个模型发消息', as
     // 停止后 Claude 不应收到任何消息（若在第一轮前停）或第三轮不再发。
     // fixture 跨测试共享，用相对增量断言。
     expect(ai.prompts('claude').length - claudeBefore).toBeLessThanOrEqual(1)
+  } finally {
+    await app.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+// ── P0 可靠性修复（夹具仿真，真实 Adapter 链路）──────────────────────────
+
+test('P0-1 提交结果未知：只发送一次绝不重发，整场明确失败', async () => {
+  test.setTimeout(120_000)
+  const { app, page, dataDir } = await launch()
+  try {
+    // submit-unknown 仿真：send 已点击、输入框已清空，但用户消息节点永不出现
+    // → 提交结果未知。旧实现会触发输入兜底并二次提交；修复后必须止步一次。
+    await setupTwoCards(page, '/claude', '/chatgpt?mode=submit-unknown')
+    const gptBefore = ai.prompts('chatgpt').length
+    const claudeBefore = ai.prompts('claude').length
+
+    await page.locator('.relay-bar__input').fill('结果未知测试')
+    await page.locator('.relay-bar__start').click()
+    // 确认宽限窗口（5s）后整场以失败收场。
+    await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 45_000 })
+    await expect(page.locator('.relay-bar__status')).toHaveAttribute('data-error', 'true', { timeout: 15_000 })
+    // 核心断言：GPT 恰好被提交一次（send 点击只发生一次），Claude 零次。
+    expect(ai.prompts('chatgpt').length).toBe(gptBefore + 1)
+    expect(ai.prompts('claude').length).toBe(claudeBefore)
+  } finally {
+    await app.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('P0-2 等待发送按钮期间停止：页面侧取消，消息绝不提交', async () => {
+  test.setTimeout(120_000)
+  const { app, page, dataDir } = await launch()
+  try {
+    // slow-send-button 仿真：发送按钮 4 秒后才出现——在等待窗口内点击停止。
+    await setupTwoCards(page, '/claude', '/chatgpt?mode=slow-send-button')
+    const gptBefore = ai.prompts('chatgpt').length
+    const claudeBefore = ai.prompts('claude').length
+
+    await page.locator('.relay-bar__input').fill('等待期停止测试')
+    await page.locator('.relay-bar__start').click()
+    await expect(page.locator('.relay-bar__stop')).toBeVisible({ timeout: 10_000 })
+    await page.locator('.relay-bar__stop').click()
+    await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 15_000 })
+    // 页面侧取消生效：等待循环退出，send 从未被点击 → 夹具零记录。
+    // （旧实现会继续等到按钮出现并点击发送。）
+    expect(ai.prompts('chatgpt').length).toBe(gptBefore)
+    expect(ai.prompts('claude').length).toBe(claudeBefore)
+  } finally {
+    await app.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('P0-3 系统消息延迟出现：不误判为手动插话，三轮完整', async () => {
+  test.setTimeout(120_000)
+  const { app, page, dataDir } = await launch()
+  try {
+    // late-user-node 仿真：先清空输入框，本轮用户消息节点 900ms 后才出现
+    // （文本归属本轮 prompt）。旧实现「清空即成功 + 计数超预期即插话」会误判。
+    await setupTwoCards(page, '/claude', '/chatgpt?mode=late-user-node')
+    const gptBefore = ai.prompts('chatgpt').length
+    const claudeBefore = ai.prompts('claude').length
+
+    const question = '延迟节点测试'
+    await page.locator('.relay-bar__input').fill(question)
+    await page.locator('.relay-bar__start').click()
+    await expect.poll(
+      () => ai.prompts('chatgpt').length === gptBefore + 2 && ai.prompts('claude').length === claudeBefore + 1,
+      { timeout: 60_000 }
+    ).toBe(true)
+    await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 15_000 })
+    // 三轮消息内容仍然准确。
+    const gptPrompts = ai.prompts('chatgpt').slice(gptBefore)
+    expect(gptPrompts[0]).toBe(question)
+    expect(gptPrompts[1]).toContain('<CLAUDE_RESPONSE>')
+  } finally {
+    await app.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('P0-3 用户手动插话：立即中止，不进第三轮', async () => {
+  test.setTimeout(120_000)
+  const { app, page, dataDir } = await launch()
+  try {
+    // manual-interject 仿真：第一轮生成期间，用户手动发了一条与本轮 prompt
+    // 无关的新消息（fixture 在 800ms 时追加一条陌生文本的 user 节点）。
+    await setupTwoCards(page, '/claude', '/chatgpt?mode=manual-interject')
+    const gptBefore = ai.prompts('chatgpt').length
+    const claudeBefore = ai.prompts('claude').length
+
+    await page.locator('.relay-bar__input').fill('插话检测测试')
+    await page.locator('.relay-bar__start').click()
+    await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 45_000 })
+    await expect(page.locator('.relay-bar__status')).toHaveAttribute('data-error', 'true', { timeout: 15_000 })
+    // 第一轮已提交；插话发生后 Claude 不收到任何转发（第二轮未开始）。
+    expect(ai.prompts('chatgpt').length).toBe(gptBefore + 1)
+    expect(ai.prompts('claude').length).toBe(claudeBefore)
   } finally {
     await app.close()
     rmSync(dataDir, { recursive: true, force: true })

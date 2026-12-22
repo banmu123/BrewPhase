@@ -1,4 +1,5 @@
 import type { PageProbe } from './types'
+import { normalizeForMatch } from './types'
 
 /**
  * 探测与轮询的**共享引擎**。
@@ -24,8 +25,13 @@ export type PollProbe = {
   answerSeq: number
   /** 当前页面上的提交标记；与提交时不一致 = 页面被刷新或导航（P3 检测）。 */
   pageToken?: string
-  /** 当前用户消息节点数；超出提交时的预期 = 用户手动插话（P4 检测）。 */
+  /** 当前用户消息节点数；超出提交时的预期 = 疑似用户手动插话（P4 检测）。 */
   userMessageSeq?: number
+  /**
+   * 最新一条用户消息的可见文本（P0-3 归属判定）：与提交 prompt 归一化匹配
+   * = 本轮系统消息自己（延迟渲染 / 重挂载），不匹配 = 真正的用户手动插话。
+   */
+  lastUserText?: string
 }
 
 export type PollHooks = {
@@ -48,10 +54,15 @@ export type PollHooks = {
   submittedPageToken?: string
   /**
    * 提交确认后的用户消息节点数（本轮结束前的预期值）。轮询读数超出它 =
-   * 用户在自动交流期间手动发了一条消息——继续自动转发会与手动内容错乱，
-   * 立即中止本轮（安全策略：永不覆盖用户手动输入）。
+   * 疑似用户在自动交流期间手动发了一条消息——结合 submittedPrompt 的文本
+   * 归属判定（P0-3），确认是真正的手动消息才中止本轮。
    */
   expectedUserMessageSeq?: number
+  /**
+   * 本轮提交给页面的原始 prompt（P0-3 消息归属判定依据）：最新用户消息
+   * 的归一化文本包含它 = 系统自己的消息；不包含 = 用户手动插话。
+   */
+  submittedPrompt?: string
 }
 
 export type PollOutcome = { state: 'completed' | 'timeout' | 'failed' | 'cancelled'; content: string; note: string }
@@ -156,11 +167,15 @@ export async function pollUntilAnswerStable(
     if (hooks.submittedPageToken !== undefined && (probe.pageToken ?? '') !== hooks.submittedPageToken) {
       return { state: 'failed', content: '', note: 'page was reloaded or navigated during the turn' }
     }
-    // 用户手动插话检测：自动交流期间用户消息数超出提交时的预期，说明用户
-    // 手动发送了一条新消息——继续转发会上下文错乱，安全策略是立即中止。
+    // 用户手动插话检测（P0-3 消息归属判定）：自动交流期间用户消息数超出
+    // 提交时的预期只是「疑似」——必须结合文本归属确认：最新用户消息的
+    // 归一化文本包含本轮提交的 prompt = 系统自己的消息（页面异步渲染 /
+    // 节点重挂载导致计数波动），不包含（或读不到文本）= 真正的用户手动
+    // 插话 → 立即中止（安全策略：永不覆盖用户手动输入，读不到归属时安全失败）。
     if (
       hooks.expectedUserMessageSeq !== undefined &&
-      (probe.userMessageSeq ?? hooks.expectedUserMessageSeq) > hooks.expectedUserMessageSeq
+      (probe.userMessageSeq ?? hooks.expectedUserMessageSeq) > hooks.expectedUserMessageSeq &&
+      !isOwnSubmittedMessage(hooks.submittedPrompt, probe.lastUserText)
     ) {
       return {
         state: 'failed',
@@ -237,6 +252,22 @@ export async function pollUntilAnswerStable(
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * P0-3 消息归属判定（纯函数，单测覆盖）：计数超预期时，最新用户消息是否
+ * 是本轮系统提交的那条。
+ *
+ * 判定规则（宁可安全失败）：
+ * - 提交 prompt 与最新用户消息文本都能归一化、且后者包含前者 → 是系统消息；
+ * - 两者任一读不到文本 → 归属未知 → 按「疑似手动插话」处理（安全失败，
+ *   不覆盖、不删除用户消息）。
+ */
+export function isOwnSubmittedMessage(submittedPrompt: string | undefined, lastUserText: string | undefined): boolean {
+  const own = normalizeForMatch(submittedPrompt ?? '')
+  const seen = normalizeForMatch(lastUserText ?? '')
+  if (own.length === 0 || seen.length === 0) return false
+  return seen.indexOf(own) !== -1
 }
 
 /** 提取 origin+pathname 作为「会话地址」：容忍 hash/query 变化，会话切换必变。 */

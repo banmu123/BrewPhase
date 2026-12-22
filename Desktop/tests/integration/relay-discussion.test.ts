@@ -39,16 +39,28 @@ type FakePage = {
   answerUnreadable: boolean
   /** 模拟用户在自动交流期间手动发了一条消息（P4 检测）。 */
   userMessageBurst: boolean
+  /** 在 userMessageBurst 之上再追加的手动消息条数（连续多条插话）。 */
+  burstExtra: number
   /** 模拟页面刷新/导航导致提交标记变化（P3 检测）。 */
   pageTokenChanged: boolean
   /** 提交时写入的页面标记（poll 时读取比对）。 */
   activeToken: string | null
+  /** P0-1：send 已点击但确认失败——提交结果未知。 */
+  submitUnknown: boolean
+  /** P0-2：等待发送按钮期间挂起，直到收到取消通知。 */
+  sendHangUntilCancel: boolean
+  /** P0-2：发送已发生，与用户停止竞态。 */
+  cancelRaceAfterSubmit: boolean
+  /** P0-3：poll 的 lastUserText 回显本轮提交文本（系统消息延迟渲染/重挂载）。 */
+  echoOwnText: boolean
 }
 
 class RelayWorld {
   pages = new Map<string, FakePage>()
   /** 每次真实写入编辑器的 prompt，按 tabId 分列。 */
   prompts = new Map<string, string[]>()
+  /** submit 调用开始时的 tabId 记录（测试等待「已进入提交阶段」用）。 */
+  submitCalls: string[] = []
   isMember = (tabId: string): boolean => this.pages.has(tabId) && !this.pages.get(tabId)!.destroyed
 
   resolver: ParticipantPageResolver = {
@@ -88,30 +100,71 @@ class RelayWorld {
           answerSeq: 0
         }
       },
-      async submit(context, prompt) {
+      async submit(context, prompt, signal) {
         const page = world.pages.get(context.tabId)
         if (!page) throw new Error('tab closed')
+        world.submitCalls.push(context.tabId)
+        // 统一的「真实提交」动作：写入 prompt + 写入页面标记 + 返回基线。
+        const commit = () => {
+          world.prompts.get(context.tabId)!.push(prompt)
+          page.activeToken = 'tok-' + page.tabId + '-' + Date.now() + '-' + Math.random().toString(36).slice(2)
+          return {
+            ok: true as const,
+            reason: '',
+            baseline: page.seq,
+            userMessageSeq: 1 + world.submitted(context.tabId).length,
+            submittedUrl: page.url,
+            pageToken: page.activeToken
+          }
+        }
         if (page.submitFails > 0) {
           page.submitFails -= 1
-          return { ok: false, reason: 'input_write_failed', baseline: 0 }
+          return { ok: false, reason: 'input_write_failed', baseline: 0, phase: 'write' as const }
         }
-        if (!page.submitOk) return { ok: false, reason: 'send_button_not_found', baseline: 0 }
+        // P0-1：send 已点击但确认失败——结果未知，绝不自动重发。
+        if (page.submitUnknown) {
+          commit()
+          return {
+            ok: false,
+            reason: 'submit_outcome_unknown (test: send clicked, new user message node never identified)',
+            baseline: page.seq,
+            phase: 'confirm' as const
+          }
+        }
+        // P0-2：等待发送按钮期间挂起，直到取消通知即时返回。
+        if (page.sendHangUntilCancel) {
+          const deadline = Date.now() + 2000
+          while (!signal?.isCancelled() && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 5))
+          }
+          if (signal?.isCancelled()) {
+            return { ok: false, reason: 'cancelled_before_submit', baseline: 0, phase: 'cancelled' as const }
+          }
+        }
+        // P0-2：发送已发生，与用户停止竞态——消息可能已进入对话，无法撤回。
+        // 提交后停留一个可观察窗口，等取消通知；窗口内取消 = cancelled_after_submit。
+        if (page.cancelRaceAfterSubmit) {
+          const ok = commit()
+          const deadline = Date.now() + 500
+          while (!signal?.isCancelled() && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 5))
+          }
+          if (signal?.isCancelled()) {
+            return {
+              ok: false,
+              reason: 'cancelled_after_submit (send already clicked; message may have been delivered)',
+              baseline: page.seq,
+              phase: 'cancelled' as const
+            }
+          }
+          return ok
+        }
+        if (!page.submitOk) return { ok: false, reason: 'send_button_not_found', baseline: 0, phase: 'send' as const }
         // 模拟受控编辑器：按钮延迟可用期间提交 → 明确失败，绝不误报成功。
         if (page.sendDelayMs > 0) {
           await new Promise((r) => setTimeout(r, page.sendDelayMs))
         }
-        world.prompts.get(context.tabId)!.push(prompt)
-        // 页面身份与插话基线：提交时写入标记并记录用户消息数（每提交一次 +1）。
-        page.activeToken = 'tok-' + page.tabId + '-' + Date.now() + '-' + Math.random().toString(36).slice(2)
-        // 基线 = 当前序号；下一轮 poll 返回更新的序号才算新回答。
-        return {
-          ok: true,
-          reason: '',
-          baseline: page.seq,
-          userMessageSeq: 1 + world.submitted(context.tabId).length,
-          submittedUrl: page.url,
-          pageToken: page.activeToken
-        }
+        return commit()
       },
       async poll(context) {
         const page = world.pages.get(context.tabId)
@@ -120,13 +173,20 @@ class RelayWorld {
         const submissions = world.prompts.get(context.tabId)!.length
         const idx = Math.min(submissions - 1, page.answers.length - 1)
         page.seq += 1
+        // P0-3 消息归属判定依据：最新用户消息的可见文本。
+        // echoOwnText = 本轮系统消息延迟渲染/重挂载（文本仍归属本轮 prompt）；
+        // burst = 用户真正的手动插话（文本与本轮 prompt 无关）。
+        const lastPrompt = world.submitted(context.tabId).at(-1)
+        const burst = page.userMessageBurst || page.burstExtra > 0
+        const lastUserText = page.echoOwnText && lastPrompt ? lastPrompt : burst ? '用户手动敲入的插话' : undefined
         return {
           generating: page.generating,
           // answerUnreadable：序号增长但文本读不到 → 验证「读取失败」被单列。
           answer: page.answerUnreadable ? '' : (page.answers[idx] ?? ''),
           answerSeq: page.seq,
-          // 手动插话模拟：userMessageBurst>0 时把用户消息数顶到预期之上。
-          userMessageSeq: 1 + submissions + (page.userMessageBurst ? 1 : 0),
+          // 手动插话模拟：burst 时把用户消息数顶到预期之上（可叠加多条）。
+          userMessageSeq: 1 + submissions + (page.userMessageBurst ? 1 : 0) + page.burstExtra,
+          lastUserText,
           pageToken: page.pageTokenChanged ? 'changed' : (page.activeToken ?? undefined)
         }
       }
@@ -168,8 +228,13 @@ function page(tabId: string, platformId: 'chatgpt' | 'claude', answers: string[]
     sendDelayMs: 0,
     answerUnreadable: false,
     userMessageBurst: false,
+    burstExtra: 0,
     pageTokenChanged: false,
-    activeToken: null
+    activeToken: null,
+    submitUnknown: false,
+    sendHangUntilCancel: false,
+    cancelRaceAfterSubmit: false,
+    echoOwnText: false
   }
 }
 
@@ -538,5 +603,94 @@ describe('GPT → Claude → GPT 调度', () => {
     // 转发内容包含完整原文（不截断、不转义变形）。
     expect(world.submitted('claude-1')[0]).toContain(rich)
     expect(world.submitted('claude-1')[0]).toContain('<GPT_RESPONSE>')
+  })
+
+  // ── P0 可靠性修复（P0-1 / P0-2 / P0-3）──────────────────────────────
+
+  it('P0-1：提交结果未知（send 已点击但确认失败）→ 明确失败且绝不重发', async () => {
+    const gpt = page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL'])
+    gpt.submitUnknown = true // send 已点击，但用户消息节点一直没被识别到
+    world.addPage(gpt)
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.error).toContain('submit_outcome_unknown')
+    // 核心：无论内部如何兜底，GPT 只被真实提交过一次——绝不自动重发。
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+    // 第二轮（Claude）绝不发送。
+    expect(world.submitted('claude-1')).toHaveLength(0)
+    expect(snapshot.turns[0].note).toContain('submit_outcome_unknown')
+  })
+
+  it('P0-2：等待发送按钮期间停止 → 页面侧取消，消息绝不提交，之后可重新开始', async () => {
+    const gpt = page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL'])
+    gpt.sendHangUntilCancel = true // 卡在「等待发送按钮」阶段
+    world.addPage(gpt)
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const run = service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    // 等第一轮真正进入 adapter submit 的等待阶段再停止。
+    await expect.poll(() => world.submitCalls.includes('gpt-1'), { timeout: 2_000 }).toBe(true)
+    service.cancel()
+    const snapshot = await run
+    expect(snapshot.status).toBe('cancelled')
+    // 消息从未提交：GPT / Claude 都是零次。
+    expect(world.submitted('gpt-1')).toHaveLength(0)
+    expect(world.submitted('claude-1')).toHaveLength(0)
+    expect(snapshot.turns[0].note).toBe('cancelled_before_submit')
+    // 停止完成后不再 busy，可重新开始一场全新任务。
+    const second = await service.start({ prompt: '重新开始', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(second.taskId).not.toBe(snapshot.taskId)
+    expect(second.status).toBe('completed')
+  })
+
+  it('P0-2：停止与提交竞态（发送已发生）→ cancelled_after_submit，不再中继', async () => {
+    const gpt = page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL'])
+    gpt.cancelRaceAfterSubmit = true
+    world.addPage(gpt)
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const run = service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    await expect.poll(() => world.submitted('gpt-1').length, { timeout: 2_000 }).toBe(1)
+    service.cancel()
+    const snapshot = await run
+    expect(snapshot.status).toBe('cancelled')
+    // 与 cancelled_before_submit 明确区分：消息可能已提交（无法撤回），
+    // 但后续轮绝不发送。
+    expect(snapshot.turns[0].note).toContain('cancelled_after_submit')
+    expect(world.submitted('claude-1')).toHaveLength(0)
+  })
+
+  it('P0-3：系统消息延迟出现（计数超预期但归属本轮 prompt）→ 不误判插话，三轮完整', async () => {
+    const gpt = page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL'])
+    gpt.userMessageBurst = true // 计数确实超预期（节点晚到）
+    gpt.echoOwnText = true // 但最新文本是本轮系统提交的那条
+    world.addPage(gpt)
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('completed')
+    expect(world.submitted('gpt-1')).toHaveLength(2)
+    expect(world.submitted('claude-1')).toHaveLength(1)
+  })
+
+  it('P0-3：真正的手动插话（文本不属于本轮 prompt）→ 中止且不进第三轮', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.userMessageBurst = true
+    world.addPage(claude)
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.error).toMatch(/user sent a manual message/)
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+  })
+
+  it('P0-3：用户连续两条手动消息 → 同样中止，绝不漏检第二条', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.userMessageBurst = true
+    claude.burstExtra = 1 // 在第一条之上再补一条 → 计数超预期 2
+    world.addPage(claude)
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.error).toMatch(/user sent a manual message/)
+    expect(world.submitted('gpt-1')).toHaveLength(1)
   })
 })

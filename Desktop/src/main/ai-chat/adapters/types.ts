@@ -1,4 +1,5 @@
 import type { PageProbe } from '../automation/types'
+import { normalizeForMatch } from '../automation/types'
 import { matchesAllowedHost } from './host-match'
 
 /**
@@ -30,11 +31,28 @@ export type AIWebCardContext = {
 /** 探测结果：登录态 + 输入框可用性。字段与旧 PageProbe 一致，避免脚本漂移。 */
 export type AIProbeResult = PageProbe
 
+/**
+ * 提交过程进行到哪个阶段——自动重试安全性的唯一依据（P0-1）。
+ *
+ * - `write`：内容尚未写入或写入校验失败，**发送动作从未发生**，允许安全兜底重试；
+ * - `send`：发送按钮始终不可用，**发送动作从未发生**，允许在安全条件下重试；
+ * - `confirm`：已经点击了发送 / Enter，但无法确认网页是否真的接收了消息
+ *   （`submit_outcome_unknown`）——**绝不自动重发**，调用方必须停止当前 Relay；
+ * - `cancelled`：用户在提交过程中停止（`cancelled_before_submit` /
+ *   `cancelled_after_submit`）——绝不自动重发。
+ */
+export type SubmitPhase = 'write' | 'send' | 'confirm' | 'cancelled'
+
 /** 提交结果：是否成功 + 原因 + 发送前的回答基线。 */
 export type AISubmitResult = {
   ok: boolean
   reason: string
   baseline: number
+  /**
+   * 提交阶段分类（P0-1 状态机）。ok=true 恒为已确认（submit_confirmed），
+   * 不需要 phase；失败时 phase 决定「能否安全自动重试」。
+   */
+  phase?: SubmitPhase
   /** 提交确认后的用户消息节点数——本轮结束前的预期值；超出即用户手动插话。 */
   userMessageSeq?: number
   /** 提交时页面地址（origin+pathname）——轮询期间变化说明用户切走了会话。 */
@@ -43,13 +61,66 @@ export type AISubmitResult = {
   pageToken?: string
 }
 
+/**
+ * 单次 submit 的取消信号（P0-2）：由 ParticipantService 从 TurnControl 派生。
+ *
+ * 关键约束：`executeJavaScript` 已启动的页面脚本不会因为主进程不再 await 而
+ * 停下——页面内的等待循环必须自己轮询取消标记（`window.__bpSubmitAbort`），
+ * 主进程在取消时把标记写进**本轮对应的那个 WebContents**。
+ */
+export type SubmissionSignal = {
+  /** 是否已被取消（发送前每个等待点都要检查）。 */
+  isCancelled(): boolean
+  /** 注册取消监听（即时中止页面侧等待）；返回注销函数。 */
+  onCancel(listener: () => void): () => void
+}
+
+/**
+ * 失败原因 → 自动重试安全分类（纯函数，单测覆盖）。
+ *
+ * 只有「发送动作确实从未发生」的失败才允许自动兜底重试：
+ * - `input_write_failed`：内容没写进去（重试 = 重新写入，安全）；
+ * - `send_button_not_found` / `send_button_not_ready`：按钮不可用，未点击发送；
+ * 其余（input_not_found / submit_outcome_unknown / cancelled_* / 未知原因）
+ * 一律 terminal——宁可明确失败，也不冒重复发送的风险。
+ */
+export function classifySubmitFailure(reason: string): 'retry_write' | 'retry_send' | 'terminal' {
+  if (/^input_write_failed/.test(reason)) return 'retry_write'
+  if (/^send_button_not_(found|ready)/.test(reason)) return 'retry_send'
+  return 'terminal'
+}
+
+/** 发送动作已经发生后的确定性失败：绝不允许再次提交。 */
+export function submitOutcomeUnknown(detail: string): AISubmitResult {
+  return {
+    ok: false,
+    reason: `submit_outcome_unknown: ${detail} (a send action may already have been attempted; not retrying to avoid duplicate messages)`,
+    baseline: 0,
+    phase: 'confirm'
+  }
+}
+
+/**
+ * P1：全选快捷键按平台选择修饰键。macOS 用 Meta（Command）语义，
+ * Windows / Linux 用 Control 语义——Ctrl+A 在 macOS 上不是全选。
+ */
+export function selectAllModifiersFor(platform: NodeJS.Platform): Array<'meta' | 'control'> {
+  return platform === 'darwin' ? ['meta'] : ['control']
+}
+
 /** 单次轮询读数：是否在生成 + 最近一条回答。 */
 export type AIPollResult = {
   generating: boolean
   answer: string
   answerSeq: number
-  /** 当前用户消息节点数；超过提交时的预期值 = 用户手动插话。 */
+  /** 当前用户消息节点数；超过提交时的预期 = 疑似用户手动插话。 */
   userMessageSeq?: number
+  /**
+   * 最新一条用户消息的可见文本（P0-3 消息归属判定用）：与提交时的
+   * prompt 归一化匹配 → 是本轮系统消息自己（节点延迟渲染/重挂载），
+   * 不匹配 → 是真正的用户手动插话。
+   */
+  lastUserText?: string
   /** 当前页面上的提交标记；与提交时不一致 = 页面被刷新或导航。 */
   pageToken?: string
 }
@@ -71,8 +142,8 @@ export interface AIPlatformAdapter {
   matches(url: string): boolean
   /** 探测：登录态 + 输入框可用性（在真实页面上执行）。 */
   probe(context: AIWebCardContext): Promise<AIProbeResult>
-  /** 写入问题并提交；返回发送前的回答基线。 */
-  submit(context: AIWebCardContext, prompt: string): Promise<AISubmitResult>
+  /** 写入问题并提交；返回发送前的回答基线。signal 提供本轮取消通知（P0-2）。 */
+  submit(context: AIWebCardContext, prompt: string, signal?: SubmissionSignal): Promise<AISubmitResult>
   /** 单次轮询读数（生成状态 + 最近回答）。 */
   poll(context: AIWebCardContext): Promise<AIPollResult>
 }
@@ -292,67 +363,125 @@ export function createScriptAdapter(params: {
     async probe(context) {
       return (await context.webContents.executeJavaScript(probeScript())) as AIProbeResult
     },
-    async submit(context, prompt) {
-      const first = (await context.webContents.executeJavaScript(submitScript(prompt))) as AISubmitResult
-      if (first.ok) return first
-      if (!/write|confirm/i.test(first.reason)) return first
-      // 真实剪贴板粘贴兜底：ProseMirror 对不可信合成事件与部分程序化写入
-      // 可能「DOM 变了但框架状态没更新」（输入框有文本、发送按钮不出现）。
-      // webContents.paste() 是可信用户手势（等价 Ctrl+V），粘贴事件由
-      // ProseMirror 自己处理，框架必然感知——发送按钮随之出现。
-      try {
-        // ProseMirror 会回滚「未同步 selection 的程序化 DOM 修改」——execCommand /
-        // paste / char 在选区未就位时全部被 PM 重绘掉（用户实测：输入框有文本、
-        // 发送按钮永远不出现）。正确顺序：可信鼠标点击输入框（同步 PM selection）
-        // → Ctrl+A 全选 → Backspace 清空 → 逐字符可信键盘输入。
-        const target = (await context.webContents.executeJavaScript(focusScript())) as { x: number; y: number } | null
-        if (!target) return first
-        context.webContents.focus()
-        context.webContents.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 })
-        context.webContents.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left' })
-        await new Promise((r) => setTimeout(r, 150))
-        context.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: ['control'] })
-        context.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: ['control'] })
-        await new Promise((r) => setTimeout(r, 80))
-        context.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
-        context.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
-        await new Promise((r) => setTimeout(r, 120))
-        for (const ch of prompt) {
-          // 完整键盘序列（与真实打字一致）：keyDown → char → keyUp。
-          // 单独的 char 事件实测不被 ChatGPT composer 的状态联动识别。
-          context.webContents.sendInputEvent({ type: 'keyDown', keyCode: ch })
-          context.webContents.sendInputEvent({ type: 'char', keyCode: ch })
-          context.webContents.sendInputEvent({ type: 'keyUp', keyCode: ch })
-        }
-        // PM 的 DOM→state 同步是异步批处理：给足 flush 时间再校验。
-        await new Promise((r) => setTimeout(r, 800))
-        // 排障日志：可信键盘注入是最后一道防线，失败时必须留下现场证据。
-        const evidence = (await context.webContents.executeJavaScript(`(() => {
-          const input = document.querySelector('[contenteditable="true"]')
-          const send = [...document.querySelectorAll('button,[role="button"]')]
-            .map(b => ({ a: b.getAttribute('aria-label'), t: b.getAttribute('data-testid'), d: b.disabled }))
-            .filter(x => (x.a && /发送|send|语音|voice/i.test(x.a)) || x.type === 'submit')
-          return JSON.stringify({ inputLen: input ? (input.innerText || '').length : -1, inputHead: input ? (input.innerText || '').slice(0, 30) : '', send })
-        })()`)) as string
-        console.error('[adapter] keyboard fallback applied, evidence:', evidence)
-      } catch (e) {
-        console.error('[adapter] keyboard fallback threw', String(e instanceof Error ? e.message : e))
-        return first
+    async submit(context, prompt, signal) {
+      const page = context.webContents
+      // P0-2：先注册取消监听、再初始化页面标记——注册与初始化之间的取消不漏。
+      // 页面脚本在自己内部的等待循环里轮询 window.__bpSubmitAbort（executeJavaScript
+      // 启动的脚本不会因为主进程不再 await 而停下，必须由页面侧自查）。
+      let off: (() => void) | undefined
+      let abortRequested = signal ? signal.isCancelled() : false
+      const pushAbort = () => {
+        void page.executeJavaScript('window.__bpSubmitAbort = true; true').catch(() => undefined)
       }
-      // 第三次提交脚本：写入短路（文本已是目标）→ 校验 → 发送 → 确认。
-      const second = (await context.webContents.executeJavaScript(submitScript(prompt))) as AISubmitResult
-      return second.ok ? second : { ...second, reason: first.reason === 'submit_not_confirmed' && second.ok === false ? second.reason : second.reason }
+      if (signal) {
+        off = signal.onCancel(() => {
+          abortRequested = true
+          pushAbort()
+        })
+        if (abortRequested) pushAbort()
+      }
+      try {
+        try {
+          await page.executeJavaScript('window.__bpSubmitAbort = false; true')
+        } catch (error) {
+          // 标记都写不进去 = 页面已销毁 / 导航中：提交结果未知（发送动作无从谈起，
+          // 但也不能假设安全），明确失败并停止当前 Relay，不自动重试。
+          return submitOutcomeUnknown(String(error instanceof Error ? error.message : error))
+        }
+
+        const runSubmitScript = async (): Promise<AISubmitResult> => {
+          try {
+            return (await page.executeJavaScript(submitScript(prompt))) as AISubmitResult
+          } catch (error) {
+            // executeJavaScript 级异常（页面销毁 / 导航 / 渲染进程崩溃）：无法知道
+            // 发送动作是否已经发生——按结果未知处理，绝不默认「没发出去」而重发。
+            return submitOutcomeUnknown(String(error instanceof Error ? error.message : error))
+          }
+        }
+
+        const first = await runSubmitScript()
+        if (first.ok) return first
+        // P0-1 状态机：只有「发送动作确实从未发生」的失败才允许自动兜底。
+        // terminal（submit_outcome_unknown / cancelled_* / input_not_found / 未知）
+        // 原样返回——performTurn 会停止当前 Relay，绝不触发第二次提交。
+        if (classifySubmitFailure(first.reason) === 'terminal') return first
+        // 兜底前的最后一道取消检查：此刻发送从未发生，取消即安全退出。
+        if (abortRequested || signal?.isCancelled()) {
+          return { ok: false, reason: 'cancelled_before_submit', baseline: first.baseline, phase: 'cancelled' }
+        }
+        // 真实剪贴板粘贴兜底：ProseMirror 对不可信合成事件与部分程序化写入
+        // 可能「DOM 变了但框架状态没更新」（输入框有文本、发送按钮不出现）。
+        // webContents.paste() 是可信用户手势（等价 Ctrl+V），粘贴事件由
+        // ProseMirror 自己处理，框架必然感知——发送按钮随之出现。
+        try {
+          // ProseMirror 会回滚「未同步 selection 的程序化 DOM 修改」——execCommand /
+          // paste / char 在选区未就位时全部被 PM 重绘掉（用户实测：输入框有文本、
+          // 发送按钮永远不出现）。正确顺序：可信鼠标点击输入框（同步 PM selection）
+          // → 全选（macOS Command+A / Windows·Linux Ctrl+A）→ Backspace 清空 →
+          // 逐字符可信键盘输入。
+          const target = (await page.executeJavaScript(focusScript())) as { x: number; y: number } | null
+          if (!target) return first
+          page.focus()
+          page.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 })
+          page.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left' })
+          await new Promise((r) => setTimeout(r, 150))
+          const selectAllModifiers = selectAllModifiersFor(process.platform)
+          page.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: selectAllModifiers })
+          page.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: selectAllModifiers })
+          await new Promise((r) => setTimeout(r, 80))
+          page.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
+          page.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+          await new Promise((r) => setTimeout(r, 120))
+          for (const ch of prompt) {
+            // 完整键盘序列（与真实打字一致）：keyDown → char → keyUp。
+            // 单独的 char 事件实测不被 ChatGPT composer 的状态联动识别。
+            page.sendInputEvent({ type: 'keyDown', keyCode: ch })
+            page.sendInputEvent({ type: 'char', keyCode: ch })
+            page.sendInputEvent({ type: 'keyUp', keyCode: ch })
+          }
+          // PM 的 DOM→state 同步是异步批处理：给足 flush 时间再校验。
+          await new Promise((r) => setTimeout(r, 800))
+          // 写入验证：编辑器必须持有完整目标文本才允许进入第二次提交——
+          // 绝不因为输入失败而把上一轮残留内容发出去。
+          const verifyRaw = (await page.executeJavaScript(`(() => {
+            const el = document.querySelector('[contenteditable="true"]')
+            const text = el ? (typeof el.value === 'string' ? el.value : (el.innerText || '')) : ''
+            return JSON.stringify({ text })
+          })()`)) as string
+          const verify = JSON.parse(verifyRaw) as { text?: string }
+          const actual = normalizeForMatch(verify.text ?? '')
+          if (actual !== normalizeForMatch(prompt)) {
+            return {
+              ok: false,
+              reason: `input_write_failed (keyboard fallback verification failed: editor holds ${actual.length} chars, expected ${normalizeForMatch(prompt).length})`,
+              baseline: first.baseline,
+              phase: 'write'
+            }
+          }
+        } catch (error) {
+          console.error('[adapter] keyboard fallback threw', String(error instanceof Error ? error.message : error))
+          return first
+        }
+        // 第二次提交脚本：写入短路（文本已是目标）→ 校验 → 发送 → 确认。
+        // 无论第二次结果如何都不再有第三次自动尝试——一轮最多一次自动兜底。
+        return await runSubmitScript()
+      } finally {
+        // P0-2 清理：注销取消监听并移除页面侧标记（任务完成后不留监听器与残留状态）。
+        off?.()
+        void page.executeJavaScript('try { delete window.__bpSubmitAbort } catch (e) {}; true').catch(() => undefined)
+      }
     },
     async poll(context) {
       const result = (await context.webContents.executeJavaScript(pollScript())) as AIProbeResult & AIPollResult
-      // 完整透传：pageToken / userMessageSeq 供 poll-engine 做页面失效与手动
-      // 插话检测（只取三个字段的旧包装会让这些检查永远误判页面刷新）。
+      // 完整透传：pageToken / userMessageSeq / lastUserText 供 poll-engine 做页面
+      // 失效与手动插话归属判定（只挑字段的旧包装会让这些检查永远误判页面刷新）。
       return {
         generating: result.generating,
         answer: result.answer,
         answerSeq: result.answerSeq,
         pageToken: result.pageToken,
-        userMessageSeq: result.userMessageSeq
+        userMessageSeq: result.userMessageSeq,
+        lastUserText: result.lastUserText
       }
     }
   }
