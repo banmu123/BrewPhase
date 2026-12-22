@@ -336,12 +336,17 @@ export class ParticipantService {
       if (control.isCancelled()) return outcome('cancelled')
 
       // generating：轮询到「停止按钮消失 + 文本稳定 + 序号晚于基线」。
+      // 会话地址 / 页面标记 / 用户消息基线随提交结果下发——刷新、导航、用户
+      // 手动插话都会在 poll 端被精确识别并中止本轮。
       const polled = await pollUntilAnswerStable(
         {
           isCancelled: control.isCancelled,
           currentURL: () => this.requireContext(run).url,
           ownsURL: (url) => run.adapter.matches(url),
-          readProbe: async () => await run.adapter.poll(this.requireContext(run))
+          readProbe: async () => await run.adapter.poll(this.requireContext(run)),
+          submittedURL: submit.submittedUrl,
+          submittedPageToken: submit.pageToken,
+          expectedUserMessageSeq: submit.userMessageSeq
         },
         submit.baseline,
         this.params.tuning

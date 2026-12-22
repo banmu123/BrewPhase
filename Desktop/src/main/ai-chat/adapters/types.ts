@@ -35,6 +35,12 @@ export type AISubmitResult = {
   ok: boolean
   reason: string
   baseline: number
+  /** 提交确认后的用户消息节点数——本轮结束前的预期值；超出即用户手动插话。 */
+  userMessageSeq?: number
+  /** 提交时页面地址（origin+pathname）——轮询期间变化说明用户切走了会话。 */
+  submittedUrl?: string
+  /** 提交时写入 window 的本轮标记；轮询时丢失/变化说明页面被刷新或导航。 */
+  pageToken?: string
 }
 
 /** 单次轮询读数：是否在生成 + 最近一条回答。 */
@@ -42,6 +48,10 @@ export type AIPollResult = {
   generating: boolean
   answer: string
   answerSeq: number
+  /** 当前用户消息节点数；超过提交时的预期值 = 用户手动插话。 */
+  userMessageSeq?: number
+  /** 当前页面上的提交标记；与提交时不一致 = 页面被刷新或导航。 */
+  pageToken?: string
 }
 
 /**
@@ -267,8 +277,10 @@ export function createScriptAdapter(params: {
   probeScript: () => string
   submitScript: (prompt: string) => string
   pollScript: () => string
+  /** 聚焦输入框并清空（供真实粘贴兜底前置）；返回 true 表示找到了编辑器。 */
+  focusScript: () => string
 }): AIPlatformAdapter {
-  const { id, displayName, allowedHosts, homeURL, probeScript, submitScript, pollScript } = params
+  const { id, displayName, allowedHosts, homeURL, probeScript, submitScript, pollScript, focusScript } = params
   return {
     id,
     displayName,
@@ -282,21 +294,66 @@ export function createScriptAdapter(params: {
     },
     async submit(context, prompt) {
       const first = (await context.webContents.executeJavaScript(submitScript(prompt))) as AISubmitResult
-      // 页面脚本写入失败（execCommand 偶发框架无感知）时，用主进程的
-      // webContents.insertText 以**可信用户输入**重写一次再重跑提交脚本——
-      // 第二次脚本的写入短路会直接确认文本，然后走发送。
       if (first.ok) return first
-      if (!/write/i.test(first.reason)) return first
+      if (!/write|confirm/i.test(first.reason)) return first
+      // 真实剪贴板粘贴兜底：ProseMirror 对不可信合成事件与部分程序化写入
+      // 可能「DOM 变了但框架状态没更新」（输入框有文本、发送按钮不出现）。
+      // webContents.paste() 是可信用户手势（等价 Ctrl+V），粘贴事件由
+      // ProseMirror 自己处理，框架必然感知——发送按钮随之出现。
       try {
-        await context.webContents.insertText(prompt)
-      } catch {
+        // ProseMirror 会回滚「未同步 selection 的程序化 DOM 修改」——execCommand /
+        // paste / char 在选区未就位时全部被 PM 重绘掉（用户实测：输入框有文本、
+        // 发送按钮永远不出现）。正确顺序：可信鼠标点击输入框（同步 PM selection）
+        // → Ctrl+A 全选 → Backspace 清空 → 逐字符可信键盘输入。
+        const target = (await context.webContents.executeJavaScript(focusScript())) as { x: number; y: number } | null
+        if (!target) return first
+        context.webContents.focus()
+        context.webContents.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 })
+        context.webContents.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left' })
+        await new Promise((r) => setTimeout(r, 150))
+        context.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'a', modifiers: ['control'] })
+        context.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'a', modifiers: ['control'] })
+        await new Promise((r) => setTimeout(r, 80))
+        context.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
+        context.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
+        await new Promise((r) => setTimeout(r, 120))
+        for (const ch of prompt) {
+          // 完整键盘序列（与真实打字一致）：keyDown → char → keyUp。
+          // 单独的 char 事件实测不被 ChatGPT composer 的状态联动识别。
+          context.webContents.sendInputEvent({ type: 'keyDown', keyCode: ch })
+          context.webContents.sendInputEvent({ type: 'char', keyCode: ch })
+          context.webContents.sendInputEvent({ type: 'keyUp', keyCode: ch })
+        }
+        // PM 的 DOM→state 同步是异步批处理：给足 flush 时间再校验。
+        await new Promise((r) => setTimeout(r, 800))
+        // 排障日志：可信键盘注入是最后一道防线，失败时必须留下现场证据。
+        const evidence = (await context.webContents.executeJavaScript(`(() => {
+          const input = document.querySelector('[contenteditable="true"]')
+          const send = [...document.querySelectorAll('button,[role="button"]')]
+            .map(b => ({ a: b.getAttribute('aria-label'), t: b.getAttribute('data-testid'), d: b.disabled }))
+            .filter(x => (x.a && /发送|send|语音|voice/i.test(x.a)) || x.type === 'submit')
+          return JSON.stringify({ inputLen: input ? (input.innerText || '').length : -1, inputHead: input ? (input.innerText || '').slice(0, 30) : '', send })
+        })()`)) as string
+        console.error('[adapter] keyboard fallback applied, evidence:', evidence)
+      } catch (e) {
+        console.error('[adapter] keyboard fallback threw', String(e instanceof Error ? e.message : e))
         return first
       }
-      return (await context.webContents.executeJavaScript(submitScript(prompt))) as AISubmitResult
+      // 第三次提交脚本：写入短路（文本已是目标）→ 校验 → 发送 → 确认。
+      const second = (await context.webContents.executeJavaScript(submitScript(prompt))) as AISubmitResult
+      return second.ok ? second : { ...second, reason: first.reason === 'submit_not_confirmed' && second.ok === false ? second.reason : second.reason }
     },
     async poll(context) {
-      const result = (await context.webContents.executeJavaScript(pollScript())) as AIProbeResult
-      return { generating: result.generating, answer: result.answer, answerSeq: result.answerSeq }
+      const result = (await context.webContents.executeJavaScript(pollScript())) as AIProbeResult & AIPollResult
+      // 完整透传：pageToken / userMessageSeq 供 poll-engine 做页面失效与手动
+      // 插话检测（只取三个字段的旧包装会让这些检查永远误判页面刷新）。
+      return {
+        generating: result.generating,
+        answer: result.answer,
+        answerSeq: result.answerSeq,
+        pageToken: result.pageToken,
+        userMessageSeq: result.userMessageSeq
+      }
     }
   }
 }

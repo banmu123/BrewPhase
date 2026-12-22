@@ -78,13 +78,15 @@ export const chatgptScripts = {
   // 这里轮询等按钮出现（最多 2.5s）再点。
   let sent = false
   let retried = 0
-  const deadline = Date.now() + 2500
+  // 8s 窗口：页面刚加载时 SPA 水合可能未完成（React 监听未挂上），写入后
+  // 按钮要等水合结束才出现——2.5s 在这个场景下必然失败（真实实测）。
+  const deadline = Date.now() + 8000
   while (!sent && Date.now() < deadline) {
     sent = __bpClickFirst(sendCands)
     if (!sent) {
       // 文本在输入框里但发送按钮没出现 = 框架没感知这次写入（偶发竞态，
       // 用户实测导致消息永远发不出去）。重新聚焦并重写一次唤醒框架。
-      if (retried < 2 && __bpNormalize(__bpInputText(input)) === __bpNormalize(${literal(prompt)})) {
+      if (retried < 5 && __bpNormalize(__bpInputText(input)) === __bpNormalize(${literal(prompt)})) {
         retried += 1
         try {
           input.focus()
@@ -123,22 +125,32 @@ export const chatgptScripts = {
     return { ok: false, reason: 'send_button_not_found ' + JSON.stringify(dbg), baseline: 0 }
   }
   // 提交确认（与 Claude 同一纪律）：element.click()/Enter 不等于消息真的进入
-  // 对话。轮询等待用户消息节点出现或输入框被清空（发送后 ChatGPT 会清空），
-  // 最多 2s；确认不到宁可报失败，不误报成功进入 poll 死等。
+  // 对话。**计数对比**而非存在性检查——历史对话里永远有用户消息节点，存在性
+  // 检查会恒通过（用户实测：消息没发出去也报成功，poll 死等到超时）。
+  // 确认信号 = 用户消息数超过发送前基线，或输入框被清空。
+  const userBefore = document.querySelectorAll('[data-conversation-role="user"]').length
   let confirmed = false
   const confirmDeadline = Date.now() + 2000
   while (!confirmed && Date.now() < confirmDeadline) {
     const cleared = __bpNormalize(__bpInputText(input)) === ''
-    const userMsg = document.querySelector(
-      '[data-conversation-role="user"], [data-user-message-bubble="true"], [data-testid="user-message"], [data-message-author-role="user"], .font-user-message'
-    )
-    if (cleared || userMsg) confirmed = true
+    const userNow = document.querySelectorAll('[data-conversation-role="user"]').length
+    if (cleared || userNow > userBefore) confirmed = true
     else await new Promise((r) => setTimeout(r, 100))
   }
   if (!confirmed) {
     return { ok: false, reason: 'submit_not_confirmed', baseline: 0 }
   }
-  return { ok: true, reason: '', baseline }
+  // 页面身份与手动插话预期：本轮 poll 期间的会话地址、window 标记与用户消息
+  // 基线。刷新/导航/用户手动发消息都能被 poll 端精确识别并中止本轮。
+  window.__bpActiveSubmit = 'bp' + Date.now() + '-' + Math.random().toString(36).slice(2)
+  return {
+    ok: true,
+    reason: '',
+    baseline,
+    userMessageSeq: document.querySelectorAll('[data-conversation-role="user"]').length,
+    submittedUrl: location.origin + location.pathname,
+    pageToken: window.__bpActiveSubmit
+  }
 })()`
   },
 
@@ -159,7 +171,16 @@ export const chatgptScripts = {
   ]
   const last = answers.length > 0 ? answers[answers.length - 1] : null
   const answerSeq = __bpTurnSeq(answers, ['data-turn-key', 'data-chatgpt-selection-message-id', 'data-message-id'])
-  return { loggedIn: true, reason: '', inputReady: false, generating, answer: __bpAnswerText(last), answerSeq }
+  return {
+    loggedIn: true,
+    reason: '',
+    inputReady: false,
+    generating,
+    answer: __bpAnswerText(last),
+    answerSeq,
+    userMessageSeq: document.querySelectorAll('[data-conversation-role="user"]').length,
+    pageToken: window.__bpActiveSubmit || ''
+  }
 })()`
   }
 }
@@ -169,5 +190,20 @@ export const chatgptAdapter: AIPlatformAdapter = createScriptAdapter({
   displayName: 'ChatGPT',
   allowedHosts: CHATGPT_ALLOWED_HOSTS,
   homeURL: aiTestOrigin('chatgpt') ?? 'https://chatgpt.com/',
+  focusScript: () => `${PAGE_HELPERS}
+(() => {
+  const input = __bpPick([
+    '#prompt-textarea',
+    'div[contenteditable="true"]#prompt-textarea',
+    'div[contenteditable="true"].ProseMirror',
+    'div[contenteditable="true"][role="textbox"]',
+    'div[contenteditable="true"]'
+  ])
+  if (!input) return null
+  // 返回输入框中心坐标：主进程用可信鼠标点击它来同步 ProseMirror selection
+  //（PM 会回滚未同步 selection 的程序化 DOM 修改，点击是对齐两者的唯一方式）。
+  const r = input.getBoundingClientRect()
+  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+})()`,
   ...chatgptScripts
 })

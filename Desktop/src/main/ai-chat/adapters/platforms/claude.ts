@@ -67,7 +67,9 @@ export const claudeScripts = {
   let sent = false
   let disabledSeen = false
   let retried = 0
-  const deadline = Date.now() + 2500
+  // 8s 窗口：页面刚加载时 SPA 水合可能未完成（React 监听未挂上），写入后
+  // 按钮要等水合结束才出现——2.5s 在这个场景下必然失败（真实实测）。
+  const deadline = Date.now() + 8000
   while (!sent && Date.now() < deadline) {
     // 记录是否见过 disabled，供超时诊断区分「按钮没出现」与「按钮一直禁用」。
     for (const sel of sendCands) {
@@ -81,7 +83,7 @@ export const claudeScripts = {
     if (!sent) {
       // 文本在编辑器里但发送按钮没出现 = 框架没感知这次写入（偶发竞态）。
       // 重新聚焦并重写一次唤醒框架（与 ChatGPT 同一策略）。
-      if (retried < 2 && __bpNormalize(__bpInputText(input)) === __bpNormalize(${literal(prompt)})) {
+      if (retried < 5 && __bpNormalize(__bpInputText(input)) === __bpNormalize(${literal(prompt)})) {
         retried += 1
         try {
           input.focus()
@@ -113,22 +115,31 @@ export const claudeScripts = {
     const dbg = __bpButtonHints()
     return { ok: false, reason: 'send_button_not_ready ' + (disabledSeen ? '(stayed disabled) ' : '') + JSON.stringify(dbg), baseline: 0 }
   }
-  // 提交确认：element.click() 成功不等于消息真的进入对话。轮询等待用户消息
-  // 节点出现或输入框被清空（发送后 Claude 会清空编辑器），最多 2s。
+  // 提交确认：element.click() 成功不等于消息真的进入对话。**计数对比**而非
+  // 存在性检查——历史对话里永远有用户消息节点，存在性检查会恒通过。
+  // 确认信号 = 用户消息数超过发送前基线，或编辑器被清空（发送后即清空）。
+  const userBefore = document.querySelectorAll('[data-testid="user-message"]').length
   let confirmed = false
   const confirmDeadline = Date.now() + 2000
   while (!confirmed && Date.now() < confirmDeadline) {
     const cleared = __bpNormalize(__bpInputText(input)) === ''
-    const userMsg = document.querySelector(
-      '[data-testid="user-message"], [data-message-author-role="user"], .font-user-message'
-    )
-    if (cleared || userMsg) confirmed = true
+    const userNow = document.querySelectorAll('[data-testid="user-message"]').length
+    if (cleared || userNow > userBefore) confirmed = true
     else await new Promise((r) => setTimeout(r, 100))
   }
   if (!confirmed) {
     return { ok: false, reason: 'submit_not_confirmed', baseline: 0 }
   }
-  return { ok: true, reason: '', baseline }
+  // 页面身份与手动插话预期：与 ChatGPT 同一机制（见 chatgpt.ts submitScript）。
+  window.__bpActiveSubmit = 'bp' + Date.now() + '-' + Math.random().toString(36).slice(2)
+  return {
+    ok: true,
+    reason: '',
+    baseline,
+    userMessageSeq: document.querySelectorAll('[data-testid="user-message"]').length,
+    submittedUrl: location.origin + location.pathname,
+    pageToken: window.__bpActiveSubmit
+  }
 })()`
   },
 
@@ -142,7 +153,16 @@ export const claudeScripts = {
   const answers = document.querySelectorAll('[data-testid="assistant-message"], .font-claude-message')
   const last = answers.length > 0 ? answers[answers.length - 1] : null
   // 只读正文容器，避免把 "Claude 已回复：" / 操作按钮 / 时间戳转发给下一轮模型。
-  return { loggedIn: true, reason: '', inputReady: false, generating, answer: __bpAnswerText(last), answerSeq: answers.length }
+  return {
+    loggedIn: true,
+    reason: '',
+    inputReady: false,
+    generating,
+    answer: __bpAnswerText(last),
+    answerSeq: answers.length,
+    userMessageSeq: document.querySelectorAll('[data-testid="user-message"]').length,
+    pageToken: window.__bpActiveSubmit || ''
+  }
 })()`
   }
 }
@@ -152,5 +172,19 @@ export const claudeAdapter: AIPlatformAdapter = createScriptAdapter({
   displayName: 'Claude',
   allowedHosts: CLAUDE_ALLOWED_HOSTS,
   homeURL: aiTestOrigin('claude') ?? 'https://claude.ai/new',
+  focusScript: () => `${PAGE_HELPERS}
+(() => {
+  const input = __bpPick([
+    'div[contenteditable="true"].ProseMirror',
+    'div[contenteditable="true"][aria-label]',
+    'fieldset div[contenteditable="true"]',
+    'div[contenteditable="true"]'
+  ])
+  if (!input) return null
+  // 返回输入框中心坐标：主进程用可信鼠标点击它来同步 ProseMirror selection
+  //（PM 会回滚未同步 selection 的程序化 DOM 修改，点击是对齐两者的唯一方式）。
+  const r = input.getBoundingClientRect()
+  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
+})()`,
   ...claudeScripts
 })

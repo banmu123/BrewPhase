@@ -17,8 +17,16 @@ export type ProbeHooks = {
   readProbe(): Promise<PageProbe>
 }
 
-/** 轮询路径只消费这三个字段——Adapter 的 poll 结果与完整 PageProbe 都满足。 */
-export type PollProbe = { generating: boolean; answer: string; answerSeq: number }
+/** 轮询路径消费这些字段——Adapter 的 poll 结果与完整 PageProbe 都满足。 */
+export type PollProbe = {
+  generating: boolean
+  answer: string
+  answerSeq: number
+  /** 当前页面上的提交标记；与提交时不一致 = 页面被刷新或导航（P3 检测）。 */
+  pageToken?: string
+  /** 当前用户消息节点数；超出提交时的预期 = 用户手动插话（P4 检测）。 */
+  userMessageSeq?: number
+}
 
 export type PollHooks = {
   isCancelled(): boolean
@@ -27,6 +35,23 @@ export type PollHooks = {
   /** 页面是否仍属于本轮 Adapter 的域名范围。 */
   ownsURL(url: string): boolean
   readProbe(): Promise<PollProbe>
+  /**
+   * 提交时的页面地址（origin+pathname）。轮询期间变化 = 用户切到了同域名的
+   * 另一个会话——继续轮询会把别的会话的回答当成回答、把转发消息发进错误的
+   * 会话，必须立即中止本轮。
+   */
+  submittedURL?: string
+  /**
+   * 提交时写入 window 的标记。轮询读数与提交时不一致 = 页面被刷新或导航
+   * （window 状态丢失），旧 DOM 引用与重新计数的回答序号都不可信，中止本轮。
+   */
+  submittedPageToken?: string
+  /**
+   * 提交确认后的用户消息节点数（本轮结束前的预期值）。轮询读数超出它 =
+   * 用户在自动交流期间手动发了一条消息——继续自动转发会与手动内容错乱，
+   * 立即中止本轮（安全策略：永不覆盖用户手动输入）。
+   */
+  expectedUserMessageSeq?: number
 }
 
 export type PollOutcome = { state: 'completed' | 'timeout' | 'failed' | 'cancelled'; content: string; note: string }
@@ -111,6 +136,11 @@ export async function pollUntilAnswerStable(
     if (!hooks.ownsURL(url)) {
       return { state: 'failed', content: '', note: `page navigated away: ${url}` }
     }
+    // 同域名内的会话切换检测：地址与提交时不一致，本轮的基线与页面上下文
+    // 全部失效，立即中止（绝不把转发消息发进另一个会话）。
+    if (hooks.submittedURL !== undefined && sameAddress(url) !== hooks.submittedURL) {
+      return { state: 'failed', content: '', note: `page navigated to another conversation: ${url}` }
+    }
 
     let probe: PollProbe
     try {
@@ -119,6 +149,24 @@ export async function pollUntilAnswerStable(
       // 单轮执行失败不判死：页面可能正在跳转。连续失败由超时兜底。
       await sleep(pollIntervalMs)
       continue
+    }
+
+    // 页面刷新/导航检测：window 标记与提交时不一致（刷新会清掉 window 状态），
+    // 回答序号与旧 DOM 引用都不可信，立即中止，不把历史回答当成新回答。
+    if (hooks.submittedPageToken !== undefined && (probe.pageToken ?? '') !== hooks.submittedPageToken) {
+      return { state: 'failed', content: '', note: 'page was reloaded or navigated during the turn' }
+    }
+    // 用户手动插话检测：自动交流期间用户消息数超出提交时的预期，说明用户
+    // 手动发送了一条新消息——继续转发会上下文错乱，安全策略是立即中止。
+    if (
+      hooks.expectedUserMessageSeq !== undefined &&
+      (probe.userMessageSeq ?? hooks.expectedUserMessageSeq) > hooks.expectedUserMessageSeq
+    ) {
+      return {
+        state: 'failed',
+        content: '',
+        note: 'user sent a manual message during the relay; stopped to avoid mixing contexts'
+      }
     }
 
     const isNewAnswer = probe.answerSeq > baseline
@@ -189,4 +237,14 @@ export async function pollUntilAnswerStable(
 
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** 提取 origin+pathname 作为「会话地址」：容忍 hash/query 变化，会话切换必变。 */
+export function sameAddress(url: string): string {
+  try {
+    const u = new URL(url)
+    return u.origin + u.pathname
+  } catch {
+    return url
+  }
 }

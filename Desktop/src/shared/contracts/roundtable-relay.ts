@@ -21,8 +21,8 @@ export type RelayTurnState =
   | 'failed'
 
 export type RelayTurnRecord = {
-  /** 1=GPT 首答，2=Claude 回应，3=GPT 修订。 */
-  index: 1 | 2 | 3
+  /** 从 1 开始的轮次序号（1=GPT 首答，2=Claude 回应，3=GPT 修订，以此类推交替）。 */
+  index: number
   platformId: string
   displayName: string
   tabId: string
@@ -39,6 +39,8 @@ export type RelaySnapshot = {
   status: 'idle' | 'running' | 'completed' | 'failed' | 'cancelled'
   /** 当前正在执行 / 已完成的轮次（0=未开始）。 */
   currentTurn: number
+  /** 本场计划的总轮数（默认 MVP 为 3：GPT → Claude → GPT）。 */
+  totalTurns: number
   turns: RelayTurnRecord[]
   conversationId?: string
   error?: string

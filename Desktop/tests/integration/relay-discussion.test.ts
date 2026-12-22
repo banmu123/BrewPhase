@@ -37,6 +37,12 @@ type FakePage = {
   sendDelayMs: number
   /** 模拟回答节点结构变化：序号增长但提取不到文本（读取失败）。 */
   answerUnreadable: boolean
+  /** 模拟用户在自动交流期间手动发了一条消息（P4 检测）。 */
+  userMessageBurst: boolean
+  /** 模拟页面刷新/导航导致提交标记变化（P3 检测）。 */
+  pageTokenChanged: boolean
+  /** 提交时写入的页面标记（poll 时读取比对）。 */
+  activeToken: string | null
 }
 
 class RelayWorld {
@@ -95,8 +101,17 @@ class RelayWorld {
           await new Promise((r) => setTimeout(r, page.sendDelayMs))
         }
         world.prompts.get(context.tabId)!.push(prompt)
+        // 页面身份与插话基线：提交时写入标记并记录用户消息数（每提交一次 +1）。
+        page.activeToken = 'tok-' + page.tabId + '-' + Date.now() + '-' + Math.random().toString(36).slice(2)
         // 基线 = 当前序号；下一轮 poll 返回更新的序号才算新回答。
-        return { ok: true, reason: '', baseline: page.seq }
+        return {
+          ok: true,
+          reason: '',
+          baseline: page.seq,
+          userMessageSeq: 1 + world.submitted(context.tabId).length,
+          submittedUrl: page.url,
+          pageToken: page.activeToken
+        }
       },
       async poll(context) {
         const page = world.pages.get(context.tabId)
@@ -109,7 +124,10 @@ class RelayWorld {
           generating: page.generating,
           // answerUnreadable：序号增长但文本读不到 → 验证「读取失败」被单列。
           answer: page.answerUnreadable ? '' : (page.answers[idx] ?? ''),
-          answerSeq: page.seq
+          answerSeq: page.seq,
+          // 手动插话模拟：userMessageBurst>0 时把用户消息数顶到预期之上。
+          userMessageSeq: 1 + submissions + (page.userMessageBurst ? 1 : 0),
+          pageToken: page.pageTokenChanged ? 'changed' : (page.activeToken ?? undefined)
         }
       }
     }
@@ -148,7 +166,10 @@ function page(tabId: string, platformId: 'chatgpt' | 'claude', answers: string[]
     seq: 0,
     generating: false,
     sendDelayMs: 0,
-    answerUnreadable: false
+    answerUnreadable: false,
+    userMessageBurst: false,
+    pageTokenChanged: false,
+    activeToken: null
   }
 }
 
@@ -356,5 +377,166 @@ describe('GPT → Claude → GPT 调度', () => {
     await expect(
       service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'gpt-1' })
     ).rejects.toThrow(/two different web cards/)
+  })
+
+  // ── MVP 稳定性加固（P1/P3/P4/P5/P6）──────────────────────────────────
+
+  it('P1：连续 10 轮交替互答，每轮恰好发送一次且上下文正确', async () => {
+    const multi = new RoundtableDiscussionService({
+      db: handle.db,
+      participant: new ParticipantService({
+        db: handle.db,
+        resolver: world.resolver,
+        isParticipant: (tabId) => world.isMember(tabId),
+        registry: world.registry(),
+        broadcast: () => undefined,
+        tuning: { pollIntervalMs: 1, probeAttempts: 1, probeRetryMs: 1, timeoutMs: 1_500 },
+        describeProbe: { attempts: 1, retryMs: 1 }
+      }),
+      broadcast: (_channel, snapshot) => {
+        if (snapshot) broadcasts.push(snapshot)
+      },
+      totalTurns: 10
+    })
+    // 每轮各自的新回答：GPT 轮 GPT-N、Claude 轮 CLAUDE-N。
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-1', 'GPT-2', 'GPT-3', 'GPT-4', 'GPT-5']))
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-1', 'CLAUDE-2', 'CLAUDE-3', 'CLAUDE-4', 'CLAUDE-5']))
+    const snapshot = await multi.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('completed')
+    expect(snapshot.totalTurns).toBe(10)
+    expect(snapshot.turns).toHaveLength(10)
+    // 平台严格交替，每轮只发送一次。
+    expect(snapshot.turns.map((t) => t.platformId)).toEqual([
+      'chatgpt', 'claude', 'chatgpt', 'claude', 'chatgpt',
+      'claude', 'chatgpt', 'claude', 'chatgpt', 'claude'
+    ])
+    expect(world.submitted('gpt-1')).toHaveLength(5)
+    expect(world.submitted('claude-1')).toHaveLength(5)
+    // 读取的是当前轮新回答而不是历史回答：Claude 第 i 次（0 基）收到 GPT-(i+1)，
+    // GPT 第 i 次（i≥1）的修订请求引用自己上一答 GPT-i 与 Claude 最新回应 CLAUDE-i。
+    const gptPrompts = world.submitted('gpt-1')
+    const claudePrompts = world.submitted('claude-1')
+    for (let i = 0; i < 5; i++) expect(claudePrompts[i]).toContain('GPT-' + (i + 1))
+    for (let i = 1; i < 5; i++) {
+      expect(gptPrompts[i]).toContain('GPT-' + i)
+      expect(gptPrompts[i]).toContain('CLAUDE-' + i)
+    }
+  })
+
+  it('P4：Claude 轮生成期间用户手动插话 → 立即中止，不再继续转发', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.userMessageBurst = true // 生成期间用户手动发了一条消息
+    world.addPage(claude)
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.error).toMatch(/user sent a manual message/)
+    // 手动插话后绝不继续第三轮。
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+  })
+
+  it('P3：轮询期间页面标记变化（刷新/导航）→ 本轮失效，不误读历史回答', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.pageTokenChanged = true
+    world.addPage(claude)
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('failed')
+    expect(snapshot.error).toMatch(/reloaded or navigated/)
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+  })
+
+  it('P6：连续快速点击开始 5 次 → 只启动一场，其余明确拒绝', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.generating = true // 让第一轮停在轮询里，给并发点击留窗口
+    world.addPage(claude)
+    const first = service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    const results = await Promise.allSettled(
+      Array.from({ length: 5 }, () => service.start({ prompt: '再点一次', gptTabId: 'gpt-1', claudeTabId: 'claude-1' }))
+    )
+    for (const r of results) expect(r.status).toBe('rejected')
+    const snapshot = await first
+    expect(['completed', 'cancelled', 'failed']).toContain(snapshot.status)
+    // 只有第一场发消息：GPT 1 条 + Claude 至多 1 条。
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+    expect(world.submitted('claude-1').length).toBeLessThanOrEqual(1)
+  })
+
+  it('P6：停止中（旧任务未退出）点击开始 → 明确拒绝且互不干扰', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.generating = true
+    world.addPage(claude)
+    const first = service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    service.cancel() // 进入「停止中」：active session 要等旧任务 finally 才释放
+    await expect(
+      service.start({ prompt: '停止中再开始', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    ).rejects.toThrow(/still stopping/)
+    const snapshot = await first
+    expect(snapshot.status).toBe('cancelled')
+    // 旧任务彻底退出后可以重新开始，且是全新任务上下文。
+    claude.generating = false // 复位第一场留下的生成中状态
+    const second = await service.start({ prompt: '停止后再开始', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(second.taskId).not.toBe(snapshot.taskId)
+    expect(second.status).toBe('completed')
+  })
+
+  it('P5：cancel 幂等——重复调用无副作用', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.generating = true
+    world.addPage(claude)
+    const run = service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    service.cancel()
+    service.cancel()
+    service.cancel()
+    const snapshot = await run
+    expect(snapshot.status).toBe('cancelled')
+  })
+
+  it('P5：生成轮取消后，后续轮不再发送且状态同步为 cancelled', async () => {
+    world.addPage(page('gpt-1', 'chatgpt', ['GPT-FIRST', 'GPT-FINAL']))
+    const claude = page('claude-1', 'claude', ['CLAUDE-REPLY'])
+    claude.generating = true
+    world.addPage(claude)
+    const run = service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    // 等 GPT 轮完成、Claude 轮进入 generating 后停止（读取完成但未转发的窗口）。
+    await expect.poll(() => world.submitted('claude-1').length, { timeout: 3_000 }).toBe(1)
+    service.cancel()
+    const snapshot = await run
+    expect(snapshot.status).toBe('cancelled')
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+    // 已提交给 Claude 的消息无法撤回（网页行为），但第三轮绝不发送。
+    expect(world.submitted('gpt-1')).toHaveLength(1)
+  })
+
+  it('P2：Markdown / 代码块 / 特殊字符 / 多段换行的长回答完整转发，内容一致', async () => {
+    const rich = [
+      '## 结论',
+      '',
+      '```ts',
+      'const answer = 42 // 含 <html> & "引号" \'单引\'',
+      '```',
+      '',
+      '- 中文列表项一',
+      '- English item two',
+      '- 特殊符号：→ ★ 💡 `inline` <tag>',
+      '',
+      '```',
+      'line1',
+      '',
+      'line3',
+      '```'
+    ].join('\n')
+    world.addPage(page('gpt-1', 'chatgpt', [rich, 'GPT-FINAL']))
+    world.addPage(page('claude-1', 'claude', ['CLAUDE-REPLY']))
+    const snapshot = await service.start({ prompt: '原始问题', gptTabId: 'gpt-1', claudeTabId: 'claude-1' })
+    expect(snapshot.status).toBe('completed')
+    // 转发内容包含完整原文（不截断、不转义变形）。
+    expect(world.submitted('claude-1')[0]).toContain(rich)
+    expect(world.submitted('claude-1')[0]).toContain('<GPT_RESPONSE>')
   })
 })

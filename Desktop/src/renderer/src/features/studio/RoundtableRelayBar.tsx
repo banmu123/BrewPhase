@@ -65,14 +65,14 @@ export function RoundtableRelayBar() {
       </div>
       {(running || error) && (
         <p className="relay-bar__status" role="status" data-error={Boolean(error)}>
-          {error ?? progressText(snapshot?.currentTurn ?? 0, t.studio.relay)}
+          {error ?? progressText(snapshot?.currentTurn ?? 0, snapshot?.totalTurns ?? 3, t.studio.relay)}
         </p>
       )}
     </form>
   )
 }
 
-function progressText(turn: number, strings: { step: (current: number, total: number) => string }): string {
+function progressText(turn: number, totalTurns: number, strings: { step: (current: number, total: number) => string }): string {
   if (turn <= 0) return ''
-  return strings.step(turn, 3)
+  return strings.step(turn, totalTurns)
 }
