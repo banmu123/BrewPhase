@@ -366,6 +366,23 @@ function __bpWriteMatches(actual, expected) {
  * 快照）——节点可能先以空文本出现、稍后才填字，不能在第一次读到空文本时
  * 就把它忽略掉。
  */
+/**
+ * 用户消息节点选取（2026-12-22 真实页面实测）：ChatGPT 新版把
+ * data-conversation-role=user 落在 sr-only 无障碍标签上（innerText 只有
+ * 「你说：」，不含消息文本），真实文本在兄弟节点 data-user-message-bubble=true
+ * 里，两者同在 data-transcript-key 容器内。候选按新到旧排列，取**首个命中
+ * 选择器**的节点集——避免 sr-only 标签与文本容器并存时同一消息被双计。
+ * submit / prepare / confirm / poll 必须共用本函数，基线语义才一致。
+ */
+function __bpPickFirstUserList(cands) {
+  for (var i = 0; i < cands.length; i++) {
+    try {
+      var nodes = document.querySelectorAll(cands[i])
+      if (nodes.length > 0) return nodes
+    } catch (e) {}
+  }
+  return []
+}
 var __BP_USER_SEEN_ATTR = 'data-bp-user-seen'
 function __bpUserKey(node, keyAttrs) {
   for (var i = 0; i < keyAttrs.length; i++) {

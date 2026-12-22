@@ -286,3 +286,31 @@ test('P0-3 用户手动插话：立即中止，不进第三轮', async () => {
     rmSync(dataDir, { recursive: true, force: true })
   }
 })
+
+test('2026-12-22 真实故障仿真：识别节点文本不含 prompt → outcome_unknown，不盲目确认不重发', async () => {
+  test.setTimeout(120_000)
+  const { app, page, dataDir } = await launch()
+  try {
+    // broken-user-text 仿真（submit_outcome_unknown 定向诊断的真实故障形态）：
+    // 发送后只渲染 sr-only 标签（transcript-key 容器内），消息文本容器
+    // （bubble）不出现——识别到的 fresh 节点文本「你说：」不含本轮 prompt。
+    // 修复前：旧选择器命中含文本节点漏掉这种结构时同样卡死在确认窗口；
+    // 修复后：候选降级到 transcript-key 容器、识别到 fresh，但文本归属匹配
+    // 仍然失败 → 必须 outcome_unknown 中止，绝不盲目确认、绝不自动重发。
+    await setupTwoCards(page, '/claude', '/chatgpt?mode=broken-user-text')
+    const gptBefore = ai.prompts('chatgpt').length
+    const claudeBefore = ai.prompts('claude').length
+
+    await page.locator('.relay-bar__input').fill('文本容器分离测试')
+    await page.locator('.relay-bar__start').click()
+    // 确认宽限窗口（5s）后整场以失败收场。
+    await expect(page.locator('.relay-bar__stop')).toHaveCount(0, { timeout: 45_000 })
+    await expect(page.locator('.relay-bar__status')).toHaveAttribute('data-error', 'true', { timeout: 15_000 })
+    // GPT 恰好被提交一次（send 点击只发生一次），Claude 零次。
+    expect(ai.prompts('chatgpt').length).toBe(gptBefore + 1)
+    expect(ai.prompts('claude').length).toBe(claudeBefore)
+  } finally {
+    await app.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})

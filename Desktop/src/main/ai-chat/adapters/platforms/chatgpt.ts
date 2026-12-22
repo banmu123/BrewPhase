@@ -22,9 +22,30 @@ import { createScriptAdapter, literal, PAGE_HELPERS } from '../types'
 
 export const CHATGPT_ALLOWED_HOSTS = ['chatgpt.com', 'chat.openai.com'] as const
 
-/** 用户消息节点的候选稳定属性（问题2：身份优先；全缺失时退回发送前打标记）。 */
-const USER_KEY_ATTRS_JS = `['data-message-id', 'data-turn-key', 'data-chatgpt-selection-message-id']`
-const USER_SEL_JS = `'[data-conversation-role="user"]'`
+/**
+ * 用户消息节点候选（2026-12-22 真实页面实测）：
+ * - 新版：data-conversation-role=user 落在 sr-only 无障碍标签上（innerText 只有
+ *   「你说：」，不含消息文本），真实文本在兄弟节点 data-user-message-bubble=true
+ *   里，两者同在 data-transcript-key 容器内——bubble 首选，transcript-key 容器
+ *   次选（带稳定 key，最抗虚拟列表）。
+ * - 旧版：data-conversation-role=user 直接在含文本节点上——保留兜底。
+ * __bpPickFirstUserList 按候选顺序取**首个命中选择器**的节点集：新版页面 bubble
+ * 与 sr-only 标签并存，绝不能合并扫描（同一消息会双计 seq）。
+ * 常量以 TS 数组导出（测试与脚本模板共用同一事实来源）。
+ */
+export const USER_KEY_ATTRS = [
+  'data-message-id',
+  'data-turn-key',
+  'data-chatgpt-selection-message-id',
+  'data-transcript-key'
+] as const
+export const USER_SEL_CANDS = [
+  '[data-user-message-bubble="true"]',
+  '[data-transcript-key^="user-message"]',
+  '[data-conversation-role="user"]'
+] as const
+const USER_KEY_ATTRS_JS = JSON.stringify(USER_KEY_ATTRS)
+const USER_SEL_CANDS_JS = JSON.stringify(USER_SEL_CANDS)
 const ANSWER_SEL_JS = `'[data-turn-response="answer"], [data-message-author-role="assistant"]'`
 const ANSWER_KEY_ATTRS_JS = `['data-turn-key', 'data-chatgpt-selection-message-id', 'data-message-id']`
 const INPUT_CANDS_JS = `[
@@ -66,9 +87,9 @@ export const chatgptScripts = {
     return { ok: false, reason: 'input_write_failed', baseline: 0, phase: 'write' }
   }
   // 问题2：发送前建立用户消息追踪基线（节点身份优先，无稳定属性则打标记）。
-  const userSel = ${USER_SEL_JS}
+  // 候选选取与 poll 端同一套（__bpPickFirstUserList），基线语义才成立。
   const userKeyAttrs = ${USER_KEY_ATTRS_JS}
-  const userBefore = __bpUserTrackBegin(document.querySelectorAll(userSel), userKeyAttrs)
+  const userBefore = __bpUserTrackBegin(__bpPickFirstUserList(${USER_SEL_CANDS_JS}), userKeyAttrs)
   // 2026-12 实测：新版 ChatGPT 已移除 data-message-author-role，回答容器改为
   // [data-turn-response="answer"]，且用虚拟列表——节点计数会抖动，基线必须用
   // __bpTurnSeq（turn-key 集合）与 poll 保持同一语义。
@@ -145,7 +166,7 @@ export const chatgptScripts = {
         phase: 'cancelled'
       }
     }
-    const scan = __bpUserTrackScan(document.querySelectorAll(userSel), userKeyAttrs)
+    const scan = __bpUserTrackScan(__bpPickFirstUserList(${USER_SEL_CANDS_JS}), userKeyAttrs)
     if (scan.fresh.length > 0 && expected.length > 0) {
       for (var fi = 0; fi < scan.fresh.length; fi++) {
         if (__bpNormalize(scan.fresh[fi]).indexOf(expected) !== -1) { confirmed = scan; break }
@@ -183,9 +204,8 @@ export const chatgptScripts = {
   prepareSendScript() {
     return `${PAGE_HELPERS}
 (() => {
-  const userSel = ${USER_SEL_JS}
   const userKeyAttrs = ${USER_KEY_ATTRS_JS}
-  const userTrack = __bpUserTrackBegin(document.querySelectorAll(userSel), userKeyAttrs)
+  const userTrack = __bpUserTrackBegin(__bpPickFirstUserList(${USER_SEL_CANDS_JS}), userKeyAttrs)
   const baseline = __bpTurnSeq([...document.querySelectorAll(${ANSWER_SEL_JS})], ${ANSWER_KEY_ATTRS_JS})
   window.__bpSendBaseline = { baseline: baseline, userTrack: userTrack }
   return { baseline: baseline }
@@ -202,7 +222,6 @@ export const chatgptScripts = {
   const base = window.__bpSendBaseline
   if (!base) return { ok: false, reason: 'submit_outcome_unknown (send baseline missing)', baseline: 0, phase: 'confirm' }
   const baseline = base.baseline
-  const userSel = ${USER_SEL_JS}
   const userKeyAttrs = ${USER_KEY_ATTRS_JS}
   const expected = __bpNormalize(${literal(prompt)})
   const abortCheck = () => window.__bpSubmitAbort === true
@@ -217,7 +236,7 @@ export const chatgptScripts = {
         phase: 'cancelled'
       }
     }
-    const scan = __bpUserTrackScan(document.querySelectorAll(userSel), userKeyAttrs)
+    const scan = __bpUserTrackScan(__bpPickFirstUserList(${USER_SEL_CANDS_JS}), userKeyAttrs)
     if (scan.fresh.length > 0 && expected.length > 0) {
       for (var fi = 0; fi < scan.fresh.length; fi++) {
         if (__bpNormalize(scan.fresh[fi]).indexOf(expected) !== -1) { confirmed = scan; break }
@@ -263,8 +282,8 @@ export const chatgptScripts = {
   const answerSeq = __bpTurnSeq(answers, ${ANSWER_KEY_ATTRS_JS})
   // 问题2：用户消息序号用与提交确认相同的 __bpUserTrackScan（节点身份/标记，
   // 不是节点数量）——虚拟列表卸载旧节点后 seq 仍然单调；手动插话一定让 seq+1。
-  const userNodes = [...document.querySelectorAll(${USER_SEL_JS})]
-  const userScan = __bpUserTrackScan(userNodes, ${USER_KEY_ATTRS_JS})
+  // 节点集用 __bpPickFirstUserList（与 submit/confirm 同一候选规则）。
+  const userScan = __bpUserTrackScan(__bpPickFirstUserList(${USER_SEL_CANDS_JS}), ${USER_KEY_ATTRS_JS})
   return {
     loggedIn: true,
     reason: '',

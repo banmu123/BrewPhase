@@ -104,12 +104,23 @@ function __bpFixtureSend() {
   window.__lastPrompt = text
   fetch('/__record?platform=chatgpt&text=' + encodeURIComponent(text))
   var appendUser = function (content) {
-    var userMsg = document.createElement('div')
-    userMsg.setAttribute('data-conversation-role', 'user')
-    userMsg.setAttribute('data-user-message-bubble', 'true')
-    userMsg.innerText = content
-    document.body.appendChild(userMsg)
-    return userMsg
+    // 2026-12-22 真实页面结构实测：data-conversation-role=user 落在 sr-only
+    // 无障碍标签（innerText 只有「你说：」，不含消息文本），真实文本在兄弟
+    // 节点 data-user-message-bubble=true 上，两者同在 transcript-key 容器内。
+    // Adapter 用 __bpPickFirstUserList 首选 bubble——fixture 完整仿真三层结构。
+    var turn = document.createElement('div')
+    turn.setAttribute('data-transcript-key', 'user-message-fx-' + Date.now() + '-' + Math.random().toString(36).slice(2))
+    var sr = document.createElement('h4')
+    sr.setAttribute('data-conversation-role', 'user')
+    sr.className = 'sr-only'
+    sr.innerText = '你说：'
+    var bubble = document.createElement('div')
+    bubble.setAttribute('data-user-message-bubble', 'true')
+    bubble.innerText = content
+    turn.appendChild(sr)
+    turn.appendChild(bubble)
+    document.body.appendChild(turn)
+    return bubble
   }
   var appendStop = function () {
     var stop = document.createElement('button')
@@ -134,6 +145,20 @@ function __bpFixtureSend() {
     // P0-1 仿真：send 已点击、输入框已清空，但用户消息节点**永远不出现**
     // → 提交结果未知。适配器必须只记录一次发送且绝不自动重发。
     input.textContent = ''
+    return
+  }
+  if (__MODE === 'broken-user-text') {
+    // 2026-12-22 真实故障仿真：发送后只渲染 sr-only 标签（transcript-key 容器
+    // 内），消息文本容器（bubble）不出现——识别到的节点文本不含本轮 prompt，
+    // 适配器必须报 submit_outcome_unknown 并中止，绝不盲目确认、绝不重发。
+    input.textContent = ''
+    var brokenTurn = document.createElement('div')
+    brokenTurn.setAttribute('data-transcript-key', 'user-message-broken')
+    var brokenSr = document.createElement('h4')
+    brokenSr.setAttribute('data-conversation-role', 'user')
+    brokenSr.innerText = '你说：'
+    brokenTurn.appendChild(brokenSr)
+    document.body.appendChild(brokenTurn)
     return
   }
   if (__MODE === 'late-user-node') {
