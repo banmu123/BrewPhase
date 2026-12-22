@@ -340,6 +340,10 @@ test('画布：Gallery 导航、多选批量、拖动、双击打开、画布备
   await page.locator('.canvas-back').click()
   await expect(page.locator('.gallery-grid')).toBeVisible()
   await expect(page.locator('.canvas-thumb')).toBeVisible()
+  // 缩略图要能看出画布内容：节点卡片带真实标题，而不是空白占位
+  await expect(page.locator('.canvas-thumb--empty')).toHaveCount(0)
+  await expect(page.locator('.canvas-thumb__node')).not.toHaveCount(0)
+  await expect(page.locator('.canvas-thumb__label').first()).not.toBeEmpty()
 
   await page.screenshot({ path: '/tmp/canvas-parity-gallery.png' })
   await app.close()
