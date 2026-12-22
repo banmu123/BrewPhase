@@ -510,7 +510,33 @@ test('画布：本地视频真实播放、生命周期单实例与播放器定�
   await expect(page.locator('.node-play-surface video')).toHaveCount(1)
   // 切到第二块画布（先建一块）
   await page.locator('.switcher-trigger').click()
+  // 顶条是窗口拖拽区：下拉与遮罩必须显式 no-drag，否则真实鼠标点击被原生
+  // 当成拖动窗口，表现为「点开画布名称后卡住」（CDP 注入事件测不出）。
+  const regions = await page.evaluate(() => {
+    const region = (selector: string) => {
+      const el = document.querySelector(selector)
+      return el ? getComputedStyle(el).webkitAppRegion : null
+    }
+    return {
+      topbar: region('.canvas-topbar'),
+      spacer: region('.canvas-topbar .spacer'),
+      trigger: region('.switcher-trigger'),
+      pop: region('.switcher-pop'),
+      backdrop: region('.pop-backdrop'),
+      popButton: region('.switcher-pop button')
+    }
+  })
+  expect(regions).toEqual({
+    topbar: 'drag',
+    spacer: 'drag',
+    trigger: 'no-drag',
+    pop: 'no-drag',
+    backdrop: 'no-drag',
+    popButton: 'no-drag'
+  })
   await page.locator('.switcher-pop').getByRole('button', { name: '新建' }).click()
+  // 从下拉里打开对话框时同步收起下拉，取消后不会残留遮罩挡住顶条
+  await expect(page.locator('.switcher-pop')).toHaveCount(0)
   await page.locator('.dialog input').fill('第二块')
   await page.locator('.dialog').getByRole('button', { name: '确认' }).click()
   await expect(page.locator('.canvas-topbar')).toBeVisible()

@@ -1175,7 +1175,10 @@ export function CanvasPage() {
                       <span className="overline" style={{ margin: 0 }}>{t.canvas.workspace.myCanvases}</span>
                       <button
                         className="button button--ghost"
-                        onClick={() => setDialog({ kind: 'create', value: t.canvas.newCanvasName })}
+                        onClick={() => {
+                          setSwitcherOpen(false)
+                          setDialog({ kind: 'create', value: t.canvas.newCanvasName })
+                        }}
                       >
                         {t.canvas.workspace.newCanvas}
                       </button>
@@ -1198,14 +1201,20 @@ export function CanvasPage() {
                           <button
                             className="switcher-item__more"
                             title={t.canvas.gallery.rename}
-                            onClick={() => setDialog({ kind: 'rename', canvasId: canvas.id, value: canvas.name || '' })}
+                            onClick={() => {
+                              setSwitcherOpen(false)
+                              setDialog({ kind: 'rename', canvasId: canvas.id, value: canvas.name || '' })
+                            }}
                           >
                             ✎
                           </button>
                           <button
                             className="switcher-item__more"
                             title={t.canvas.gallery.deleteCanvas}
-                            onClick={() => setDialog({ kind: 'delete', canvasId: canvas.id, value: '' })}
+                            onClick={() => {
+                              setSwitcherOpen(false)
+                              setDialog({ kind: 'delete', canvasId: canvas.id, value: '' })
+                            }}
                           >
                             ✕
                           </button>
