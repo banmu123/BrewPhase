@@ -182,6 +182,20 @@ export const VERIFY_EDITOR_SCRIPT = `(() => {
   return JSON.stringify({ text })
 })()`
 
+/**
+ * 可信 Enter 发送前预检（本轮问题2）：焦点必须仍在被标记的目标输入框里，
+ * 并返回该输入框当前文本——主进程再用 textMatchesForWrite 校验内容仍与
+ * prompt 一致。任一不满足 → 不发送可信 Enter（返回 trusted_enter_precheck_failed，
+ * phase 'send'：发送动作从未发生）。
+ */
+export const TRUSTED_ENTER_PRECHECK_SCRIPT = `(() => {
+  const el = document.querySelector('[data-bp-focus-target="1"]')
+  const active = document.activeElement
+  const focused = !!el && (active === el || !!(el.contains && el.contains(active)))
+  const text = el ? (typeof el.value === 'string' ? el.value : (el.innerText || '')) : ''
+  return JSON.stringify({ focused: focused, text: text })
+})()`
+
 /** 提交结束清理（P0-2 取消标记 + 问题3 焦点目标标记）。 */
 export const SUBMIT_CLEANUP_SCRIPT = `(() => {
   try { delete window.__bpSubmitAbort } catch (e) {}
@@ -344,10 +358,13 @@ function __bpWriteMatches(actual, expected) {
 /**
  * 用户消息追踪（问题2，提交确认与 poll 共用同一套识别规则）。
  * 身份优先用节点稳定属性（keyAttrs：如 data-message-id / data-turn-key）；
- * 没有稳定属性的节点在发送前打上 data-bp-user-seen 标记（Begin 调用时对
- * 现有节点打标），之后「没有标记的节点」= 本轮新出现。
- * seq 单调递增（已识别的 key/节点不再重复计数），不依赖当前 DOM 节点数量——
+ * 没有稳定属性的节点在发送前打上 data-bp-user-seen="old" 标记，之后不是
+ * "old" 的节点 = 本轮新出现（发现后改写为 "new"，不重复计数）。
+ * seq 单调递增（每个新身份只计一次），不依赖当前 DOM 节点数量——
  * 虚拟列表卸载旧节点不会让 seq 变小、新节点仍能被识别。
+ * 本轮补充：fresh 每次扫描都返回**本轮新节点的当前文本**（不是首次发现时的
+ * 快照）——节点可能先以空文本出现、稍后才填字，不能在第一次读到空文本时
+ * 就把它忽略掉。
  */
 var __BP_USER_SEEN_ATTR = 'data-bp-user-seen'
 function __bpUserKey(node, keyAttrs) {
@@ -358,43 +375,61 @@ function __bpUserKey(node, keyAttrs) {
   return ''
 }
 function __bpUserTrackBegin(nodes, keyAttrs) {
-  var st = { initialized: true, keys: [], seq: 0 }
+  var st = { initialized: true, baseKeys: [], counted: [], seq: 0 }
   for (var i = 0; i < nodes.length; i++) {
     var k = __bpUserKey(nodes[i], keyAttrs)
     if (k) {
-      if (st.keys.indexOf(k) === -1) st.keys.push(k)
+      if (st.baseKeys.indexOf(k) === -1) st.baseKeys.push(k)
     } else {
-      try { nodes[i].setAttribute(__BP_USER_SEEN_ATTR, '1') } catch (e) {}
+      try { nodes[i].setAttribute(__BP_USER_SEEN_ATTR, 'old') } catch (e) {}
     }
   }
   window.__bpUserTrack = st
-  return { seq: 0, keys: st.keys.length }
+  return { seq: 0, keys: st.baseKeys.length }
 }
 function __bpUserTrackScan(nodes, keyAttrs) {
   var st = window.__bpUserTrack
   if (!st || !st.initialized) {
-    st = { initialized: false, keys: [], seq: 0 }
+    // 没有有效基线（页面刚加载 / 追踪状态丢失）：把当前全部节点视为基线，
+    // 不产生 fresh、不推进 seq（绝不在没有基线时凭空认领新消息）。
+    st = { initialized: true, baseKeys: [], counted: [], seq: 0 }
+    for (var j = 0; j < nodes.length; j++) {
+      var bk = __bpUserKey(nodes[j], keyAttrs)
+      if (bk) {
+        if (st.baseKeys.indexOf(bk) === -1) st.baseKeys.push(bk)
+      } else {
+        try { nodes[j].setAttribute(__BP_USER_SEEN_ATTR, 'old') } catch (e) {}
+      }
+    }
     window.__bpUserTrack = st
+    var lastBase = nodes.length > 0 ? __bpText(nodes[nodes.length - 1]) : ''
+    return { seq: 0, lastText: lastBase, fresh: [] }
   }
   var fresh = []
   for (var i = 0; i < nodes.length; i++) {
     var n = nodes[i]
     var k = __bpUserKey(n, keyAttrs)
-    var isNew = false
+    var isNewSinceBaseline = false
     if (k) {
-      if (st.keys.indexOf(k) === -1) { st.keys.push(k); isNew = true }
+      isNewSinceBaseline = st.baseKeys.indexOf(k) === -1
+      if (isNewSinceBaseline && st.counted.indexOf(k) === -1) {
+        st.counted.push(k)
+        st.seq += 1
+      }
     } else {
-      var seen = false
-      try { seen = n.getAttribute(__BP_USER_SEEN_ATTR) === '1' } catch (e) {}
-      if (!seen) {
-        try { n.setAttribute(__BP_USER_SEEN_ATTR, '1') } catch (e) {}
-        if (st.initialized) isNew = true
+      var mark = ''
+      try { mark = n.getAttribute(__BP_USER_SEEN_ATTR) || '' } catch (e) {}
+      if (mark !== 'old') {
+        isNewSinceBaseline = true
+        if (mark !== 'new') {
+          try { n.setAttribute(__BP_USER_SEEN_ATTR, 'new') } catch (e) {}
+          st.seq += 1
+        }
       }
     }
-    if (isNew) {
-      st.seq += 1
-      fresh.push(__bpText(n))
-    }
+    // 每次扫描重新读取当前文本：节点先空文本出现、400ms 后才填字时，后续
+    // 扫描仍能看到它的文字并完成本轮归属匹配。
+    if (isNewSinceBaseline) fresh.push(__bpText(n))
   }
   var last = nodes.length > 0 ? __bpText(nodes[nodes.length - 1]) : ''
   return { seq: st.seq, lastText: last, fresh: fresh }
@@ -679,6 +714,40 @@ export function createScriptAdapter(params: {
             return submitOutcomeUnknown(String(error instanceof Error ? error.message : error))
           }
           // 基线记录后、真正按下 Enter 之前的最后一道取消检查。
+          if (abortRequested || signal?.isCancelled()) {
+            return { ok: false, reason: 'cancelled_before_submit', baseline: second.baseline, phase: 'cancelled' }
+          }
+          // 问题2：按可信 Enter 前再预检——焦点必须仍在目标输入框、内容仍与
+          // prompt 一致；否则不发送（发送动作从未发生 → phase 'send' 明确失败，
+          // 绝不把 Enter 发给别的元素、也绝不发出被改动过的内容）。
+          try {
+            const preRaw = (await page.executeJavaScript(TRUSTED_ENTER_PRECHECK_SCRIPT)) as string
+            const pre = JSON.parse(preRaw) as { focused?: boolean; text?: string }
+            if (!pre.focused) {
+              return {
+                ok: false,
+                reason: 'trusted_enter_precheck_failed (focus is no longer on the target editor; trusted Enter was not sent)',
+                baseline: second.baseline,
+                phase: 'send'
+              }
+            }
+            if (!textMatchesForWrite(pre.text ?? '', prompt)) {
+              return {
+                ok: false,
+                reason: 'trusted_enter_precheck_failed (editor content no longer matches the prompt; trusted Enter was not sent)',
+                baseline: second.baseline,
+                phase: 'send'
+              }
+            }
+          } catch (error) {
+            return {
+              ok: false,
+              reason: `trusted_enter_precheck_failed (${String(error instanceof Error ? error.message : error)}; trusted Enter was not sent)`,
+              baseline: second.baseline,
+              phase: 'send'
+            }
+          }
+          // 预检期间用户可能点停止：按下 Enter 前再查一次取消。
           if (abortRequested || signal?.isCancelled()) {
             return { ok: false, reason: 'cancelled_before_submit', baseline: second.baseline, phase: 'cancelled' }
           }

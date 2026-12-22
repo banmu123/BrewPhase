@@ -39,7 +39,7 @@
 **修复**：`adapters/types.ts`（PAGE_HELPERS）、`chatgpt.ts`、`claude.ts`
 - 新增 `__bpUserTrackBegin` / `__bpUserTrackScan`（提交确认与 poll **共用同一套识别规则**）：
   - 节点身份优先：稳定属性 key（ChatGPT 候选 `data-message-id` / `data-turn-key` / `data-chatgpt-selection-message-id`；Claude 候选 `data-message-id` / `data-turn-key`），key 不在基线集合即新节点；
-  - 无稳定属性：`Begin` 发送前给现有节点打 `data-bp-user-seen="1"` 标记，之后无标记节点即新节点（发现后即打标，不重复计数）；
+  - 无稳定属性：`Begin` 发送前给现有节点打 `data-bp-user-seen="old"` 标记，`Scan` 发现不具备 "old" 标记的新节点后改写为 `"new"` 并只计一次 seq（第四轮进一步改为每次扫描重新读取新节点当前文本，见第八节）；
   - `seq` 单调递增（已识别节点不再重复计数），不依赖当前 DOM 节点数量——虚拟列表卸载旧节点不影响识别与 seq。
 - 提交确认：只对 `scan.fresh`（本轮新识别节点）做归一化文本归属匹配（`indexOf(expected)`），历史旧节点不参与；`userMessageSeq = scan.seq`。
 - poll：`userMessageSeq: scan.seq`、`lastUserText: scan.lastText`；poll-engine 的手动插话判定（`isOwnSubmittedMessage`）保持不变。
@@ -155,3 +155,51 @@
   - 测试：`tests/integration/adapter-real-dom.test.ts`（新）、`tests/integration/support/adapter-harness.ts`（新）、`tests/integration/support/adapter-harness/main.cjs`（新）、`tests/unit/adapter-submit-reliability.test.ts`、`tests/unit/ai-adapters.test.ts`
   - 文档：`docs/audits/roundtable-mvp-stability-audit.md`（本文）
 - lint 脚本不存在，如实记录。
+
+---
+
+## 八、第四轮（2026-12-22 下午，基线 `67a73824`）
+
+基线 `67a73824`（= 第三轮提交；工作区开始时干净，与 origin 一致）。本轮只做三项收敛修复，不合并 main。
+
+### 8.1 修复内容
+
+1. **确认窗口内用户节点先出现、400ms 后填字（chatgpt.ts / claude.ts 的 submitScript 与 confirmSubmitScript）**
+   - 根因：`__bpUserTrackScan` 只在首次识别到新节点时把当时文本放进 `fresh`，并把该节点记为已识别；节点先以空文本挂载、稍后填字时，后续扫描不会再读取它的文字 → 确认窗口超时误报 `submit_outcome_unknown`。
+   - 修复：`__bpUserTrackScan` 维持「新节点身份」（key 不在 baseKeys / 无属性节点标记非 "old"），但**每次扫描都把本轮所有新节点的当前文本重新读入 `fresh`**；seq 仍按首次识别计一次（不重复计数）。`__bpUserTrackBegin` 把发送前已有节点标记为 "old"；无有效基线时把当前全部节点视为基线（不产生 fresh、不推进 seq，避免无基线凭空认领）。
+   - submitScript 与 confirmSubmitScript 确认循环本来就每 100ms 扫一次 `scan.fresh` 并做 `indexOf(expected)`，因此共享修复同时覆盖两条路径。
+
+2. **可信 Enter 发送前预检（adapters/types.ts）**
+   - 新增 `TRUSTED_ENTER_PRECHECK_SCRIPT`：返回 `{ focused, text }`（焦点是否仍在 `[data-bp-focus-target="1"]` 目标编辑器或其内部、目标编辑器当前文本）。
+   - `submit()` 在 prepareSendScript 之后、按下可信 Enter 之前执行预检：焦点不在目标输入框 → 返回 `trusted_enter_precheck_failed (focus …)`；文本经 `textMatchesForWrite` 比较不再等于 prompt → 返回 `trusted_enter_precheck_failed (editor content …)`；均 `phase: 'send'`（发送动作从未发生）且不按 Enter、不做确认。预检之后、Enter 之前再查一次取消。
+
+3. **adapter-real-dom 拆为独立脚本**
+   - 目录迁移：`tests/integration/adapter-real-dom.test.ts` + `tests/integration/support/adapter-harness*` → `tests/real-dom/adapter-real-dom.test.ts` + `tests/real-dom/support/adapter-harness*`（git mv）。
+   - 新增 `vitest.real-dom.config.ts` 与 `package.json` 脚本 `test:real-dom`；默认 `vitest.config.ts` 不再包含它 → `pnpm test` 不再启动 Electron。
+   - 图形环境守卫：Linux 无 `DISPLAY`/`WAYLAND_DISPLAY` 时 `beforeAll` 打印原因并 skip；Electron 底座启动失败也 `ctx.skip(reason)` 说明原因，而非报环境错误。
+   - `tsconfig.node.json` include 增加 `tests/real-dom/**/*.ts` 与 `vitest.real-dom.config.ts`。
+
+### 8.2 先失败后通过（本轮证据）
+
+- 修复前：单测 `adapter-submit-reliability.test.ts` 3 失败（顺序含 precheck、2 条预检失败用例）；真实 DOM 套件 5 失败 / 7 通过（GPT submitScript 空节点延迟填字 5224ms、Claude 同 5223ms、可信 Enter 路径空节点延迟填字 22527ms、焦点移走仍发送、文本被改仍发送；Duration 132.04s）。
+- 修复后：单测 63/63（含新增 2 条 precheck 单测与 1 条更新后的顺序断言）；真实 DOM 套件 **12/12 通过**（117.79s）。
+
+### 8.3 本轮实际命令输出
+
+| 命令 | 结果 |
+|---|---|
+| `pnpm -C Desktop typecheck` | **0 error** |
+| `pnpm -C Desktop test` | **138 文件 passed / 1 skipped，2319 passed / 6 skipped / 0 failed**（185.73s；已不含 Electron real-dom） |
+| `pnpm -C Desktop test:real-dom` | **12 passed**（117.79s；真实 Electron 页面 + 真实 adapter 脚本 + 真实 sendInputEvent） |
+| `pnpm -C Desktop build` | 成功（`✓ built in 160ms`） |
+| `playwright test tests/e2e/roundtable-relay.e2e.spec.ts` | **7 passed（1.0m）** |
+| lint | 无 lint 脚本，如实记录 |
+
+### 8.4 新增测试（本轮）
+
+- 真实 DOM（`tests/real-dom/adapter-real-dom.test.ts` +5）：GPT / Claude submitScript 空节点先出现、400ms 后填字 → 确认成功且只发送一次；GPT confirmSubmitScript（可信 Enter 路径）同场景；焦点被移走 → 不发送可信 Enter（实际发送 0、trusted Enter 0）；内容被改为不等于 prompt → 不发送可信 Enter（实际发送 0、trusted Enter 0）。预检测试的改焦点/改文本定时器只在看到可信键盘事件（keydown）后才上发，避免撞上首轮 execCommand 写入阶段。
+- 单测（`adapter-submit-reliability.test.ts` +2 并更新顺序断言）：焦点预检失败 → phase send、无 Enter、不确认；内容预检失败 → phase send、无 Enter、不确认；顺序断言加入 precheck（submit→focus→verify→submit→prepare→precheck→enter→confirm）。
+
+### 8.5 仍未验证（NOT VERIFIED）
+
+真实 ChatGPT / Claude 网页全链路仍未实测：真实页面用户消息节点「先挂载后填字」的时序、稳定属性存在性、真实页面 Shift+Enter 与焦点预检表现均为 NOT VERIFIED；模拟页面 / 真实 DOM 通过不等于真实网页通过。

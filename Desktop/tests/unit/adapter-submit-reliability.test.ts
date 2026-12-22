@@ -45,6 +45,10 @@ function makeWorld(options: {
   onVerify?: () => void
   /** 基线脚本执行时的钩子（模拟「记录基线后、可信 Enter 前」取消竞态）。 */
   onPrepare?: () => void
+  /** 可信 Enter 预检脚本的焦点状态（默认 true = 焦点仍在目标输入框）。 */
+  precheckFocused?: boolean
+  /** 可信 Enter 预检脚本读到的编辑器文本（默认用 editorText）。 */
+  precheckText?: string
 }) {
   const calls: RecordedCall[] = []
   const inputEvents: Array<Record<string, unknown>> = []
@@ -86,6 +90,14 @@ function makeWorld(options: {
         const next = confirmResponses.shift()
         if (!next) throw new Error('unexpected confirm call')
         return next
+      }
+      if (script.includes('JSON.stringify({ focused:')) {
+        calls.push({ kind: 'precheck', script })
+        order.push('precheck')
+        return JSON.stringify({
+          focused: options.precheckFocused ?? true,
+          text: options.precheckText ?? options.editorText ?? ''
+        })
       }
       if (script.includes('__bpSubmitAbort = true')) {
         calls.push({ kind: 'abort-set', script })
@@ -411,9 +423,9 @@ describe('P0-1 createScriptAdapter.submit 的重试状态机', () => {
     const result = await world.adapter.submit(world.context, prompt)
     expect(result.ok).toBe(true)
     expect(result.baseline).toBe(3)
-    // 关键动作顺序：兜底写入校验 → 二次提交（仍无按钮）→ 记录基线 → 可信 Enter → 只做确认。
-    const keyOrder = world.order.filter((o) => ['submit', 'focus', 'verify', 'prepare', 'enter', 'confirm'].includes(o))
-    expect(keyOrder).toEqual(['submit', 'focus', 'verify', 'submit', 'prepare', 'enter', 'confirm'])
+    // 关键动作顺序：兜底写入校验 → 二次提交（仍无按钮）→ 记录基线 → 预检 → 可信 Enter → 只做确认。
+    const keyOrder = world.order.filter((o) => ['submit', 'focus', 'verify', 'prepare', 'precheck', 'enter', 'confirm'].includes(o))
+    expect(keyOrder).toEqual(['submit', 'focus', 'verify', 'submit', 'prepare', 'precheck', 'enter', 'confirm'])
     // 可信 Enter 恰好一次（keyDown + keyUp，无 shift、无 char），绝不第二次发送。
     const plainEnter = world.inputEvents.filter((e) => e.keyCode === 'Enter')
     expect(plainEnter.map((e) => e.type)).toEqual(['keyDown', 'keyUp'])
@@ -459,6 +471,49 @@ describe('P0-1 createScriptAdapter.submit 的重试状态机', () => {
     expect(result.phase).toBe('cancelled')
     expect(result.reason).toBe('cancelled_before_submit')
     // 取消发生在按下可信 Enter 之前：一次可信 Enter 都没有发出。
+    expect(world.inputEvents.filter((e) => e.keyCode === 'Enter')).toHaveLength(0)
+    expect(kind(world.calls)).not.toContain('confirm')
+  })
+
+  it('问题2：可信 Enter 前焦点不在目标输入框 → 不发送（precheck 失败，实际 Enter 0 次）', async () => {
+    const prompt = '焦点预检'
+    const world = makeWorld({
+      submitResponses: [
+        { ok: false, reason: 'input_write_failed', baseline: 0, phase: 'write' },
+        { ok: false, reason: 'send_button_not_ready []', baseline: 0, phase: 'send' }
+      ],
+      confirmResponses: [okResult()],
+      editorText: prompt,
+      precheckFocused: false
+    })
+    const result = await world.adapter.submit(world.context, prompt)
+    expect(result.ok).toBe(false)
+    expect(result.phase).toBe('send')
+    expect(result.reason).toContain('trusted_enter_precheck_failed')
+    expect(result.reason).toContain('focus')
+    // 不发送可信 Enter、不做确认。
+    expect(world.inputEvents.filter((e) => e.keyCode === 'Enter')).toHaveLength(0)
+    expect(kind(world.calls)).not.toContain('confirm')
+    expect(world.order).toContain('precheck')
+    expect(world.order).not.toContain('enter')
+  })
+
+  it('问题2：可信 Enter 前内容与 prompt 不一致 → 不发送（precheck 失败，实际 Enter 0 次）', async () => {
+    const prompt = '内容预检'
+    const world = makeWorld({
+      submitResponses: [
+        { ok: false, reason: 'input_write_failed', baseline: 0, phase: 'write' },
+        { ok: false, reason: 'send_button_not_ready []', baseline: 0, phase: 'send' }
+      ],
+      confirmResponses: [okResult()],
+      editorText: prompt,
+      precheckText: '被外部改动的文本'
+    })
+    const result = await world.adapter.submit(world.context, prompt)
+    expect(result.ok).toBe(false)
+    expect(result.phase).toBe('send')
+    expect(result.reason).toContain('trusted_enter_precheck_failed')
+    expect(result.reason).toMatch(/content/)
     expect(world.inputEvents.filter((e) => e.keyCode === 'Enter')).toHaveLength(0)
     expect(kind(world.calls)).not.toContain('confirm')
   })
