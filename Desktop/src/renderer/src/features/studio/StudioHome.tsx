@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { Bean, Canvas, RecordItem } from '@shared/contracts'
+import { PERSONAL_DIRECTION_UI_ENABLED, type Bean, type Canvas, type RecordItem } from '@shared/contracts'
 import { api } from '../../shared/api'
 import { useI18n } from '../../i18n'
 import { useAppStore } from '../../app/store'
@@ -117,8 +117,10 @@ export function StudioHome() {
         <RoundtableSection />
 
         {/* 先方向（要去哪），再手头的工作（现在在做什么）——
-            这是规格 §8 的顺序：My Direction 在 Current Activity 之上。 */}
-        <PersonalDirectionPanel />
+            这是规格 §8 的顺序：My Direction 在 Current Activity 之上。
+            暂时屏蔽（PERSONAL_DIRECTION_UI_ENABLED=false，用户要求）：只收起入口，
+            底层 Service / IPC / MCP 与数据原样保留。 */}
+        {PERSONAL_DIRECTION_UI_ENABLED && <PersonalDirectionPanel />}
         <WorkContextSection />
       </div>
     </div>

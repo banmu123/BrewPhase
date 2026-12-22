@@ -17,6 +17,11 @@ import { seedEmptyDatabase } from './studio-seed'
  *    这条如果失效，整个「AI 不替用户决定人生目标」的承诺就没了。
  */
 
+// 「PERSONAL DIRECTION / 我的方向」面板暂时屏蔽（PERSONAL_DIRECTION_UI_ENABLED=false，用户要求）：
+// 下面用例全部经由首页 .direction 面板驱动，屏蔽期间无法断言。底层 Service / IPC /
+// MCP / 持久化原样保留，恢复开关时**必须同步解除本 skip** 并跑通这批用例。
+test.skip(true, 'Personal Direction 面板暂时屏蔽（PERSONAL_DIRECTION_UI_ENABLED=false），恢复时解除')
+
 const visual = Boolean(process.env.VISUAL_CHECK)
 
 /** 视觉验收用：`VISUAL_CHECK=1` 时把面板截到 /tmp，供人工看配色与密度。 */
