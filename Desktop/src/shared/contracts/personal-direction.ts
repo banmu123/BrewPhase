@@ -19,6 +19,15 @@ import { z } from 'zod'
  * 与 Work Context 一样是 Desktop 本地数据：不进 change_log，不进 iOS 同步。
  */
 
+/**
+ * Studio Home 的「PERSONAL DIRECTION / 我的方向」面板 UI 开关。
+ *
+ * **暂时屏蔽**（用户要求）：只收起首页入口，底层 Service / IPC / MCP /
+ * 数据表与 E2E 用例原样保留；恢复时改回 `true` 即可，并同步解除
+ * `personal-direction.e2e.spec.ts` 的 skip。
+ */
+export const PERSONAL_DIRECTION_UI_ENABLED = false
+
 // MARK: - 状态与来源
 
 export const CURRENT_STATE_STATUSES = ['draft', 'confirmed', 'archived'] as const
