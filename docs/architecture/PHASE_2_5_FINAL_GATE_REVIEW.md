@@ -2,6 +2,8 @@
 
 > 审查日期：2026-12-23 · 审查对象：`feat/unified-infinite-canvas` @ `d3c478b5`
 > 审查性质：**只读技术审查，不是开发任务**。所有结论基于仓库真实代码、迁移、测试与只读检查（`pnpm typecheck` 通过）；本轮未修改业务代码、未修改 Schema、未执行 Migration、未运行会写本地状态的测试、未提交或推送。
+>
+> **历史状态说明（2026-12-23 后续更新）**：本报告是基于旧基线 `d3c478b5` 的历史审查记录；文中 **CONDITIONAL PASS** 是当时结论，不代表当前状态。其 C1/C2 前置条件已在 `PHASE_2_C1_C2_ARCHITECTURE_CLOSURE.md` 关闭并判定 PASS，Phase 2 已完成实现与验收（见 `PHASE_2_IMPLEMENTATION_CLOSEOUT.md`）；C3/C4 仍为 Phase 3 前置条件。以下历史原文保持不变。
 
 ---
 

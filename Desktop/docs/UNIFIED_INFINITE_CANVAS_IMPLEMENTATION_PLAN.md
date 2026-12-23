@@ -1,8 +1,10 @@
 # BrewPhase 全画布升级 — 方案修订与 Phase 2–5 实施计划
 
-> 本文档在 `UNIFIED_INFINITE_CANVAS_PHASE0_1.md` 基础上修订。本轮仍为**方案阶段**：不修改代码、不提交、不推送、不合并、不修改 `main`。实施等待确认后启动。
+> 本文档在 `UNIFIED_INFINITE_CANVAS_PHASE0_1.md` 基础上修订，记录 Phase 2–5 方案与实施计划。
 >
-> 基线：`origin/main` `d3c478b5`；分支：`feat/unified-infinite-canvas`（已创建并检出，未提交）；不使用 promo 分支作为基线。
+> **实施状态（2026-12-23 更新）**：Phase 2 已实施、经最终实现审查修复并提交至 `feat/unified-infinite-canvas`（初始实现 `ab3fd154`，审查修复 `0fc20c2a`）；实现与验收事实见 `docs/architecture/PHASE_2_IMPLEMENTATION_CLOSEOUT.md`。Phase 3–5 尚未实施，C3/C4 仍属 Phase 3 前置。
+>
+> 原方案基线：`origin/main` `d3c478b5`；分支：`feat/unified-infinite-canvas`；不使用 promo 分支作为基线。（下文写作时仍处方案阶段的历史表述仅作决策背景。）
 
 ---
 

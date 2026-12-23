@@ -1310,3 +1310,5 @@ const legacyGeometry = getCanvasEdgeGeometry(fromBox, toBox)
 | **Phase 2 Design Ready** | **YES** | 四项 P0 与六项 P1 全部闭环，正式 API 无相互矛盾定义，缓存命中与未命中语义一致，LiveDrag 实时位置数据流完整，Phase 2 与后续集成阶段边界清晰；**仅表示设计可进入代码实现，不代表代码已实现，更不代表 55 FPS 已达成** |
 
 本轮仅修订本架构文档，未修改业务代码、测试代码、数据库、Migration 或用户数据，未提交或推送；未经人工确认，不进入 Phase 2 代码实现。
+
+> **后续实施状态（2026-12-23 更新）**：上述 C1/C2 PASS 与 Phase 2 Design Ready=YES 是**设计准入判定**；Phase 2 代码实现、审查问题修复与验收结果见 `docs/architecture/PHASE_2_IMPLEMENTATION_CLOSEOUT.md`（初始实现提交 `ab3fd154`，审查修复提交 `0fc20c2a`）。实现期验收对「完全重叠节点」的最终结论按 P1-3 穿盒检查收紧为返回 `null`（优先于 §19.3/§24.6 中中心重合兜底产出曲线的描述）；本文件历史设计原文保持不变。
