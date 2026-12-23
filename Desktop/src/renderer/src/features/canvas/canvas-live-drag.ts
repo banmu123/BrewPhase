@@ -14,9 +14,12 @@ import { useSyncExternalStore } from 'react'
  */
 
 export type LiveDragPosition = { x: number; y: number }
+/** 本帧实际发生变化的节点集合（flush/clear/clearAll 时整体替换，引用稳定）。 */
+export type ChangedNodeIds = ReadonlySet<string>
 
 type Listener = () => void
 type NodeListener = (position: LiveDragPosition | null) => void
+type ChangedListener = (changed: ChangedNodeIds) => void
 
 /**
  * 帧调度用显式声明而非 DOM lib 全局：本模块经单测导入也会被 node 侧
@@ -34,6 +37,9 @@ class LiveDragStore {
   private listeners = new Set<Listener>()
   /** 按节点订阅（AI 自动布局过渡用：只有移动中的节点重渲染）。 */
   private nodeListeners = new Map<string, Set<NodeListener>>()
+  /** 最近一次变化节点集合快照（不可变：flush/clear/clearAll 时整体替换）。 */
+  private changedSnapshot: ChangedNodeIds = new Set()
+  private changedListeners = new Set<ChangedListener>()
   private frame: number | null = null
 
   /** 拖动中实时写入（世界坐标 = Konva Group 的 x/y）。 */
@@ -55,7 +61,9 @@ class LiveDragStore {
       const next = new Map(this.snapshot)
       next.delete(nodeId)
       this.snapshot = next
+      this.changedSnapshot = new Set([nodeId])
       this.notify()
+      this.notifyChanged()
       this.notifyNode(nodeId, null)
     }
   }
@@ -67,8 +75,13 @@ class LiveDragStore {
     const cleared = [...this.snapshot.keys()]
     if (this.snapshot.size > 0) {
       this.snapshot = new Map()
+      this.changedSnapshot = new Set(cleared)
       this.notify()
+      this.notifyChanged()
       for (const nodeId of cleared) this.notifyNode(nodeId, null)
+    } else if (this.changedSnapshot.size > 0) {
+      // 仅有 pending、从未发布过坐标：取消帧后变化集合回到空集
+      this.changedSnapshot = new Set()
     }
   }
 
@@ -103,6 +116,19 @@ class LiveDragStore {
     }
   }
 
+  /** 本帧变化节点集合快照：引用只在 flush/clear/clearAll 时替换。 */
+  getChangedSnapshot = (): ChangedNodeIds => {
+    return this.changedSnapshot
+  }
+
+  /** 变化集合订阅：每帧至多一次，`changed` 为去重后的变动节点集合。 */
+  subscribeChanged = (listener: ChangedListener): (() => void) => {
+    this.changedListeners.add(listener)
+    return () => {
+      this.changedListeners.delete(listener)
+    }
+  }
+
   private scheduleFlush(): void {
     if (this.frame !== null) return
     this.frame = requestAnimationFrame(() => {
@@ -113,7 +139,9 @@ class LiveDragStore {
       for (const [nodeId, position] of this.pending) next.set(nodeId, position)
       this.pending.clear()
       this.snapshot = next
+      this.changedSnapshot = new Set(changed)
       this.notify()
+      this.notifyChanged()
       for (const nodeId of changed) {
         this.notifyNode(nodeId, this.snapshot.get(nodeId) ?? null)
       }
@@ -128,6 +156,10 @@ class LiveDragStore {
 
   private notify(): void {
     for (const listener of this.listeners) listener()
+  }
+
+  private notifyChanged(): void {
+    for (const listener of this.changedListeners) listener(this.changedSnapshot)
   }
 
   private notifyNode(nodeId: string, position: LiveDragPosition | null): void {

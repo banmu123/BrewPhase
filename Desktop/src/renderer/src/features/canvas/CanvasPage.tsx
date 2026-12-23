@@ -26,10 +26,10 @@ import {
   type CanvasPlaybackPlan
 } from '@shared/canvas-playback'
 import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
-import { getCanvasEdgeGeometry } from '@shared/domain/canvas-edge-geometry'
 import { linkCoverHeight } from '@shared/domain/canvas-card-layout'
 import { liveDrag } from './canvas-live-drag'
-import { edgePulses, prefersReducedMotion, pulseDots, pulsePhase } from './canvas-edge-pulse'
+import { edgePulses, prefersReducedMotion } from './canvas-edge-pulse'
+import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
 import { pickerCoverURL, previewFileFor } from './canvas-thumbnail-model'
@@ -3447,7 +3447,12 @@ function DotGrid(props: { width: number; height: number; viewport: CanvasViewpor
  * 节点关联边层（`canvas_edges`）：二次贝塞尔弧 + 关系标签。
  * 两端取节点**中心**——线层在节点层之下，中心到中心的线段被卡片盖住两端，
  * 视觉上就是从卡片边缘连出。可交互：点线或标签选中（hitStrokeWidth 放宽命中），
- * 选中后点标签旁的 ✕ 或按 Delete 删除。nodes 拖动时父级 state 变化 → 整层重算。
+ * 选中后点标签旁的 ✕ 或按 Delete 删除。
+ *
+ * Phase 2.2（§24.0 / §24.13）：单边渲染抽到 `CanvasEdgeItem`（React.memo +
+ * 节点级 liveDrag 订阅 + 脉冲帧订阅下沉），拖动时只有相邻边重渲染；
+ * 绘制公式仍为旧 `getCanvasEdgeGeometry`，本阶段不切换生产绘制 API，
+ * 也不引入新内核曲线视口裁剪。
  */
 function CanvasEdgesLayer(props: {
   edges: CanvasEdge[]
@@ -3456,16 +3461,15 @@ function CanvasEdgesLayer(props: {
   onSelect: (edgeId: string | null) => void
   onRemove: (edge: CanvasEdge) => void
 }) {
-  const colors = themeColors()
-  // 拖动中的节点实时坐标（rAF 合并的临时快照，见 canvas-live-drag.ts）：
-  // 只订阅这一份外部 store，拖动时只有 edges 层重渲染，节点层不动。
-  const livePositions = useSyncExternalStore(liveDrag.subscribe, liveDrag.getSnapshot)
-  // 关系流动脉冲：订阅**帧版本号**——脉冲期间每帧 +1，本层随之重渲染，
-  // 光点位置用 `pulsePhase(pulse, Date.now())` 现算（见下方 dots）。
-  // 页面级订阅不含逐帧通知，CanvasPage 不会因为动画而整页 setState；
-  // 没有活动脉冲时 ticker 停止，快照不再变化 → 本层零重渲染。
-  useSyncExternalStore(edgePulses.subscribeFrame, edgePulses.getFrameSnapshot)
-  const byId = new Map(props.nodes.map((node) => [node.id, node]))
+  const byId = useMemo(() => new Map(props.nodes.map((node) => [node.id, node])), [props.nodes])
+  // 稳定回调引用：memo 子项忽略函数 prop，这里经 ref 转发到父级最新闭包，
+  // 既避免每次渲染换引用，也不会让子项持有过期闭包（§24.5）。
+  const onSelectRef = useRef(props.onSelect)
+  onSelectRef.current = props.onSelect
+  const onRemoveRef = useRef(props.onRemove)
+  onRemoveRef.current = props.onRemove
+  const handleSelect = useCallback((edgeId: string | null) => onSelectRef.current(edgeId), [])
+  const handleRemove = useCallback((edge: CanvasEdge) => onRemoveRef.current(edge), [])
   // 光点位置（世界坐标）逐帧写到画布容器上：给 E2E / 调试一个**不读 canvas**
   // 的观测点。整幅 getImageData 的 readback 会阻塞合成器、把 rAF 掐停（实测踩过）。
   // 只在脉冲期间存在，普通渲染下只是一次 hasAttribute 检查。
@@ -3477,146 +3481,17 @@ function CanvasEdgesLayer(props: {
         const from = byId.get(edge.fromNodeID)
         const to = byId.get(edge.toNodeID)
         if (!from || !to) return null // 节点已不在画布：跳过，线不悬空
-        // 拖动中的端点用实时坐标覆盖 React state；两端任一在拖即整条边重算
-        const fromLive = livePositions.get(edge.fromNodeID)
-        const toLive = livePositions.get(edge.toNodeID)
-        const geometry = getCanvasEdgeGeometry(
-          fromLive ? { ...from, positionX: fromLive.x, positionY: fromLive.y } : from,
-          toLive ? { ...to, positionX: toLive.x, positionY: toLive.y } : to
-        )
-        if (!geometry) return null // 端点重合（异常数据）：不画
-        const { from: start, to: end, control, label: anchor } = geometry
-        const x1 = start.x
-        const y1 = start.y
-        const x2 = end.x
-        const y2 = end.y
-        const cx = control.x
-        const cy = control.y
-        const lx = anchor.x
-        const ly = anchor.y
-        const label = edge.relationshipType
-        // 宽度粗估（fontSize 10）：宁宽勿窄，标签不截断
-        const labelWidth = Math.max(40, label.length * 9 + 16)
-        const selected = edge.id === props.selectedEdgeId
-        // 二次贝塞尔 → 三次等值转换（C1 = P0 + 2/3(C-P0)，C2 = P2 + 2/3(C-P2)）：
-        // 用 Konva Line 的声明式 bezier，几何与 getCanvasEdgeGeometry 完全一致。
-        const cubic1 = { x: x1 + (2 / 3) * (cx - x1), y: y1 + (2 / 3) * (cy - y1) }
-        const cubic2 = { x: x2 + (2 / 3) * (cx - x2), y: y2 + (2 / 3) * (cy - y2) }
-        // 脉冲（Phase 1）：只在真实 edge_created 后短暂存在；span=0 = reduced-motion 静态强调
-        const pulse = edgePulses.get(edge.id)
-        const emphasized = pulse !== null
-        const phase = pulse ? pulsePhase(pulse, Date.now()) : null
-        const dots = phase !== null ? pulseDots(geometry, phase) : []
-        if (dots.length > 0) {
-          pulseWrap?.setAttribute(
-            'data-pulse-dot',
-            `${Math.round(dots[0].x)},${Math.round(dots[0].y)}`
-          )
-        }
         return (
-          <Group key={edge.id}>
-            <Line
-              points={[x1, y1, cubic1.x, cubic1.y, cubic2.x, cubic2.y, x2, y2]}
-              bezier
-              stroke={selected ? colors.espresso : colors.roast}
-              strokeWidth={selected ? 2.5 : 1.5}
-              opacity={selected ? 0.95 : 0.6}
-              lineCap="round"
-              // 1.5px 的线点不中：命中带放宽到 14px（世界坐标，随缩放变）
-              hitStrokeWidth={14}
-              onClick={() => props.onSelect(selected ? null : edge.id)}
-              onTap={() => props.onSelect(selected ? null : edge.id)}
-            />
-            <Group
-              onClick={(event) => {
-                event.cancelBubble = true
-                props.onSelect(edge.id)
-              }}
-              onTap={(event) => {
-                event.cancelBubble = true
-                props.onSelect(edge.id)
-              }}
-            >
-              <Rect
-                x={lx - labelWidth / 2}
-                y={ly - 9}
-                width={labelWidth}
-                height={18}
-                cornerRadius={9}
-                fill={colors.canvasNode}
-                stroke={selected || emphasized ? colors.espresso : colors.hairline}
-                strokeWidth={1}
-                opacity={0.96}
-              />
-              <Text
-                x={lx - labelWidth / 2}
-                y={ly - 9}
-                width={labelWidth}
-                height={18}
-                text={label}
-                fontSize={10}
-                fill={selected || emphasized ? colors.espresso : colors.roast}
-                align="center"
-                verticalAlign="middle"
-                listening={false}
-              />
-            </Group>
-            {/*
-              流动脉冲（Phase 1）：双向光点沿真实曲线从中点向两端扩散、淡出。
-              位置由 pulseDots 用共享几何公式计算——缩放/平移/节点移动中始终贴线。
-              listening={false}：纯装饰，绝不挡住节点拖拽或边命中。
-            */}
-            {dots.length > 0 && (
-              <Group listening={false}>
-                {dots.map((dot, dotIndex) => (
-                  <Group key={dotIndex}>
-                    <Circle
-                      x={dot.x}
-                      y={dot.y}
-                      radius={dot.radius}
-                      fill={colors.espresso}
-                      opacity={0.22 * dot.opacity}
-                    />
-                    <Circle
-                      x={dot.x}
-                      y={dot.y}
-                      radius={dot.radius * 0.55}
-                      fill={colors.espresso}
-                      opacity={0.65 * dot.opacity}
-                    />
-                  </Group>
-                ))}
-              </Group>
-            )}
-            {selected && (
-              <Group
-                x={lx + labelWidth / 2 + 7}
-                y={ly}
-                onClick={(event) => {
-                  event.cancelBubble = true
-                  props.onRemove(edge)
-                }}
-                onTap={(event) => {
-                  event.cancelBubble = true
-                  props.onRemove(edge)
-                }}
-              >
-                <Circle radius={8} fill={colors.espresso} />
-                <Text
-                  x={-8}
-                  y={-8}
-                  width={16}
-                  height={16}
-                  text="✕"
-                  fontSize={9}
-                  fill="#ffffff"
-                  align="center"
-                  verticalAlign="middle"
-                  listening={false}
-                />
-              </Group>
-            )}
-          </Group>
+          <CanvasEdgeItem
+            key={edge.id}
+            edge={edge}
+            fromNode={from}
+            toNode={to}
+            selected={edge.id === props.selectedEdgeId}
+            onSelect={handleSelect}
+            onRemove={handleRemove}
+            pulseWrap={pulseWrap}
+          />
         )
       })}
     </Layer>
