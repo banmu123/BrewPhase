@@ -6,6 +6,7 @@ import {
   cubicBounds,
   cubicTangent,
   deriveAnchorPitch,
+  deriveAnchorSlotCapacity,
   deriveUndirectedDefaultSides,
   getGeometryCacheSizeForTest,
   getConnectionGeometry,
@@ -62,6 +63,16 @@ describe('deriveAnchorPitch（§24.2）', () => {
     expect(deriveAnchorPitch(240, 10)).toBe(14)
     expect(deriveAnchorPitch(240, 53)).toBe(4)
     expect(deriveAnchorPitch(240, 54)).toBeNull()
+  })
+
+  it('单侧容量单一来源：容量函数对非法边长返回 0', () => {
+    expect(deriveAnchorSlotCapacity(48)).toBe(5)
+    expect(deriveAnchorSlotCapacity(240)).toBe(53)
+    expect(deriveAnchorSlotCapacity(180)).toBe(38)
+    expect(deriveAnchorSlotCapacity(32)).toBe(0)
+    expect(deriveAnchorSlotCapacity(Number.NaN)).toBe(0)
+    expect(deriveAnchorSlotCapacity(Number.POSITIVE_INFINITY)).toBe(0)
+    expect(deriveAnchorSlotCapacity(-100)).toBe(0)
   })
 })
 
@@ -128,12 +139,13 @@ describe('getConnectionGeometry：锚点与方向（§24.1 / §24.2）', () => {
   })
 
   it('显式 side 覆盖推导；与 slot.side 冲突返回 null', () => {
+    // 两端都走 top（默认推导为 right / left）：曲线在节点上方外侧，不穿盒。
     const geometry = getConnectionGeometry(box(0, 0), box(400, 0), {
       mode: 'directed',
-      sourceSide: 'bottom',
+      sourceSide: 'top',
       targetSide: 'top'
     })
-    expect(geometry!.sourceSide).toBe('bottom')
+    expect(geometry!.sourceSide).toBe('top')
     expect(geometry!.targetSide).toBe('top')
     const conflict = getConnectionGeometry(box(0, 0), box(400, 0), {
       mode: 'directed',
@@ -222,9 +234,7 @@ describe('getConnectionGeometry：退化与短曲线（§24.7）', () => {
     expect(geometry).toBeNull()
   })
 
-  it('控制点全同（曲线退化）返回 null', () => {
-    // 退化构造：两端盒相同、显式对角锚点使曲线采样重合的场景由内核拦截；
-    // 这里验证平面退化输入（锚点重合后的控制点全同路径）。
+  it('完全重叠节点（不同 ID、显式 right→left）曲线穿盒：返回 null', () => {
     const a = box(0, 0, 48, 48, 'a')
     const b = box(0, 0, 48, 48, 'b')
     expect(
@@ -235,15 +245,16 @@ describe('getConnectionGeometry：退化与短曲线（§24.7）', () => {
         sourceSlot: slot(0, 1, 'right'),
         targetSlot: slot(0, 1, 'left')
       })
-    ).not.toBeNull() // 中心重合兜底 right→left：锚点不重合，正常产出
+    ).toBeNull()
   })
 
-  it('正常短曲线（弦长小但非退化）正常绘制', () => {
+  it('正常短曲线（紧邻不重叠、弦长小但非退化）正常绘制', () => {
     const a = box(0, 0, 48, 48, 'a')
-    const b = box(20, 0, 48, 48, 'b')
+    const b = box(56, 0, 48, 48, 'b') // 间隙 8px，互不重叠
     const geometry = getConnectionGeometry(a, b, { mode: 'undirected' })
     expect(geometry).not.toBeNull()
     expect(geometry!.chordLength).toBeGreaterThan(0)
+    expect(geometry!.chordLength).toBeLessThan(16)
   })
 
   it('directed 终点切线退化（C2 === P3）返回 null，不产生 NaN 箭头', () => {
@@ -317,11 +328,9 @@ describe('无向交换对称与缓存反向恢复（§24.6 / §24.9）', () => {
     expect(getConnectionGeometry(box(0, 0), box(0, 0), { mode: 'undirected' })).toBeNull()
   })
 
-  it('不同 ID、几何完全重合：中心重合兜底 right→left，正常产出', () => {
+  it('不同 ID、几何完全重合：无合理外部通道且曲线穿盒 → 返回 null', () => {
     const geometry = getConnectionGeometry(box(0, 0, 48, 48, 'a'), box(0, 0, 48, 48, 'b'), { mode: 'undirected' })
-    expect(geometry).not.toBeNull()
-    expect(geometry!.sourceSide).toBe('right')
-    expect(geometry!.targetSide).toBe('left')
+    expect(geometry).toBeNull()
   })
 
   it('directed 不做端点规范化：from→to 方向保持', () => {
@@ -364,6 +373,188 @@ describe('缓存键与 LRU（§24.9）', () => {
         box(i * 10, 0, 240, 180, `a${i}`),
         box(i * 10 + 500, 0, 240, 180, `b${i}`),
         { mode: 'undirected' }
+      )
+      if (geometry !== null) inserted += 1
+    }
+    expect(inserted).toBe(4100)
+    expect(getGeometryCacheSizeForTest()).toBeLessThanOrEqual(4096)
+  })
+})
+
+describe('连接路径穿盒检查（P1-3）', () => {
+  it('不同 ID、完全相同位置与尺寸 → null（两个方向一致）', () => {
+    const a = box(0, 0, 100, 100, 'a')
+    const b = box(0, 0, 100, 100, 'b')
+    expect(getConnectionGeometry(a, b, { mode: 'undirected' })).toBeNull()
+    expect(getConnectionGeometry(b, a, { mode: 'undirected' })).toBeNull()
+  })
+
+  it('部分重叠节点（水平 / 垂直）→ 曲线穿盒返回 null', () => {
+    expect(
+      getConnectionGeometry(box(0, 0, 100, 100, 'a'), box(60, 0, 100, 100, 'b'), { mode: 'undirected' })
+    ).toBeNull()
+    expect(
+      getConnectionGeometry(box(0, 0, 100, 100, 'a'), box(0, 80, 100, 100, 'b'), { mode: 'undirected' })
+    ).toBeNull()
+  })
+
+  it('紧邻但不重叠的节点 → 正常产出', () => {
+    const a = box(0, 0, 100, 100, 'a')
+    const b = box(110, 0, 100, 100, 'b')
+    const forward = getConnectionGeometry(a, b, { mode: 'undirected' })
+    const backward = getConnectionGeometry(b, a, { mode: 'undirected' })
+    expect(forward).not.toBeNull()
+    expect(backward).not.toBeNull()
+  })
+
+  it('正常水平 / 垂直 / 斜向连接 → 正常产出', () => {
+    expect(getConnectionGeometry(box(0, 0, 200, 120, 'a'), box(400, 0, 200, 120, 'b'), { mode: 'undirected' })).not.toBeNull()
+    expect(getConnectionGeometry(box(0, 0, 200, 120, 'a'), box(0, 300, 200, 120, 'b'), { mode: 'undirected' })).not.toBeNull()
+    expect(getConnectionGeometry(box(0, 0, 200, 120, 'a'), box(420, 280, 200, 120, 'b'), { mode: 'undirected' })).not.toBeNull()
+  })
+
+  it('显式同向外侧 side（top→top）→ 正常产出', () => {
+    const geometry = getConnectionGeometry(box(0, 0, 240, 180, 'a'), box(400, 0, 240, 180, 'b'), {
+      mode: 'undirected',
+      sourceSide: 'top',
+      targetSide: 'top'
+    })
+    expect(geometry).not.toBeNull()
+    expect(geometry!.sourceSide).toBe('top')
+    expect(geometry!.targetSide).toBe('top')
+  })
+
+  it('反向调用交换对称（P1-3 有效路径，20 点采样）', () => {
+    const a = box(0, 0, 200, 120, 'a')
+    const b = box(420, 280, 200, 120, 'b')
+    const forward = getConnectionGeometry(a, b, { mode: 'undirected' })!
+    const backward = getConnectionGeometry(b, a, { mode: 'undirected' })!
+    for (let i = 0; i <= 20; i += 1) {
+      const t = i / 20
+      const p = sample(forward, t)
+      const q = sample(backward, 1 - t)
+      expect(Math.hypot(p.x - q.x, p.y - q.y)).toBeLessThanOrEqual(1e-9)
+    }
+    expect(forward.arrow).toBeNull()
+    expect(backward.arrow).toBeNull()
+  })
+})
+
+describe('缓存返回对象深拷贝（P1-2）', () => {
+  it('无向首次计算与命中返回均与缓存隔离：修改返回对象不影响后续结果', () => {
+    clearGeometryCache()
+    const a = box(0, 0, 240, 180, 'a')
+    const b = box(600, 300, 240, 180, 'b')
+    const first = getConnectionGeometry(a, b, { mode: 'undirected' })!
+    const expected = {
+      fromX: first.from.x,
+      toY: first.to.y,
+      c1Y: first.c1.y,
+      c2X: first.c2.x,
+      labelX: first.label.x,
+      boundsWidth: first.bounds.width,
+      bezier0: first.bezierPoints[0]
+    }
+    first.from.x = 9999
+    first.to.y = -999
+    first.c1.y = 12345
+    first.c2.x = -12345
+    first.label.x = -777
+    first.bounds.width = 1
+    first.bezierPoints[0] = -1
+
+    const second = getConnectionGeometry(a, b, { mode: 'undirected' })!
+    expect(second.from.x).toBe(expected.fromX)
+    expect(second.to.y).toBe(expected.toY)
+    expect(second.c1.y).toBe(expected.c1Y)
+    expect(second.c2.x).toBe(expected.c2X)
+    expect(second.label.x).toBe(expected.labelX)
+    expect(second.bounds.width).toBe(expected.boundsWidth)
+    expect(second.bezierPoints[0]).toBe(expected.bezier0)
+    expect(second.from).not.toBe(first.from)
+
+    const backward = getConnectionGeometry(b, a, { mode: 'undirected' })!
+    expect(backward.from.x).toBeCloseTo(second.to.x, 12)
+    backward.from.x = -555
+    backward.c1.y = -555
+    backward.label.x = -555
+    backward.bounds.height = -555
+    backward.bezierPoints[0] = -555
+    const forwardAgain = getConnectionGeometry(a, b, { mode: 'undirected' })!
+    expect(forwardAgain.from.x).toBe(expected.fromX)
+    expect(forwardAgain.c1.y).toBe(expected.c1Y)
+    expect(forwardAgain.label.x).toBe(expected.labelX)
+    expect(forwardAgain.bounds.height).toBe(second.bounds.height)
+    expect(forwardAgain.bezierPoints[0]).toBe(expected.bezier0)
+  })
+
+  it('directed 箭头与嵌套对象同样深拷贝隔离', () => {
+    clearGeometryCache()
+    const a = box(0, 0, 240, 180, 'a')
+    const b = box(400, 0, 240, 180, 'b')
+    const first = getConnectionGeometry(a, b, { mode: 'directed' })!
+    const expectedAngle = first.arrow!.angle
+    const expectedC2X = first.c2.x
+    const expectedBoundsHeight = first.bounds.height
+    first.arrow!.angle = 123
+    first.c2.x = -999
+    first.label.y = -999
+    first.bounds.height = -1
+    const second = getConnectionGeometry(a, b, { mode: 'directed' })!
+    expect(second.arrow!.angle).toBe(expectedAngle)
+    expect(second.c2.x).toBe(expectedC2X)
+    expect(second.label.y).not.toBe(-999)
+    expect(second.bounds.height).toBe(expectedBoundsHeight)
+    expect(second.bounds.width).toBeGreaterThan(0)
+    expect(second.arrow).not.toBe(first.arrow)
+  })
+})
+
+describe('directed 模式缓存边界（P2-3）', () => {
+  it('同输入命中；from/to、slot 变化失效；与 undirected 缓存隔离', () => {
+    clearGeometryCache()
+    const a = box(0, 0, 240, 180, 'a')
+    const b = box(400, 0, 240, 180, 'b')
+    const first = getConnectionGeometry(a, b, { mode: 'directed' })!
+    expect(getGeometryCacheSizeForTest()).toBe(1)
+    const second = getConnectionGeometry(a, b, { mode: 'directed' })!
+    expect(getGeometryCacheSizeForTest()).toBe(1)
+    expect(second).toEqual(first)
+    expect(first.from).toEqual({ x: 240, y: 90 })
+    expect(first.to).toEqual({ x: 400, y: 90 })
+    expect(first.arrow).not.toBeNull()
+
+    // from 位置变化失效
+    getConnectionGeometry(box(10, 0, 240, 180, 'a'), b, { mode: 'directed' })
+    expect(getGeometryCacheSizeForTest()).toBe(2)
+    // to 位置变化失效
+    getConnectionGeometry(a, box(430, 0, 240, 180, 'b'), { mode: 'directed' })
+    expect(getGeometryCacheSizeForTest()).toBe(3)
+    // slot 变化失效
+    getConnectionGeometry(a, b, {
+      mode: 'directed',
+      sourceSlot: slot(0, 2, 'right'),
+      targetSlot: slot(0, 2, 'left')
+    })
+    expect(getGeometryCacheSizeForTest()).toBe(4)
+
+    // mode 隔离：同一对节点无向 / 有向使用不同键
+    const directedKey = connectionCacheKey(a, b, { mode: 'directed' })
+    const undirectedKey = connectionCacheKey(a, b, { mode: 'undirected' })
+    expect(directedKey).not.toBe(undirectedKey)
+    const undirected = getConnectionGeometry(a, b, { mode: 'undirected' })!
+    expect(undirected.arrow).toBeNull()
+    expect(getGeometryCacheSizeForTest()).toBe(5)
+  })
+
+  it('directed LRU 容量限制：超过 4096 条后最旧条目淘汰', () => {
+    clearGeometryCache()
+    let inserted = 0
+    for (let i = 0; i < 4100; i += 1) {
+      const geometry = getConnectionGeometry(
+        box(i * 10, 0, 240, 180, `da${i}`),
+        box(i * 10 + 500, 0, 240, 180, `db${i}`),
+        { mode: 'directed' }
       )
       if (geometry !== null) inserted += 1
     }

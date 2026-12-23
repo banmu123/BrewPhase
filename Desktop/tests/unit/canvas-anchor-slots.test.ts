@@ -140,3 +140,91 @@ describe('buildAnchorSlots（§24.3，仅 CanvasEdge）', () => {
     expect(slotMap.get('tiny')).toBeUndefined()
   })
 })
+
+describe('buildAnchorSlots 输入校验（P2-1）', () => {
+  const leafBox: FormalNodeBox = { id: 'leaf', positionX: 400, positionY: 0, width: 120, height: 120 }
+
+  const invalidHubCases: Array<[string, FormalNodeBox]> = [
+    ['positionX NaN', { id: 'hub', positionX: Number.NaN, positionY: 0, width: 48, height: 48 }],
+    ['positionY Infinity', { id: 'hub', positionX: 0, positionY: Number.POSITIVE_INFINITY, width: 48, height: 48 }],
+    ['positionX -Infinity', { id: 'hub', positionX: Number.NEGATIVE_INFINITY, positionY: 0, width: 48, height: 48 }],
+    ['width 0', { id: 'hub', positionX: 0, positionY: 0, width: 0, height: 48 }],
+    ['height 0', { id: 'hub', positionX: 0, positionY: 0, width: 48, height: 0 }],
+    ['width 负', { id: 'hub', positionX: 0, positionY: 0, width: -48, height: 48 }],
+    ['height 负', { id: 'hub', positionX: 0, positionY: 0, width: 48, height: -48 }],
+    ['width NaN', { id: 'hub', positionX: 0, positionY: 0, width: Number.NaN, height: 48 }],
+    ['id 为空', { id: '', positionX: 0, positionY: 0, width: 48, height: 48 }]
+  ]
+
+  for (const [label, invalidHub] of invalidHubCases) {
+    it(`非法节点盒（${label}）：不分配槽位、计入 overflow、无 NaN`, () => {
+      const boxes = new Map<string, FormalNodeBox>([
+        ['hub', invalidHub],
+        ['leaf', leafBox]
+      ])
+      const { slotMap, overflow } = build([edge('e1', 'hub', 'leaf')], boxes)
+      expect(overflow.total).toBe(1)
+      expect(overflow.byReason.sideSaturated).toBe(1)
+      expect(slotMap.get('hub')).toBeUndefined()
+      expect(slotMap.get('leaf')).toBeUndefined()
+      for (const bySide of slotMap.values()) {
+        for (const slots of bySide.values()) {
+          for (const slot of slots.values()) {
+            expect(Number.isFinite(slot.index)).toBe(true)
+            expect(Number.isFinite(slot.count)).toBe(true)
+          }
+        }
+      }
+    })
+  }
+
+  it('Map key 与 box.id 不一致：整条边视为非法并计入 overflow', () => {
+    const boxes = new Map<string, FormalNodeBox>([
+      ['hub', { id: 'other', positionX: 0, positionY: 0, width: 240, height: 180 }],
+      ['leaf', leafBox]
+    ])
+    const { slotMap, overflow } = build([edge('e1', 'hub', 'leaf')], boxes)
+    expect(overflow.total).toBe(1)
+    expect(slotMap.get('hub')).toBeUndefined()
+    expect(slotMap.get('leaf')).toBeUndefined()
+  })
+
+  it('目标端非法节点盒（NaN 坐标）同样不分配', () => {
+    const boxes = new Map<string, FormalNodeBox>([
+      ['hub', { id: 'hub', positionX: 0, positionY: 0, width: 240, height: 180 }],
+      ['leaf', { id: 'leaf', positionX: Number.NaN, positionY: 0, width: 120, height: 120 }]
+    ])
+    const { slotMap, overflow } = build([edge('e1', 'hub', 'leaf')], boxes)
+    expect(overflow.total).toBe(1)
+    expect(slotMap.get('hub')).toBeUndefined()
+    expect(slotMap.get('leaf')).toBeUndefined()
+  })
+
+  it('正常 48×48 与 240×180 节点：仍按容量规则正常分配', () => {
+    const normal48 = hub(2, 48)
+    const built48 = build(normal48.edges, normal48.boxes)
+    expect(built48.overflow.total).toBe(0)
+    expect(built48.slotMap.get('hub')!.get('right')!.size).toBe(2)
+    for (const slot of built48.slotMap.get('hub')!.get('right')!.values()) {
+      expect(slot).toMatchObject({ count: 2, side: 'right' })
+      expect(slot.index === 0 || slot.index === 1).toBe(true)
+    }
+
+    const boxes = new Map<string, FormalNodeBox>([
+      ['hub', { id: 'hub', positionX: 0, positionY: 0, width: 240, height: 180 }]
+    ])
+    const edges: CanvasEdge[] = []
+    for (let i = 0; i < 8; i += 1) {
+      const leafId = `leaf${i}`
+      boxes.set(leafId, { id: leafId, positionX: 600, positionY: i * 40, width: 240, height: 180 })
+      edges.push(edge(`e${i}`, 'hub', leafId, `rel-${i}`))
+    }
+    const built240 = build(edges, boxes)
+    expect(built240.overflow.total).toBe(0)
+    const right = built240.slotMap.get('hub')!.get('right')!
+    expect(right.size).toBe(8)
+    const indices = [...right.values()].map((slot) => slot.index).sort((a, b) => a - b)
+    expect(indices).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    for (const slot of right.values()) expect(slot.count).toBe(8)
+  })
+})

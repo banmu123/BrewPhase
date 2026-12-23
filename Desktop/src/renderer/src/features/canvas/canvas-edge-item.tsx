@@ -12,8 +12,9 @@ import { themeColors } from '../../shared/tokens'
  * - **绘制语义与旧 `CanvasEdgesLayer` 完全一致**：仍使用旧二次贝塞尔
  *   `getCanvasEdgeGeometry`，Phase 2 不切换生产绘制 API。
  * - **增量边界**：按节点订阅 `liveDrag.subscribeNode`（替代旧的整层
- *   `liveDrag.subscribe`），拖动时只有相邻边重渲染；脉冲帧订阅下沉到
- *   单边，无活动脉冲时本组件零重渲染。
+ *   `liveDrag.subscribe`），拖动时只有相邻边重渲染；脉冲走边级通道
+ *   `edgePulses.subscribeEdgeFrame(edge.id)`（P1-1），其他边脉冲与空闲期
+ *   都不触发本组件重渲染。
  * - memo 比较器忽略 `onSelect` / `onRemove` 的函数引用（两者经父级
  *   稳定包装后行为只依赖 `edge` 与 `selected`），保证无关节点变化
  *   不触发本边重渲染。
@@ -68,8 +69,12 @@ function CanvasEdgeItemImpl(props: CanvasEdgeItemProps) {
     useCallback((cb: () => void) => liveDrag.subscribeNode(edge.toNodeID, cb), [edge.toNodeID]),
     useCallback(() => liveDrag.getNodeSnapshot(edge.toNodeID), [edge.toNodeID])
   )
-  // 脉冲帧订阅下沉到单边：脉冲期每帧重渲染本边；空闲期 ticker 停止，零重渲染。
-  useSyncExternalStore(edgePulses.subscribeFrame, edgePulses.getFrameSnapshot)
+  // 边级脉冲订阅（P1-1）：只有本边脉冲开始 / 运动帧 / 到期清理才重渲染本边；
+  // 其他边脉冲、空闲状态都不会触发本组件。
+  useSyncExternalStore(
+    useCallback((cb: () => void) => edgePulses.subscribeEdgeFrame(edge.id, cb), [edge.id]),
+    useCallback(() => edgePulses.getEdgeFrameSnapshot(edge.id), [edge.id])
+  )
 
   const fromBox = fromLive
     ? { ...props.fromNode, positionX: fromLive.x, positionY: fromLive.y }

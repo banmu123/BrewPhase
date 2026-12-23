@@ -1,6 +1,6 @@
 import type { CanvasEdge } from '@shared/contracts'
 import {
-  ANCHOR_LAYOUT,
+  deriveAnchorSlotCapacity,
   deriveUndirectedEndpointSides,
   type AnchorSide,
   type AnchorSlot,
@@ -39,11 +39,23 @@ function compareItems(a: SlotItem, b: SlotItem): number {
   return 0
 }
 
+/**
+ * FormalNodeBox 合法性（P2-1）：坐标有限、宽高有限且为正、id 非空，
+ * 且 Map key 必须与 box.id 一致。非法节点盒一律视为零容量，不分配任何槽位。
+ */
+function isValidFormalNodeBox(mapKey: string, box: FormalNodeBox | undefined): box is FormalNodeBox {
+  if (!box) return false
+  if (typeof mapKey !== 'string' || mapKey.length === 0) return false
+  if (typeof box.id !== 'string' || box.id.length === 0 || box.id !== mapKey) return false
+  if (!Number.isFinite(box.positionX) || !Number.isFinite(box.positionY)) return false
+  if (!Number.isFinite(box.width) || !Number.isFinite(box.height)) return false
+  if (box.width <= 0 || box.height <= 0) return false
+  return true
+}
+
 function maxSlotsForSide(box: FormalNodeBox, side: AnchorSide): number {
   const sideLength = side === 'left' || side === 'right' ? box.height : box.width
-  const usable = sideLength - 2 * ANCHOR_LAYOUT.PAD
-  if (usable <= 0) return 0
-  return Math.floor(usable / ANCHOR_LAYOUT.MIN_PITCH) + 1
+  return deriveAnchorSlotCapacity(sideLength)
 }
 
 export function buildAnchorSlots(params: {
@@ -78,7 +90,11 @@ export function buildAnchorSlots(params: {
     if (!edge || !endpoints) continue
     const boxA = nodeBoxes.get(endpoints.fromNodeId)
     const boxB = nodeBoxes.get(endpoints.toNodeId)
-    if (!boxA || !boxB) continue
+    // 非法 / 缺失节点盒：不为该边分配槽位（随后计入 overflow），绝不产生 NaN 槽位。
+    if (!isValidFormalNodeBox(endpoints.fromNodeId, boxA) ||
+        !isValidFormalNodeBox(endpoints.toNodeId, boxB)) {
+      continue
+    }
     // 默认侧与几何内核共用 canonical 推导，保证分配侧与绘制侧一致。
     const sides = deriveUndirectedEndpointSides(boxA, boxB)
     if (!sides) continue // 无法规范化（如无 ID 且几何重合）：不分配 → 计入 overflow

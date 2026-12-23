@@ -111,3 +111,116 @@ describe('liveDrag changed 通道', () => {
     expect(liveDrag.getChangedSnapshot()).not.toBe(first)
   })
 })
+
+describe('liveDrag 相同坐标去重（P2-2）', () => {
+  let pendingFrames: Array<() => void>
+  let rafCalls: number
+  let nextId: number
+
+  beforeEach(() => {
+    pendingFrames = []
+    rafCalls = 0
+    nextId = 1
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: () => void) => {
+      rafCalls += 1
+      const id = nextId
+      nextId += 1
+      pendingFrames.push(cb)
+      return id
+    }))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn(() => {
+      // 仅用于断言取消发生；具体队列清理由 test 需要时手动同步
+    }))
+    liveDrag.clearAll()
+  })
+
+  afterEach(() => {
+    liveDrag.clearAll()
+    vi.unstubAllGlobals()
+  })
+
+  function flush(): void {
+    const callbacks = [...pendingFrames]
+    pendingFrames = []
+    for (const cb of callbacks) cb()
+  }
+
+  it('与已发布快照坐标相同：不调度 RAF、不产生通知', () => {
+    const changed = vi.fn()
+    const nodeA = vi.fn()
+    liveDrag.subscribeChanged(changed)
+    liveDrag.subscribeNode('a', nodeA)
+    liveDrag.set('a', 10, 20)
+    flush()
+    expect(rafCalls).toBe(1)
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(nodeA).toHaveBeenCalledTimes(1)
+    const snapshotRef = liveDrag.getChangedSnapshot()
+
+    liveDrag.set('a', 10, 20)
+    expect(rafCalls).toBe(1)
+    expect(pendingFrames).toHaveLength(0)
+    flush()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(nodeA).toHaveBeenCalledTimes(1)
+    expect(liveDrag.getChangedSnapshot()).toBe(snapshotRef)
+  })
+
+  it('与 pending 坐标相同：不重复写入、不重复调度', () => {
+    const changed = vi.fn()
+    liveDrag.subscribeChanged(changed)
+    liveDrag.set('a', 5, 6)
+    liveDrag.set('a', 5, 6)
+    liveDrag.set('a', 5, 6)
+    expect(rafCalls).toBe(1)
+    flush()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(changed).toHaveBeenCalledWith(new Set(['a']))
+  })
+
+  it('移动后回到已发布坐标：flush 不产生变化通知，保留旧快照', () => {
+    liveDrag.set('a', 10, 10)
+    flush()
+    const changed = vi.fn()
+    const nodeA = vi.fn()
+    liveDrag.subscribeChanged(changed)
+    liveDrag.subscribeNode('a', nodeA)
+    const snapshotRef = liveDrag.getChangedSnapshot()
+
+    liveDrag.set('a', 30, 30)
+    liveDrag.set('a', 10, 10)
+    flush()
+    expect(changed).not.toHaveBeenCalled()
+    expect(nodeA).not.toHaveBeenCalled()
+    expect(liveDrag.getNodeSnapshot('a')).toEqual({ x: 10, y: 10 })
+    expect(liveDrag.getChangedSnapshot()).toBe(snapshotRef)
+  })
+
+  it('不同坐标连续写入保留最后值；多节点同帧仍合并', () => {
+    const changed = vi.fn()
+    const nodeA = vi.fn()
+    liveDrag.subscribeChanged(changed)
+    liveDrag.subscribeNode('a', nodeA)
+    liveDrag.set('a', 1, 1)
+    liveDrag.set('a', 2, 2)
+    liveDrag.set('a', 3, 3)
+    liveDrag.set('b', 4, 4)
+    expect(rafCalls).toBe(1)
+    flush()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(nodeA).toHaveBeenCalledTimes(1)
+    expect(nodeA).toHaveBeenCalledWith({ x: 3, y: 3 })
+    expect(liveDrag.getNodeSnapshot('b')).toEqual({ x: 4, y: 4 })
+  })
+
+  it('clear 仍可清理 pending：未 flush 的重复写入被取消，不通知', () => {
+    const changed = vi.fn()
+    liveDrag.subscribeChanged(changed)
+    liveDrag.set('a', 7, 7)
+    liveDrag.set('a', 7, 7)
+    liveDrag.clear('a')
+    flush()
+    expect(changed).not.toHaveBeenCalled()
+    expect(liveDrag.getNodeSnapshot('a')).toBeNull()
+  })
+})

@@ -194,15 +194,25 @@ function outwardNormal(side: AnchorSide): CanvasEdgePoint {
 }
 
 /**
+ * 单侧最大视觉可分辨槽位数（容量单一来源；几何内核与槽位分配器共用）。
+ * 非法 / 非有限边长一律视为 0 容量。
+ */
+export function deriveAnchorSlotCapacity(sideLength: number): number {
+  if (!Number.isFinite(sideLength)) return 0
+  const usable = sideLength - 2 * ANCHOR_LAYOUT.PAD
+  if (usable <= 0) return 0
+  return Math.floor(usable / ANCHOR_LAYOUT.MIN_PITCH) + 1
+}
+
+/**
  * 单侧实际间距推导（方案 A 唯一来源；分配器与几何内核共用）。
  * 返回 `null` 表示该侧无法容纳 `count` 个可分辨槽位（容量不足 / 非法输入）。
  */
 export function deriveAnchorPitch(sideLength: number, count: number): number | null {
   if (!Number.isFinite(sideLength) || !Number.isInteger(count) || count <= 0) return null
   const usable = sideLength - 2 * ANCHOR_LAYOUT.PAD
-  if (usable <= 0) return null
-  const maxDistinguishable = Math.floor(usable / ANCHOR_LAYOUT.MIN_PITCH) + 1
-  if (count > maxDistinguishable) return null
+  const maxDistinguishable = deriveAnchorSlotCapacity(sideLength)
+  if (maxDistinguishable === 0 || count > maxDistinguishable) return null
   if (count <= 1) return 0
   if ((count - 1) * ANCHOR_LAYOUT.NOMINAL_PITCH <= usable) return ANCHOR_LAYOUT.NOMINAL_PITCH
   return usable / (count - 1)
@@ -458,6 +468,75 @@ function samplesCoincide(p0: CanvasEdgePoint, c1: CanvasEdgePoint, c2: CanvasEdg
   return true
 }
 
+/** 曲线穿盒判定的内部容差：边界上的合法接触不算进入盒内部。 */
+const BOX_INTERIOR_EPS = 1e-6
+/** 曲线穿盒判定的采样段数（曲线光滑，32 段弦近似足以覆盖交叉）。 */
+const CURVE_BOX_SEGMENTS = 32
+
+/**
+ * 线段是否进入轴对齐矩形**开区间内部**（边界接触不算）。
+ * 参数区间裁剪：分别求 x / y 严格落在 (lo, hi) 内的 t 区间并取交。
+ */
+function segmentEntersOpenInterior(
+  a: CanvasEdgePoint,
+  b: CanvasEdgePoint,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number
+): boolean {
+  let t0 = 0
+  let t1 = 1
+  const clipAxis = (start: number, delta: number, lo: number, hi: number): boolean => {
+    if (lo >= hi) return false
+    if (Math.abs(delta) < 1e-12) return start > lo && start < hi
+    const ta = (lo - start) / delta
+    const tb = (hi - start) / delta
+    const low = Math.min(ta, tb)
+    const high = Math.max(ta, tb)
+    t0 = Math.max(t0, low)
+    t1 = Math.min(t1, high)
+    return t0 < t1
+  }
+  if (!clipAxis(a.x, b.x - a.x, minX + BOX_INTERIOR_EPS, maxX - BOX_INTERIOR_EPS)) return false
+  if (!clipAxis(a.y, b.y - a.y, minY + BOX_INTERIOR_EPS, maxY - BOX_INTERIOR_EPS)) return false
+  return t0 < t1
+}
+
+/**
+ * 最终三次贝塞尔曲线是否穿过节点盒内部（§P1-3）。
+ * 先用控制点凸包包围盒快速排除（正常外凸曲线零采样开销），
+ * 仅当包围盒与盒内部相交时按 32 段折线做开区间裁剪。
+ */
+function curveEntersBoxInterior(
+  p0: CanvasEdgePoint,
+  c1: CanvasEdgePoint,
+  c2: CanvasEdgePoint,
+  p3: CanvasEdgePoint,
+  bounds: { x: number; y: number; width: number; height: number },
+  box: CanvasEdgeNodeBox
+): boolean {
+  const minX = box.positionX
+  const maxX = box.positionX + box.width
+  const minY = box.positionY
+  const maxY = box.positionY + box.height
+  if (
+    bounds.x >= maxX - BOX_INTERIOR_EPS ||
+    bounds.x + bounds.width <= minX + BOX_INTERIOR_EPS ||
+    bounds.y >= maxY - BOX_INTERIOR_EPS ||
+    bounds.y + bounds.height <= minY + BOX_INTERIOR_EPS
+  ) {
+    return false
+  }
+  let prev = p0
+  for (let i = 1; i <= CURVE_BOX_SEGMENTS; i += 1) {
+    const next = pointOnCubic(p0, c1, c2, p3, i / CURVE_BOX_SEGMENTS)
+    if (segmentEntersOpenInterior(prev, next, minX, maxX, minY, maxY)) return true
+    prev = next
+  }
+  return false
+}
+
 function buildGeometry(
   fromNode: CanvasEdgeNodeBox,
   toNode: CanvasEdgeNodeBox,
@@ -507,8 +586,14 @@ function buildGeometry(
   if (isCurveDegenerate(p0, c1, c2, p3) || samplesCoincide(p0, c1, c2, p3)) {
     throw new Error('degenerate connection: flat curve')
   }
+  // 连接路径有效性：曲线不得穿过任一端节点盒内部（含重叠节点、边界离开后回穿）。
+  if (
+    curveEntersBoxInterior(p0, c1, c2, p3, bounds, fromNode) ||
+    curveEntersBoxInterior(p0, c1, c2, p3, bounds, toNode)
+  ) {
+    throw new Error('invalid connection: curve crosses node interior')
+  }
 
-  let arrow: ConnectionArrow | null = null
   return {
     from: p0,
     to: p3,
@@ -519,7 +604,7 @@ function buildGeometry(
     bezierPoints: [p0.x, p0.y, c1.x, c1.y, c2.x, c2.y, p3.x, p3.y],
     label,
     bounds,
-    arrow,
+    arrow: null,
     chordLength
   }
 }
@@ -550,23 +635,63 @@ function buildDirectedGeometry(
 }
 
 /** 方向恢复：反向调用返回全新对象，互换全部方向语义字段；无方向字段保持不变。 */
-function restoreDirection(geometry: ConnectionGeometry, reversed: boolean): ConnectionGeometry {
-  if (!reversed) return { ...geometry }
+function clonePoint(point: CanvasEdgePoint): CanvasEdgePoint {
+  return { x: point.x, y: point.y }
+}
+
+/** 深拷贝：返回对象与缓存内部对象、以及其所有嵌套对象完全独立（P1-2）。 */
+function cloneGeometry(geometry: ConnectionGeometry): ConnectionGeometry {
   return {
-    ...geometry,
-    from: geometry.to,
-    to: geometry.from,
-    sourceSide: geometry.targetSide,
-    targetSide: geometry.sourceSide,
-    c1: geometry.c2,
-    c2: geometry.c1,
+    from: clonePoint(geometry.from),
+    to: clonePoint(geometry.to),
+    sourceSide: geometry.sourceSide,
+    targetSide: geometry.targetSide,
+    c1: clonePoint(geometry.c1),
+    c2: clonePoint(geometry.c2),
     bezierPoints: [
-      geometry.to.x, geometry.to.y,
-      geometry.c2.x, geometry.c2.y,
-      geometry.c1.x, geometry.c1.y,
-      geometry.from.x, geometry.from.y
-    ]
+      geometry.bezierPoints[0], geometry.bezierPoints[1],
+      geometry.bezierPoints[2], geometry.bezierPoints[3],
+      geometry.bezierPoints[4], geometry.bezierPoints[5],
+      geometry.bezierPoints[6], geometry.bezierPoints[7]
+    ],
+    label: clonePoint(geometry.label),
+    bounds: {
+      x: geometry.bounds.x,
+      y: geometry.bounds.y,
+      width: geometry.bounds.width,
+      height: geometry.bounds.height
+    },
+    arrow: geometry.arrow
+      ? {
+          x: geometry.arrow.x,
+          y: geometry.arrow.y,
+          angle: geometry.arrow.angle,
+          size: geometry.arrow.size
+        }
+      : null,
+    chordLength: geometry.chordLength
   }
+}
+
+function restoreDirection(geometry: ConnectionGeometry, reversed: boolean): ConnectionGeometry {
+  const cloned = cloneGeometry(geometry)
+  if (!reversed) return cloned
+  const from = cloned.from
+  cloned.from = cloned.to
+  cloned.to = from
+  const c1 = cloned.c1
+  cloned.c1 = cloned.c2
+  cloned.c2 = c1
+  const sourceSide = cloned.sourceSide
+  cloned.sourceSide = cloned.targetSide
+  cloned.targetSide = sourceSide
+  cloned.bezierPoints = [
+    cloned.from.x, cloned.from.y,
+    cloned.c1.x, cloned.c1.y,
+    cloned.c2.x, cloned.c2.y,
+    cloned.to.x, cloned.to.y
+  ]
+  return cloned
 }
 
 const GEOMETRY_CACHE_MAX = 4096
@@ -656,6 +781,22 @@ export function connectionCacheKey(
  * 统一连接几何（§24 正式契约）。
  * 公开 API：非法输入 / 退化一律返回 `null`，不写缓存、不向渲染层传播异常。
  */
+function cacheGet(key: string): ConnectionGeometry | undefined {
+  const cached = geometryCache.get(key)
+  if (!cached) return undefined
+  geometryCache.delete(key)
+  geometryCache.set(key, cached)
+  return cached
+}
+
+function cacheSet(key: string, geometry: ConnectionGeometry): void {
+  if (geometryCache.size >= GEOMETRY_CACHE_MAX) {
+    const oldest = geometryCache.keys().next().value
+    if (oldest !== undefined) geometryCache.delete(oldest)
+  }
+  geometryCache.set(key, geometry)
+}
+
 export function getConnectionGeometry(
   fromNode: CanvasEdgeNodeBox,
   toNode: CanvasEdgeNodeBox,
@@ -672,23 +813,15 @@ export function getConnectionGeometry(
     if (context.mode === 'undirected') {
       const resolved = resolveUndirected(fromNode, toNode, context)
       const key = connectionCacheKey(fromNode, toNode, context)
-      const cached = geometryCache.get(key)
-      if (cached) {
-        geometryCache.delete(key)
-        geometryCache.set(key, cached)
-        return restoreDirection(cached, resolved.reversed)
-      }
+      const cached = cacheGet(key)
+      if (cached) return restoreDirection(cached, resolved.reversed)
       const canonicalGeometry = buildGeometry(
         resolved.canonical[0], resolved.canonical[1],
         resolved.source.side, resolved.target.side,
         resolved.source.slot, resolved.target.slot,
         context.slotPitchOverride
       )
-      if (geometryCache.size >= GEOMETRY_CACHE_MAX) {
-        const oldest = geometryCache.keys().next().value
-        if (oldest !== undefined) geometryCache.delete(oldest)
-      }
-      geometryCache.set(key, canonicalGeometry)
+      cacheSet(key, canonicalGeometry)
       return restoreDirection(canonicalGeometry, resolved.reversed)
     }
     if (context.mode !== 'directed') return null
@@ -696,9 +829,15 @@ export function getConnectionGeometry(
     const derived = deriveDirectedSides(fromNode, toNode)
     const source = resolveSlot(context.sourceSlot, context.sourceSide, derived.sourceSide, 'source')
     const target = resolveSlot(context.targetSlot, context.targetSide, derived.targetSide, 'target')
-    return buildDirectedGeometry(
+    // 有向模式同样使用 19 字段 LRU（键含 mode → 与无向隔离）；方向保持真实 from → to。
+    const key = connectionCacheKey(fromNode, toNode, context)
+    const cached = cacheGet(key)
+    if (cached) return cloneGeometry(cached)
+    const geometry = buildDirectedGeometry(
       fromNode, toNode, source.side, target.side, source.slot, target.slot, context.slotPitchOverride
     )
+    cacheSet(key, geometry)
+    return cloneGeometry(geometry)
   } catch {
     return null
   }

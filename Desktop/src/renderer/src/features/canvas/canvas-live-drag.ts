@@ -42,8 +42,15 @@ class LiveDragStore {
   private changedListeners = new Set<ChangedListener>()
   private frame: number | null = null
 
-  /** 拖动中实时写入（世界坐标 = Konva Group 的 x/y）。 */
+  /** 拖动中实时写入（世界坐标 = Konva Group 的 x/y）。相同坐标写入直接忽略。 */
   set(nodeId: string, x: number, y: number): void {
+    // P2-2：与 pending / 已发布快照坐标完全相同 → 不写入、不调度 rAF、不通知。
+    const pending = this.pending.get(nodeId)
+    if (pending && pending.x === x && pending.y === y) return
+    if (!pending) {
+      const published = this.snapshot.get(nodeId)
+      if (published && published.x === x && published.y === y) return
+    }
     this.pending.set(nodeId, { x, y })
     this.scheduleFlush()
   }
@@ -134,10 +141,17 @@ class LiveDragStore {
     this.frame = requestAnimationFrame(() => {
       this.frame = null
       if (this.pending.size === 0) return
-      const changed: string[] = [...this.pending.keys()]
+      const changed: string[] = []
       const next = new Map(this.snapshot)
-      for (const [nodeId, position] of this.pending) next.set(nodeId, position)
+      for (const [nodeId, position] of this.pending) {
+        const published = this.snapshot.get(nodeId)
+        // 写回与已发布坐标相同（例如拖动后回到原位）：不产生变化通知。
+        if (published && published.x === position.x && published.y === position.y) continue
+        next.set(nodeId, position)
+        changed.push(nodeId)
+      }
       this.pending.clear()
+      if (changed.length === 0) return
       this.snapshot = next
       this.changedSnapshot = new Set(changed)
       this.notify()

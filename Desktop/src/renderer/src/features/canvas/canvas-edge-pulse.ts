@@ -17,7 +17,8 @@ import { pointOnQuadratic, type CanvasEdgePoint } from '@shared/domain/canvas-ed
  * | 通道 | 订阅者 | 通知时机 | 用途 |
  * |---|---|---|---|
  * | 页面级 `subscribe` / `getSnapshot` | CanvasPage | 仅脉冲**开始 / 结束** | `data-activity-pulse`、活动计数 |
- * | 帧级 `subscribeFrame` / `getFrameSnapshot` | CanvasEdgesLayer | 脉冲期间**每一帧** | 光点位置推进 |
+ * | 边级 `subscribeEdgeFrame(edgeId)` / `getEdgeFrameSnapshot(edgeId)` | 单个 `CanvasEdgeItem` | 仅该 edgeId 的开始 / 运动帧 / 清理 | 单边光点逐帧推进（P1-1） |
+ * | 全局帧级 `subscribeFrame` / `getFrameSnapshot` | 兼容旧通道 / 测试 | 任意运动脉冲的每一帧 | 不再由渲染组件订阅 |
  *
  * 早期实现只有一个通道，ticker 只在「有脉冲过期」时 notify——中间帧不通知
  * 渲染层，`pulsePhase(pulse, Date.now())` 算出来了却没有重渲染，光点静止不动。
@@ -48,13 +49,17 @@ class EdgePulseStore {
   private pulses = new Map<string, EdgePulse>()
   /** 页面级订阅者：只在脉冲开始 / 结束时通知（绝不逐帧）。 */
   private listeners = new Set<Listener>()
-  /** 帧级订阅者：脉冲期间每帧通知（只有连线层订阅）。 */
+  /** 全局帧级订阅者（旧通道 / 兼容测试）：脉冲期间每帧通知。 */
   private frameListeners = new Set<Listener>()
+  /** 边级帧订阅者：仅该 edgeId 有脉冲时逐帧通知（单边渲染隔离，P1-1）。 */
+  private edgeFrameListeners = new Map<string, Set<Listener>>()
+  /** 每条边独立的帧版本快照（仅该边有帧事件时递增）。 */
+  private edgeFrameVersions = new Map<string, number>()
   private frame: number | null = null
 
   /** useSyncExternalStore 快照：版本号，每次增删脉冲 +1（页面级）。 */
   private version = 0
-  /** 帧版本号：ticker 每推进一帧 +1（连线层专用快照）。 */
+  /** 全局帧版本号：ticker 每推进一帧 +1（兼容快照）。 */
   private frameVersion = 0
 
   start(edgeId: string, now = Date.now()): void {
@@ -69,8 +74,11 @@ class EdgePulseStore {
     }
     this.version += 1
     this.notify()
+    // 边级通道：只通知本边（状态变化；运动脉冲同时充当首帧）。
+    // reduced-motion 仅此一次状态通知，后续 tick 不产生逐帧通知，到期再抹一次。
+    this.notifyEdgeFrame(edgeId)
     // 第一帧不等 rAF：脉冲刚开始时光点就该出现在中点。
-    // reduced-motion（span=0）没有运动光点，不发帧通知——只有到期时抹一次。
+    // reduced-motion（span=0）没有运动光点，不发全局帧通知——只有到期时抹一次。
     if (this.hasMovingPulse()) this.notifyFrame()
     this.schedule()
   }
@@ -93,11 +101,13 @@ class EdgePulseStore {
 
   clearAll(): void {
     if (this.pulses.size === 0) return
+    const cleared = [...this.pulses.keys()]
     this.pulses.clear()
     this.version += 1
     this.notify()
     // 让连线层重渲染一次，把残留光点抹掉
     this.notifyFrame()
+    for (const edgeId of cleared) this.notifyEdgeFrame(edgeId)
     this.cancel()
   }
 
@@ -120,13 +130,37 @@ class EdgePulseStore {
     return () => this.listeners.delete(listener)
   }
 
-  /**
-   * 帧级订阅（只有 CanvasEdgesLayer 用）：脉冲期间每帧一次。
-   * 与页面级 `subscribe` 完全分离——整页不会因为动画逐帧重渲染。
-   */
+  /** 全局帧级订阅（旧通道，保留兼容）：任意脉冲运动期间每帧一次。 */
   subscribeFrame = (listener: Listener): (() => void) => {
     this.frameListeners.add(listener)
     return () => this.frameListeners.delete(listener)
+  }
+
+  /** 边级帧版本快照：没有该边订阅/事件时恒为 0，引用稳定的数值。 */
+  getEdgeFrameSnapshot = (edgeId: string): number => this.edgeFrameVersions.get(edgeId) ?? 0
+
+  /**
+   * 边级帧订阅（CanvasEdgeItem 使用）：只有该 edgeId 的脉冲事件
+   * （开始 / 运动帧 / 到期清理 / clearAll）才通知，其他边脉冲完全不受影响。
+   */
+  subscribeEdgeFrame = (edgeId: string, listener: Listener): (() => void) => {
+    let set = this.edgeFrameListeners.get(edgeId)
+    if (!set) {
+      set = new Set()
+      this.edgeFrameListeners.set(edgeId, set)
+    }
+    set.add(listener)
+    return () => {
+      const current = this.edgeFrameListeners.get(edgeId)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) this.edgeFrameListeners.delete(edgeId)
+    }
+  }
+
+  /** 测试观测：某条边当前边级订阅者数量（卸载清理验证用）。 */
+  getEdgeFrameSubscriberCountForTest(edgeId: string): number {
+    return this.edgeFrameListeners.get(edgeId)?.size ?? 0
   }
 
   private schedule(): void {
@@ -159,6 +193,13 @@ class EdgePulseStore {
     // reduced-motion（只有静态强调）期间不发帧通知：没有光点要移动。
     if (this.hasMovingPulse() || expired.length > 0) this.notifyFrame()
 
+    // 边级通道：到期边各 notified 一次清理残留光点；仍在运动的边各推进一帧。
+    // 静态强调（span=0）不在运动期间逐帧通知。
+    for (const edgeId of expired) this.notifyEdgeFrame(edgeId)
+    for (const [edgeId, pulse] of this.pulses) {
+      if (pulse.span > 0) this.notifyEdgeFrame(edgeId)
+    }
+
     // 全部结束后 ticker 自行停止：没有活动脉冲时完全零 RAF
     if (this.pulses.size > 0) this.schedule()
   }
@@ -176,6 +217,13 @@ class EdgePulseStore {
   private notifyFrame(): void {
     this.frameVersion += 1
     for (const listener of this.frameListeners) listener()
+  }
+
+  private notifyEdgeFrame(edgeId: string): void {
+    this.edgeFrameVersions.set(edgeId, (this.edgeFrameVersions.get(edgeId) ?? 0) + 1)
+    const set = this.edgeFrameListeners.get(edgeId)
+    if (!set) return
+    for (const listener of set) listener()
   }
 }
 
