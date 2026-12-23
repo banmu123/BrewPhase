@@ -373,3 +373,99 @@ test('Journey 融合：进画布、共存、连接、笔记、重开保持（场
   await app.close()
   rmSync(fixture.userData, { recursive: true, force: true })
 })
+
+test('Journey Event 拖动：写入画布绝对坐标（origin + local），不破坏分组与其他事件', async () => {
+  test.setTimeout(180_000)
+  const fixture: Fixture = {
+    userData: mkdtempSync(join(tmpdir(), 'bp-journey-drag-')),
+    dbPath: ''
+  }
+  fixture.dbPath = join(fixture.userData, 'brewphase.db')
+  seed(fixture)
+  const { app, page } = await launch(fixture)
+
+  try {
+    await openCanvas(page, '融合验收画布')
+
+    // 放进 Journey（空画布 → 分组原点 = 内容原点 + inset；保证 origin 非 (0,0)）
+    await page.getByRole('button', { name: '添加一条记录' }).click()
+    await expect(page.locator('.picker-journeys')).toBeVisible({ timeout: 10_000 })
+    await page.locator('.add-card--journey', { hasText: '定位并修复 Remote MCP 配对竞态' }).click()
+    await page.waitForTimeout(900)
+    await page.locator('.picker-panel').getByRole('button', { name: '关闭面板' }).click()
+
+    const placementsBefore = read(
+      fixture.dbPath,
+      'select event_id, position_x, position_y from canvas_journey_placements'
+    ) as Array<{ event_id: string | null; position_x: number; position_y: number }>
+    const groupBefore = placementsBefore.find((row) => row.event_id === null)!
+    const execBefore = placementsBefore.find((row) => row.event_id === EVENT_EXEC)!
+    const otherBefore = placementsBefore.find((row) => row.event_id === EVENT_PLAN)!
+
+    // 适配视口后按 data-viewport 把事件卡片世界坐标换算成屏幕坐标
+    const hud = page.locator('.canvas-hud')
+    await hud.getByRole('button', { name: '适配' }).click()
+    await page.waitForTimeout(500)
+    const wrapBox = (await page.locator('.canvas-wrap').boundingBox())!
+    const viewport = await page.getAttribute('.canvas-wrap', 'data-viewport')
+    const [scale, offX, offY] = (viewport ?? '1,0,0').split(',').map(Number)
+    expect(scale).toBeGreaterThan(0)
+
+    const startX = wrapBox.x + (execBefore.position_x + 60) * scale + offX
+    const startY = wrapBox.y + (execBefore.position_y + 40) * scale + offY
+    const screenDx = 90
+    const screenDy = 45
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(startX + screenDx, startY + screenDy, { steps: 12 })
+    await page.mouse.up()
+
+    const worldDx = screenDx / scale
+    const worldDy = screenDy / scale
+    const expectedX = execBefore.position_x + worldDx
+    const expectedY = execBefore.position_y + worldDy
+    const tolerance = Math.max(4, 3 / scale)
+
+    await expect
+      .poll(
+        () => {
+          const row = one<{ position_x: number; position_y: number }>(
+            fixture.dbPath,
+            'select position_x, position_y from canvas_journey_placements where event_id = ?',
+            EVENT_EXEC
+          )
+          return Math.abs(row.position_x - expectedX) <= tolerance && Math.abs(row.position_y - expectedY) <= tolerance
+        },
+        { timeout: 8_000 }
+      )
+      .toBe(true)
+
+    const execAfter = one<{ position_x: number; position_y: number }>(
+      fixture.dbPath,
+      'select position_x, position_y from canvas_journey_placements where event_id = ?',
+      EVENT_EXEC
+    )
+    // 修复前缺陷会把组内局部坐标当绝对坐标写库：这里明确排除那种值
+    const buggyLocalX = execBefore.position_x - groupBefore.position_x + worldDx
+    const buggyLocalY = execBefore.position_y - groupBefore.position_y + worldDy
+    expect(Math.hypot(execAfter.position_x - buggyLocalX, execAfter.position_y - buggyLocalY)).toBeGreaterThan(tolerance)
+
+    // Group 与其他事件不被拖动影响
+    const groupAfter = one<{ position_x: number; position_y: number }>(
+      fixture.dbPath,
+      'select position_x, position_y from canvas_journey_placements where event_id is null'
+    )
+    expect(groupAfter.position_x).toBe(groupBefore.position_x)
+    expect(groupAfter.position_y).toBe(groupBefore.position_y)
+    const otherAfter = one<{ position_x: number; position_y: number }>(
+      fixture.dbPath,
+      'select position_x, position_y from canvas_journey_placements where event_id = ?',
+      EVENT_PLAN
+    )
+    expect(otherAfter.position_x).toBe(otherBefore.position_x)
+    expect(otherAfter.position_y).toBe(otherBefore.position_y)
+  } finally {
+    await app.close()
+    rmSync(fixture.userData, { recursive: true, force: true })
+  }
+})

@@ -5,6 +5,10 @@ import type { Context } from 'konva/lib/Context'
 import type { CanvasJourney, CanvasJourneyPlacement, CanvasNodeWithRecord } from '@shared/contracts'
 import { themeColors, type ThemeColors } from '../../shared/tokens'
 import { JOURNEY_MAX_COLUMNS } from '@shared/domain/journey-layout'
+import {
+  eventCanvasToLocal,
+  eventLocalToCanvasAbsolute
+} from '@shared/domain/journey-placement'
 import { parseJourneyDetail } from '@shared/contracts'
 import { useI18n } from '../../i18n'
 
@@ -373,6 +377,7 @@ type Props = {
   onSelectEvent: (eventId: string) => void
   onToggleCollapsed: () => void
   onGroupMoved: (x: number, y: number) => void | Promise<void>
+  /** x/y 为画布绝对坐标（渲染层已用 eventLocalToCanvasAbsolute 从组内局部坐标换算）。 */
   onEventMoved: (eventId: string, x: number, y: number) => void | Promise<void>
 }
 
@@ -392,9 +397,15 @@ export function JourneyGroupShape(props: Props) {
   const localOf = (eventId: string) => {
     const placement = placements.get(eventId)
     if (!placement) return null
+    const local = eventCanvasToLocal({
+      originX,
+      originY,
+      canvasX: placement.position_x,
+      canvasY: placement.position_y
+    })
     return {
-      x: placement.position_x - originX,
-      y: placement.position_y - originY,
+      x: local.x,
+      y: local.y,
       w: placement.width,
       h: placement.height
     }
@@ -520,7 +531,16 @@ export function JourneyGroupShape(props: Props) {
               selected={props.selectedEventId === event.id}
               draggable={props.draggable}
               onSelect={() => props.onSelectEvent(event.id)}
-              onMoved={(x, y) => props.onEventMoved(event.id, x, y)}
+              onMoved={(x, y) => {
+                // Konva 事件节点在分组 Group 内，x/y 是局部坐标；落库必须是画布绝对坐标。
+                const absolute = eventLocalToCanvasAbsolute({
+                  originX,
+                  originY,
+                  localX: x,
+                  localY: y
+                })
+                return props.onEventMoved(event.id, absolute.x, absolute.y)
+              }}
               formatDate={formatDate}
             />
           ))}
@@ -1176,8 +1196,14 @@ function renderRecordLinks(
 
     const x1 = from.rect.x + from.rect.w
     const y1 = from.rect.y + from.rect.h / 2
-    const targetX = target.positionX - ctx.originX
-    const targetY = target.positionY - ctx.originY
+    const targetLocal = eventCanvasToLocal({
+      originX: ctx.originX,
+      originY: ctx.originY,
+      canvasX: target.positionX,
+      canvasY: target.positionY
+    })
+    const targetX = targetLocal.x
+    const targetY = targetLocal.y
     const targetCenterY = targetY + target.height / 2
 
     /*

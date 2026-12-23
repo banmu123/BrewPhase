@@ -259,7 +259,13 @@ describe('CanvasService activity events', () => {
     const nodeB = canvasRepo.addNode(handle.db, handle.deviceId, canvas.id, b.id)
     // 模拟 Renderer IPC：直接调 Repository（register.ts 的真实做法）
     canvasRepo.moveNodes(handle.db, handle.deviceId, canvas.id, [
-      { id: nodeA.id, positionX: 100, positionY: 100 }
+      {
+        id: nodeA.id,
+        positionX: 100,
+        positionY: 100,
+        expectedPositionX: nodeA.positionX,
+        expectedPositionY: nodeA.positionY
+      }
     ])
     void nodeB
     expect(published).toHaveLength(0)

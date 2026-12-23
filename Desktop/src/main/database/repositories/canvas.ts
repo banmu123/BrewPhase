@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import type { Canvas, CanvasNode, CanvasNodeWithRecord, CanvasNote, CanvasStroke, RecordCarrier } from '../../../shared/contracts'
 import { nextNodeOrigin } from '../../../shared/domain/placement'
 import type { Db } from '../client'
@@ -158,28 +158,87 @@ export function moveNode(db: Db, deviceId: string, id: string, positionX: number
   })
 }
 
-/** 批量挪动（`arrange_canvas_nodes` 用）：一个事务、一次 touchCanvas、逐行 change。 */
+export type CanvasNodeMove = {
+  id: string
+  positionX: number
+  positionY: number
+  /** CAS 预期值：调用方读取到的当前坐标；与库里不一致时整批拒绝。 */
+  expectedPositionX: number
+  expectedPositionY: number
+}
+
+/**
+ * 批量挪动（`arrange_canvas_nodes` 用）：一个事务、一次 touchCanvas、逐行 change。
+ *
+ * 归属与并发保护：
+ * - 先校验每个 id 都属于 `canvasId`（缺失/跨画布/重复 id 一律拒绝，零写入）；
+ * - UPDATE 条件包含 `canvas_id` 与 before 坐标（CAS）；任何一行 `changes !== 1`
+ *   立即抛错并由事务整体回滚，避免覆盖并发修改；
+ * - 只允许改 `position_x/position_y`（+ `updated_at`）。
+ */
 export function moveNodes(
   db: Db,
   deviceId: string,
   canvasId: string,
-  updates: Array<{ id: string; positionX: number; positionY: number }>
+  updates: readonly CanvasNodeMove[]
 ): void {
   if (updates.length === 0) return
+  const seen = new Set<string>()
   for (const update of updates) {
     if (!Number.isFinite(update.positionX) || !Number.isFinite(update.positionY)) {
       throw new Error('invalid position')
     }
+    if (
+      !Number.isFinite(update.expectedPositionX) ||
+      !Number.isFinite(update.expectedPositionY)
+    ) {
+      throw new Error('invalid expected position')
+    }
+    if (seen.has(update.id)) throw new Error(`duplicate canvas node: ${update.id}`)
+    seen.add(update.id)
   }
   const at = Date.now()
   db.transaction((tx) => {
     const scoped = tx as unknown as Db
+    const rows = scoped
+      .select({
+        id: canvasNodes.id,
+        canvasId: canvasNodes.canvasId,
+        positionX: canvasNodes.positionX,
+        positionY: canvasNodes.positionY
+      })
+      .from(canvasNodes)
+      .where(inArray(canvasNodes.id, [...seen]))
+      .all()
+    const owned = new Map(
+      rows.filter((row) => row.canvasId === canvasId).map((row) => [row.id, row])
+    )
     for (const update of updates) {
-      scoped
+      const row = owned.get(update.id)
+      if (!row) throw new Error(`canvas node not found in canvas: ${update.id}`)
+      if (
+        row.positionX !== update.expectedPositionX ||
+        row.positionY !== update.expectedPositionY
+      ) {
+        throw new Error(`canvas node position changed: ${update.id}`)
+      }
+    }
+    for (const update of updates) {
+      const result = scoped
         .update(canvasNodes)
         .set({ positionX: update.positionX, positionY: update.positionY, updatedAt: at })
-        .where(eq(canvasNodes.id, update.id))
+        .where(
+          and(
+            eq(canvasNodes.id, update.id),
+            eq(canvasNodes.canvasId, canvasId),
+            eq(canvasNodes.positionX, update.expectedPositionX),
+            eq(canvasNodes.positionY, update.expectedPositionY)
+          )
+        )
         .run()
+      if (result.changes !== 1) {
+        throw new Error(`canvas node position changed: ${update.id}`)
+      }
       recordChange(scoped, { deviceId, entityType: 'canvasNode', entityId: update.id, operation: 'update' })
     }
     touchCanvas(scoped, canvasId, at)

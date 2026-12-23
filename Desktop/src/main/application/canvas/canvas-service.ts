@@ -381,12 +381,20 @@ export class CanvasService {
       groups: input.groups,
       occupied
     })
-    moveNodes(
-      this.db,
-      this.deviceId,
-      input.canvasId,
-      results.map((item) => ({ id: item.id, positionX: item.x, positionY: item.y }))
-    )
+    const updates = results.map((item) => {
+      const before = beforeById.get(item.id)
+      if (!before) {
+        throw new Error(`canvas node missing before arrange: ${item.id}`)
+      }
+      return {
+        id: item.id,
+        positionX: item.x,
+        positionY: item.y,
+        expectedPositionX: before.x,
+        expectedPositionY: before.y
+      }
+    })
+    moveNodes(this.db, this.deviceId, input.canvasId, updates)
     // 只有真实发生位移的节点才进事件；布局结果与原位重合的节点不发
     const moves: CanvasActivityMove[] = []
     for (const item of results) {
