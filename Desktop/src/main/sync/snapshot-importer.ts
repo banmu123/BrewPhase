@@ -243,6 +243,132 @@ export function canvasNodePositionChanged(
   return differs('position_x') || differs('position_y')
 }
 
+/** `canvasNode` 指纹字段序（与 `localFingerprint('canvasNode')` 严格一致）。 */
+export const CANVAS_NODE_FIELDS = [
+  'canvas_id', 'record_id', 'position_x', 'position_y', 'width', 'height', 'z_index', 'annotation'
+] as const
+
+/** 与 `canonical()` 同口径的字段归一化值，用于三路字段比较。 */
+function fieldKey(value: unknown): string {
+  if (value === null || value === undefined) return '~'
+  if (typeof value === 'number') return canonNumber(value)
+  return String(value)
+}
+
+/** 仅保留目标表真实存在的列：忽略旧 / 新客户端多发的未知字段。 */
+export function filterKnownColumns(
+  sqlite: Database,
+  table: string,
+  columns: Record<string, unknown>
+): Record<string, unknown> {
+  const info = sqlite.prepare(`pragma table_info(${table})`).all() as Array<{ name: string }>
+  const known = new Set(info.map((column) => column.name))
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(columns)) {
+    if (known.has(key)) out[key] = value
+  }
+  return out
+}
+
+/**
+ * 从本地行与远端行的字段取值组合中反演共同祖先（sync_baseline 指纹）。
+ *
+ * `sync_baseline` 只存整条 `canvasNode` 的 8 字段确定性 SHA-256，不存明文字段；
+ * 两端各有 8 个字段，差异字段数 k ≤ 8，故只需枚举 ≤ 2^8 = 256 个候选向量，
+ * 找到唯一满足 `localFingerprint('canvasNode', candidate) === baselineFp` 的向量。
+ * 这是基于密码学哈希的确定性反演，不是「按时间戳猜测」；无唯一解时返回 null
+ * （标记不可判定，回退保守冲突，绝不覆盖数据）。仅在两端都改过的冲突路径执行。
+ */
+export function inferCanvasNodeBaselineVector(
+  local: Row,
+  remote: Row,
+  baselineFp: string
+): Row | null {
+  const diffFields = CANVAS_NODE_FIELDS.filter(
+    (field) => fieldKey(local[field]) !== fieldKey(remote[field])
+  )
+  const total = 1 << diffFields.length
+  let found: Row | null = null
+  for (let mask = 0; mask < total; mask += 1) {
+    const candidate: Row = {}
+    for (const field of CANVAS_NODE_FIELDS) candidate[field] = local[field]
+    for (let index = 0; index < diffFields.length; index += 1) {
+      if ((mask & (1 << index)) !== 0) candidate[diffFields[index]] = remote[diffFields[index]]
+    }
+    if (localFingerprint('canvasNode', candidate) === baselineFp) {
+      if (found) return null
+      found = candidate
+    }
+  }
+  return found
+}
+
+export type CanvasNodeMergeOutcome =
+  | { kind: 'merged'; columns: Row; isPositionManual: number; baselineFingerprint: string }
+  | { kind: 'conflict'; reason: 'both sides changed'; fields: string[] }
+  | { kind: 'undecidable'; reason: 'baseline cannot be inferred' }
+
+/**
+ * `canvasNode` 三路字段级合并（共同祖先 = 基线指纹反演向量）。
+ *
+ * - 字段只有一端相对基线变化 → 采纳该端（位置仅远端变化 → 保守写 manual=1）；
+ * - 两端都改且值相同 → 幂等采纳；
+ * - 两端都改且值不同 → 该字段冲突，整条保留本地并列出冲突字段；
+ * - 基线不可反演 → 不可判定，整条保留本地。
+ *
+ * `updated_at` 等时间戳不进指纹、也不参与裁决，故与 Snapshot 顺序无关。
+ */
+export function resolveCanvasNodeThreeWay(
+  local: Row,
+  remoteColumns: Row,
+  baselineFp: string
+): CanvasNodeMergeOutcome {
+  const remote: Row = {}
+  for (const field of CANVAS_NODE_FIELDS) {
+    remote[field] = field in remoteColumns ? remoteColumns[field] : local[field]
+  }
+  const base = inferCanvasNodeBaselineVector(local, remote, baselineFp)
+  if (!base) return { kind: 'undecidable', reason: 'baseline cannot be inferred' }
+
+  const merged: Row = {}
+  const conflictFields: string[] = []
+  for (const field of CANVAS_NODE_FIELDS) {
+    const localValue = fieldKey(local[field])
+    const remoteValue = fieldKey(remote[field])
+    const baseValue = fieldKey(base[field])
+    const localChanged = localValue !== baseValue
+    const remoteChanged = remoteValue !== baseValue
+    if (localChanged && remoteChanged && localValue !== remoteValue) {
+      conflictFields.push(field)
+      continue
+    }
+    merged[field] = remoteChanged && !localChanged ? remote[field] : local[field]
+  }
+  if (conflictFields.length > 0) {
+    return { kind: 'conflict', reason: 'both sides changed', fields: conflictFields }
+  }
+
+  const remoteMovedPosition = ['position_x', 'position_y'].some(
+    (field) => fieldKey(remote[field]) !== fieldKey(base[field])
+  )
+  const isPositionManual = remoteMovedPosition ? 1 : Number(local.is_position_manual ?? 0)
+  const extra: Row = {}
+  for (const [key, value] of Object.entries(remoteColumns)) {
+    if (
+      !(CANVAS_NODE_FIELDS as readonly string[]).includes(key) &&
+      key !== 'is_position_manual'
+    ) {
+      extra[key] = value
+    }
+  }
+  return {
+    kind: 'merged',
+    columns: { ...merged, ...extra, is_position_manual: isPositionManual },
+    isPositionManual,
+    baselineFingerprint: localFingerprint('canvasNode', merged)!
+  }
+}
+
 function readLink(
   sqlite: Database,
   recordId: string,
@@ -512,7 +638,7 @@ function applyUpsert(
 ): void {
   let targetId = upsert.id
   let existing = readRow(sqlite, table, targetId)
-  const columns = toColumns(upsert.payload)
+  const columns = filterKnownColumns(sqlite, table, toColumns(upsert.payload))
 
   // CoffeeLog 的名称是唯一必填字段：远端 payload 空白时明确 failed，
   // 不能把一条无名记录写进库（错误留给 iOS 修正后重推）。
@@ -592,9 +718,41 @@ function applyUpsert(
     return
   }
 
-  // 两端都改过 / 无基线：不静默覆盖。
+  // canvasNode 两端都改过且基线存在：尝试基于基线指纹反演的三路字段级合并。
+  // 仅所有字段均可无歧义合并时才落库；任一字段双端冲突或基线不可判定则保留本地。
+  if (entityType === 'canvasNode' && baseline && localFp) {
+    const merged = resolveCanvasNodeThreeWay(existing, columns, baseline.fingerprint)
+    if (merged.kind === 'merged') {
+      updateRow(sqlite, table, targetId, merged.columns)
+      // 基线记 iOS 上次同步的指纹（与 iOS 端对齐），并把该远端指纹记入
+      // sync_rejected：重复 Snapshot 直接 skipped，绝不把合并结果回跳成远端覆盖。
+      setBaseline(sqlite, entityType, targetId, upsert.fingerprint)
+      rejectRemoteFingerprint(sqlite, entityType, targetId, upsert.fingerprint)
+      logChange(sqlite, entityType, targetId, 'upsert', sourceDeviceId)
+      mark({ entityType, id: upsert.id, status: 'applied', reason: 'field-level merged' })
+      return
+    }
+  }
+
+  // 两端都改过 / 无基线 / 不可判定：不静默覆盖。
   recordConflict(sqlite, entityType, targetId, localFp ?? '~', upsert)
   mark({ entityType, id: upsert.id, status: 'conflict', reason: 'both sides changed' })
+}
+
+/** 记录「不接受该远端指纹整条覆盖」；字段级合并后保护本地合并结果不被同指纹回跳。 */
+function rejectRemoteFingerprint(
+  sqlite: Database,
+  type: EntityType,
+  id: string,
+  fingerprintValue: string
+): void {
+  sqlite
+    .prepare(
+      `insert into sync_rejected (entity_type, entity_id, fingerprint, decided_at)
+       values (?, ?, ?, ?)
+       on conflict (entity_type, entity_id, fingerprint) do update set decided_at = excluded.decided_at`
+    )
+    .run(type, id, fingerprintValue, Date.now())
 }
 
 /**

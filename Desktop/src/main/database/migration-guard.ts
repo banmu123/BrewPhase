@@ -90,11 +90,16 @@ function formatProbeError(probe: MigrationProbe): string {
     details.push(`objects ahead of user_version: ${probe.aheadMarkers.join(', ')}`)
   }
   const detailText = details.length > 0 ? `; ${details.join('; ')}` : ''
+  const upgradeHint =
+    probe.kind === 'C4' && probe.userVersion > probe.maxSupportedVersion
+      ? ' 数据库由较新版本的 BrewPhase 升级，当前版本过旧，不能安全打开该数据目录。' +
+        '请升级 BrewPhase，或使用独立数据库副本进行旧版本兼容性测试。'
+      : ' 请使用与当前数据库版本匹配的 BrewPhase 打开，或从最新 pre-v*.bak 备份恢复' +
+        '（见 Desktop/docs/MIGRATION_RECOVERY.md）。'
   return (
     `database migration refused (${probe.kind}) at user_version=${probe.userVersion} ` +
     `(supported max ${probe.maxSupportedVersion}): ${probe.reason}${detailText}. ` +
-    'No schema or data was changed. Restore the latest brewphase.db.pre-v*.bak backup ' +
-    '(see Desktop/docs/MIGRATION_RECOVERY.md) or open the database with a matching app build.'
+    'No schema or data was changed.' + upgradeHint
   )
 }
 

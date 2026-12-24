@@ -7,6 +7,7 @@ import { isUsableLanAddress, lanAddresses } from './network-address'
 import { wipeSyncedData } from './wipe'
 import {
   canvasNodePositionChanged,
+  filterKnownColumns,
   localFingerprint as fingerprintOf,
   setBaseline,
   TABLE_FOR_ENTITY,
@@ -297,7 +298,7 @@ export class SyncService {
   private applySingle(entityType: EntityType, id: string, payload: Record<string, unknown>): void {
     const name = TABLE_FOR_ENTITY[entityType]
     if (!name) return
-    const columns = toColumns(payload)
+    const columns = filterKnownColumns(this.sqlite, name, toColumns(payload))
     this.sqlite.transaction(() => {
       if (entityType === 'canvasNode') {
         const existing = this.sqlite

@@ -144,6 +144,12 @@
   与写入审计不受影响，见 `docs/MCP_TOOLS.md`。
 - 回归覆盖：`Desktop/tests/integration/canvas-sync-isolation.test.ts`
   （首次导入 / 本地修改 / 旧数据 / 双方修改 / 删除保护 / 桌面独有画布 / 清空边界）。
+- **C3 手动位置字段级冲突裁决（Phase 3 Batch 2）**：协议主版本仍为 **2**、`is_position_manual`
+  不进 8 字段指纹、iOS 线格式不变。当 `canvasNode` 两端都相对基线变化时，由基线指纹确定性
+  反演共同祖先（≤256 次 SHA-256），仅对无歧义字段做三路合并；位置仅远端变化写 `manual=1`，
+  双端位置或同一字段冲突则保留本地并落 `sync_conflicts`。详见
+  `docs/architecture/PHASE_3_BATCH_2_SYNC_CONFLICT_SEMANTICS.md` 与
+  `Desktop/tests/integration/canvas-sync-conflict.test.ts`。
 
 ## 5. 指纹（两端同规则）
 
