@@ -355,7 +355,12 @@ export const TOOL_DEFINITIONS = {
       'by what the records are actually about — theme, project, source, question — never by id order or ' +
       'insertion time. Provide groups of record_ids with a label naming the theme (BrewPhase computes all ' +
       'coordinates): each group becomes a compact grid band, bands stack vertically, and nodes not listed ' +
-      'stay in place. Records you cannot classify go into an explicit "Unsorted" group.',
+      'stay in place. Records you cannot classify go into an explicit "Unsorted" group. ' +
+      'By default (override_pinned=false) nodes the user manually positioned are skipped and their real ' +
+      'rectangles act as static obstacles the new layout avoids; the result reports skipped_pinned. ' +
+      'ONLY when the user has explicitly authorized unpinning their manually fixed positions, set ' +
+      'override_pinned=true — this is a destructive operation that clears their manual pin state and ' +
+      'returns the affected ids in unpinned_node_ids.',
     input: z.object({
       canvas_id: uuid,
       groups: z
@@ -366,7 +371,9 @@ export const TOOL_DEFINITIONS = {
           })
         )
         .min(1)
-        .max(50)
+        .max(50),
+      /** 默认 false：尊重用户手动固定位置；true 为显式解除固定授权（破坏性）。 */
+      override_pinned: z.boolean().optional()
     })
   },
 

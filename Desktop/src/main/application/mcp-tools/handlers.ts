@@ -235,7 +235,8 @@ export const TOOL_HANDLERS: Record<ToolName, ToolHandler> = {
     }))
     const result = services.canvas.arrangeNodesForMcp({
       canvasId: params.canvas_id as string,
-      groups
+      groups,
+      overridePinned: params.override_pinned as boolean | undefined
     }, { source: 'mcp' as const })
     return { data: result }
   },

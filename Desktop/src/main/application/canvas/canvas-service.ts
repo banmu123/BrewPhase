@@ -8,7 +8,7 @@ import type {
 } from '../../../shared/contracts'
 import { affectedNodeIdsOf } from '../../../shared/contracts'
 import { nextNodeOrigin, type Rect } from '../../../shared/domain/placement'
-import { arrangeGroups, type ArrangeGroup } from '../../../shared/domain/canvas-arrange'
+import { arrangeGroupsWithPinned, type ArrangeGroup } from '../../../shared/domain/canvas-arrange'
 import {
   JOURNEY_GROUP_INSET,
   journeyGroupRect,
@@ -17,6 +17,7 @@ import {
 import type { Db } from '../../database/client'
 import {
   addNode,
+  canvasArrangeOccupiedFingerprint,
   createCanvas,
   createNote,
   listCanvases,
@@ -342,17 +343,33 @@ export class CanvasService {
 
   /**
    * 按分组方案重排画布上的普通节点：组内聚簇网格、组间垂直成带。
-   * AI 只给「哪些记录是一组」，坐标由 `arrangeGroups` 纯函数计算。
+   * AI 只给「哪些记录是一组」，坐标由 `arrangeGroupsWithPinned` 纯函数计算。
    * 未入组的节点与便签保持原位（布局会避让它们）。
+   *
+   * Phase 3 Batch 3 / C4：`is_position_manual=1` 的节点默认跳过且以真实矩形作为静态
+   * 障碍物参与避让（`skipped_pinned`）；只有 `overridePinned=true` 显式授权时才解除
+   * 固定（`unpinned_node_ids`），并与坐标写入同事务提交。
    */
   arrangeNodesForMcp(
-    input: { canvasId: string; groups: ArrangeGroup[] },
+    input: { canvasId: string; groups: ArrangeGroup[]; overridePinned?: boolean },
     trigger?: CanvasActivityTrigger
   ) {
     requireCanvas(this.db, input.canvasId)
+    const overridePinned = input.overridePinned === true
     const nodes = listNodes(this.db, input.canvasId)
-    // before 坐标来自数据库读取（不是 AI 或 Renderer 猜的）
-    const beforeById = new Map(nodes.map((node) => [node.id, { x: node.positionX, y: node.positionY }]))
+    // before 状态来自数据库读取（不是 AI 或 Renderer 猜的）
+    const beforeById = new Map(
+      nodes.map((node) => [
+        node.id,
+        {
+          x: node.positionX,
+          y: node.positionY,
+          width: node.width,
+          height: node.height,
+          isPositionManual: node.isPositionManual
+        }
+      ])
+    )
     const occupied: Rect[] = [
       ...listNotes(this.db, input.canvasId).map((note) => ({
         x: note.positionX,
@@ -369,7 +386,7 @@ export class CanvasService {
           height: item.height
         }))
     ]
-    const results = arrangeGroups({
+    const plan = arrangeGroupsWithPinned({
       nodes: nodes.map((node) => ({
         id: node.id,
         recordId: node.recordID,
@@ -379,8 +396,28 @@ export class CanvasService {
         positionY: node.positionY
       })),
       groups: input.groups,
-      occupied
+      occupied,
+      pinnedIds: nodes.filter((node) => node.isPositionManual).map((node) => node.id),
+      overridePinned
     })
+    if (plan.layoutError) {
+      throw new ApplicationError('VALIDATION_ERROR', plan.layoutError)
+    }
+    const results = plan.results
+    const skippedPinned = plan.skippedPinnedIds.length
+    if (results.length === 0) {
+      return {
+        moved: 0,
+        nodes: [],
+        skipped_pinned: skippedPinned,
+        unpinned_node_ids: []
+      }
+    }
+    const unpinnedNodeIds = overridePinned
+      ? results
+          .filter((item) => beforeById.get(item.id)?.isPositionManual)
+          .map((item) => item.id)
+      : []
     const updates = results.map((item) => {
       const before = beforeById.get(item.id)
       if (!before) {
@@ -391,10 +428,23 @@ export class CanvasService {
         positionX: item.x,
         positionY: item.y,
         expectedPositionX: before.x,
-        expectedPositionY: before.y
+        expectedPositionY: before.y,
+        expectedIsPositionManual: before.isPositionManual,
+        expectedWidth: before.width,
+        expectedHeight: before.height,
+        clearManual: before.isPositionManual
       }
     })
-    moveNodes(this.db, this.deviceId, input.canvasId, updates)
+    const expectedOccupiedFingerprint = canvasArrangeOccupiedFingerprint(
+      this.db,
+      input.canvasId,
+      results.map((item) => item.id)
+    )
+    try {
+      moveNodes(this.db, this.deviceId, input.canvasId, updates, expectedOccupiedFingerprint)
+    } catch (cause) {
+      throw new ApplicationError('STALE_RECORD', `canvas arrange rejected: ${(cause as Error).message}`)
+    }
     // 只有真实发生位移的节点才进事件；布局结果与原位重合的节点不发
     const moves: CanvasActivityMove[] = []
     for (const item of results) {
@@ -409,7 +459,9 @@ export class CanvasService {
     }
     return {
       moved: results.length,
-      nodes: results.map((item) => ({ node_id: item.id, position_x: item.x, position_y: item.y }))
+      nodes: results.map((item) => ({ node_id: item.id, position_x: item.x, position_y: item.y })),
+      skipped_pinned: skippedPinned,
+      unpinned_node_ids: unpinnedNodeIds
     }
   }
 

@@ -242,8 +242,10 @@ describe('MCP arrange 兼容性（返回结构与伪造输入）', () => {
       canvasId: canvasA,
       groups: [{ label: '组', recordIds: [recordA1, recordA2] }]
     })
-    expect(Object.keys(first).sort()).toEqual(['moved', 'nodes'])
+    expect(Object.keys(first).sort()).toEqual(['moved', 'nodes', 'skipped_pinned', 'unpinned_node_ids'])
     expect(first.moved).toBe(first.nodes.length)
+    expect(first.skipped_pinned).toBe(0)
+    expect(first.unpinned_node_ids).toEqual([])
     expect(first.nodes).toHaveLength(2)
     for (const node of first.nodes as Array<{ node_id: string; position_x: number; position_y: number }>) {
       const row = nodeRow(node.node_id)
