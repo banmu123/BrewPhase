@@ -6,6 +6,7 @@ import { loadOrCreateIdentity, type SyncTlsIdentity } from './tls-identity'
 import { isUsableLanAddress, lanAddresses } from './network-address'
 import { wipeSyncedData } from './wipe'
 import {
+  canvasNodePositionChanged,
   localFingerprint as fingerprintOf,
   setBaseline,
   TABLE_FOR_ENTITY,
@@ -286,16 +287,37 @@ export class SyncService {
     return this.status()
   }
 
+  /**
+   * 冲突裁决「接受手机版本」的单条应用（§18）：
+   * - canvasNode：仅当 payload 坐标相对当前行变化时写 `is_position_manual=1`；
+   *   仅 annotation/width/height/zIndex 变化保留原 manual 值；
+   * - 其余实体保持既有语义；
+   * - 行更新与基线推进在同一事务内。
+   */
   private applySingle(entityType: EntityType, id: string, payload: Record<string, unknown>): void {
     const name = TABLE_FOR_ENTITY[entityType]
     if (!name) return
-    updateRow(this.sqlite, name, id, toColumns(payload))
-    // 接受远端后，本地行内容 === 远端指纹，写基线防再次冲突。
-    const row = this.sqlite.prepare(`select * from ${name} where id = ?`).get(id) as Row | undefined
-    if (row) {
-      const fp = fingerprintOf(entityType, row)
-      if (fp) setBaseline(this.sqlite, entityType, id, fp)
-    }
+    const columns = toColumns(payload)
+    this.sqlite.transaction(() => {
+      if (entityType === 'canvasNode') {
+        const existing = this.sqlite
+          .prepare(`select * from ${name} where id = ?`)
+          .get(id) as Row | undefined
+        const updateColumns =
+          existing && canvasNodePositionChanged(existing, columns)
+            ? { ...columns, is_position_manual: 1 }
+            : columns
+        updateRow(this.sqlite, name, id, updateColumns)
+      } else {
+        updateRow(this.sqlite, name, id, columns)
+      }
+      // 接受远端后，本地行内容 === 远端指纹，写基线防再次冲突。
+      const row = this.sqlite.prepare(`select * from ${name} where id = ?`).get(id) as Row | undefined
+      if (row) {
+        const fp = fingerprintOf(entityType, row)
+        if (fp) setBaseline(this.sqlite, entityType, id, fp)
+      }
+    })()
   }
 
   status(): SyncStatus {

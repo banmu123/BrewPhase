@@ -369,7 +369,14 @@ export function registerIpc(params: {
   })
   handle(IPC.canvasNodeMove, (input) => {
     const value = input as { id: string; positionX: number; positionY: number }
-    moveNode(db.db, db.deviceId, value.id, value.positionX, value.positionY)
+    // 用户拖拽结束：坐标与 manual=1 同事务写入。
+    moveNode(db.db, db.deviceId, value.id, value.positionX, value.positionY, true)
+    return null
+  })
+  handle(IPC.canvasNodePlace, (input) => {
+    const value = input as { id: string; positionX: number; positionY: number }
+    // 程序化落位（addImage/addPicked）：写坐标但保持 manual=0。
+    moveNode(db.db, db.deviceId, value.id, value.positionX, value.positionY, false)
     return null
   })
   handle(IPC.canvasRename, (input) => {

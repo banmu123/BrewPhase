@@ -295,7 +295,8 @@ describe('场景 B：Journey 进入 Canvas', () => {
       eventId: target.eventId!,
       positionX: 9999,
       positionY: 8888,
-      now: Date.now()
+      now: Date.now(),
+      manual: true
     })
 
     const eventAfter = handle.db
@@ -635,7 +636,8 @@ describe('场景 F：数据边界（local-first）', () => {
       eventId,
       positionX: 10,
       positionY: 20,
-      now: Date.now()
+      now: Date.now(),
+      manual: true
     })
 
     const after = handle.db.select().from(changeLog).all().length

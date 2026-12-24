@@ -60,6 +60,12 @@ function tableExists(sqlite: Database.Database, name: string): boolean {
   )
 }
 
+function tableHasColumn(sqlite: Database.Database, table: string, column: string): boolean {
+  return (
+    sqlite.prepare(`pragma table_info(${table})`).all() as Array<{ name: string }>
+  ).some((item) => item.name === column)
+}
+
 function applyToVersion(
   sqlite: Database.Database,
   version: number,
@@ -94,14 +100,14 @@ const NEXT_MIGRATION: Migration = {
 const NEXT_LIST: Migration[] = [...migrations, NEXT_MIGRATION]
 
 describe('迁移注册表不变量', () => {
-  it('1–26 连续、唯一、count === lastVersion，21–26 名称与 test 线一致', () => {
+  it('1–27 连续、唯一、count === lastVersion，21–27 名称与内容一致', () => {
     assertValidMigrationRegistry(migrations)
-    expect(migrations).toHaveLength(26)
-    expect(LATEST_MIGRATION_VERSION).toBe(26)
+    expect(migrations).toHaveLength(27)
+    expect(LATEST_MIGRATION_VERSION).toBe(27)
     expect(migrations.length).toBe(LATEST_MIGRATION_VERSION)
-    expect(BASELINE_SCHEMA_VERSION).toBe(26)
+    expect(BASELINE_SCHEMA_VERSION).toBe(27)
     expect(migrations.map((m) => m.version)).toEqual(
-      Array.from({ length: 26 }, (_, index) => index + 1)
+      Array.from({ length: 27 }, (_, index) => index + 1)
     )
     expect(migrations[0]).toMatchObject({ version: 1, name: 'init' })
     expect(migrations[18]).toMatchObject({ version: 19, name: 'canvas-edges' })
@@ -112,12 +118,15 @@ describe('迁移注册表不变量', () => {
     expect(migrations[23]).toMatchObject({ version: 24, name: 'mcp-write-operations-result-kind' })
     expect(migrations[24]).toMatchObject({ version: 25, name: 'mcp-ack-outbox' })
     expect(migrations[25]).toMatchObject({ version: 26, name: 'record-relations' })
+    expect(migrations[26]).toMatchObject({ version: 27, name: 'canvas-manual-pins' })
     expect(migrations[20].sql).toContain('mcp_write_operations')
     expect(migrations[21].sql).toContain('last_error_code')
     expect(migrations[22].sql).toContain('invalidation_reason')
     expect(migrations[23].sql).toContain('result_kind')
     expect(migrations[24].sql).toContain('mcp_ack_outbox')
     expect(migrations[25].sql).toContain('record_relations')
+    expect(migrations[26].sql).toContain('canvas_nodes add column is_position_manual')
+    expect(migrations[26].sql).toContain('canvas_journey_placements add column is_position_manual')
   })
 
   it('跳号/重复/不从 1 开始的注册表被拒绝', () => {
@@ -153,7 +162,7 @@ describe('只读 Schema 探测与四类数据库分类', () => {
     v20.close()
     expect(probe20.kind).toBe('C1')
     expect(probe20.isFresh).toBe(false)
-    expect(probe20.pendingVersions).toEqual([21, 22, 23, 24, 25, 26])
+    expect(probe20.pendingVersions).toEqual([21, 22, 23, 24, 25, 26, 27])
     expect(probe20.missingMarkers).toEqual([])
     expect(probe20.aheadMarkers).toEqual([])
 
@@ -164,7 +173,7 @@ describe('只读 Schema 探测与四类数据库分类', () => {
         const probe = probeMigrationState(sqlite)
         expect(probe.kind, `v${version}`).toBe('C1')
         expect(probe.pendingVersions).toEqual(
-          Array.from({ length: 26 - version }, (_, index) => version + 1 + index)
+          Array.from({ length: LATEST_MIGRATION_VERSION - version }, (_, index) => version + 1 + index)
         )
         expect(probe.missingMarkers, `v${version}`).toEqual([])
         expect(probe.aheadMarkers, `v${version}`).toEqual([])
@@ -174,32 +183,34 @@ describe('只读 Schema 探测与四类数据库分类', () => {
     }
   })
 
-  it('C1：v20 与 v21–25 前缀可实际迁移到 v26', () => {
+  it('C1：v20 与 v21–25 前缀可实际迁移到最新基线 v27', () => {
     for (const start of [20, 21, 22, 23, 24, 25]) {
       const sqlite = new Database(':memory:')
       try {
         applyToVersion(sqlite, start)
         const result = runGuardedMigrations(sqlite)
         expect(result.fromVersion, `v${start}`).toBe(start)
-        expect(result.toVersion).toBe(26)
+        expect(result.toVersion).toBe(LATEST_MIGRATION_VERSION)
         expect(result.appliedVersions).toEqual(
-          Array.from({ length: 26 - start }, (_, index) => start + 1 + index)
+          Array.from({ length: LATEST_MIGRATION_VERSION - start }, (_, index) => start + 1 + index)
         )
         expect(result.postProbe.kind).toBe('C2')
-        expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
+        expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
         expect(tableExists(sqlite, 'mcp_write_operations')).toBe(true)
         expect(tableExists(sqlite, 'mcp_ack_outbox')).toBe(true)
         expect(tableExists(sqlite, 'record_relations')).toBe(true)
+        expect(tableHasColumn(sqlite, 'canvas_nodes', 'is_position_manual')).toBe(true)
+        expect(tableHasColumn(sqlite, 'canvas_journey_placements', 'is_position_manual')).toBe(true)
       } finally {
         sqlite.close()
       }
     }
   })
 
-  it('C2：正确 v26 → 只执行下一条迁移（不重跑 1–26）', () => {
+  it('C2：正确 v27 → 只执行下一条迁移（不重跑 1–27）', () => {
     const dir = tempDir()
-    const file = join(dir, 'v26.db')
-    const sqlite = createDbAtVersion(file, 26)
+    const file = join(dir, 'v27.db')
+    const sqlite = createDbAtVersion(file, LATEST_MIGRATION_VERSION)
     try {
       sqlite
         .prepare(
@@ -216,10 +227,10 @@ describe('只读 Schema 探测与四类数据库分类', () => {
         migrations: NEXT_LIST,
         now: () => 1_800_000_000_000
       })
-      expect(result.fromVersion).toBe(26)
+      expect(result.fromVersion).toBe(LATEST_MIGRATION_VERSION)
       expect(result.toVersion).toBe(NEXT_VERSION)
       expect(result.appliedVersions).toEqual([NEXT_VERSION])
-      expect(result.backup?.sourceVersion).toBe(26)
+      expect(result.backup?.sourceVersion).toBe(LATEST_MIGRATION_VERSION)
       expect(tableExists(sqlite, 'migration_guard_next_marker')).toBe(true)
       expect(
         (sqlite.prepare('select title from records where id = ?').get('r1') as { title: string }).title
@@ -293,8 +304,8 @@ describe('只读 Schema 探测与四类数据库分类', () => {
   it('C4：版本高于支持上限 / 缺核心表 / v0 但有表 / 探测失败均拒绝', () => {
     const newer = new Database(':memory:')
     try {
-      applyToVersion(newer, 26)
-      newer.pragma('user_version = 27')
+      applyToVersion(newer, LATEST_MIGRATION_VERSION)
+      newer.pragma(`user_version = ${LATEST_MIGRATION_VERSION + 1}`)
       const probe = probeMigrationState(newer)
       expect(probe.kind).toBe('C4')
       expect(probe.reason).toContain('newer than supported')
@@ -331,12 +342,12 @@ describe('只读 Schema 探测与四类数据库分类', () => {
   })
 
   it('verifyPostMigrationSchema 检查版本、核心表与 Schema 标记', () => {
-    const sqlite = createDbAtVersion(':memory:', 26)
+    const sqlite = createDbAtVersion(':memory:', LATEST_MIGRATION_VERSION)
     try {
-      expect(() => verifyPostMigrationSchema(sqlite, 26)).not.toThrow()
-      expect(() => verifyPostMigrationSchema(sqlite, 25)).toThrow('user_version')
+      expect(() => verifyPostMigrationSchema(sqlite, LATEST_MIGRATION_VERSION)).not.toThrow()
+      expect(() => verifyPostMigrationSchema(sqlite, LATEST_MIGRATION_VERSION - 1)).toThrow('user_version')
       sqlite.exec('drop table mcp_ack_outbox')
-      expect(() => verifyPostMigrationSchema(sqlite, 26)).toThrow('missing')
+      expect(() => verifyPostMigrationSchema(sqlite, LATEST_MIGRATION_VERSION)).toThrow('missing')
     } finally {
       sqlite.close()
     }
@@ -647,8 +658,8 @@ db.close()
         .run()
 
       const result = runGuardedMigrations(sqlite, { dbFile: file, now: () => 1_800_000_000_700 })
-      expect(result.appliedVersions).toEqual([21, 22, 23, 24, 25, 26])
-      expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
+      expect(result.appliedVersions).toEqual(migrations.filter((m) => m.version >= 21).map((m) => m.version))
+      expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
     } finally {
       sqlite.close()
     }
@@ -777,7 +788,7 @@ describe('备份与升级流程（保留/失败/幂等/兼容）', () => {
       ]
       expect(() =>
         runGuardedMigrations(sqlite, { dbFile: file, migrations: broken, now: () => 1_800_000_000_100 })
-      ).toThrow(/migration 27 .*failed/)
+      ).toThrow(new RegExp(`migration ${NEXT_VERSION} .*failed`))
       expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
       expect(tableExists(sqlite, 'migration_guard_partial_marker')).toBe(false)
 
@@ -786,25 +797,25 @@ describe('备份与升级流程（保留/失败/幂等/兼容）', () => {
         migrations: NEXT_LIST,
         now: () => 1_800_000_000_200
       })
-      expect(ok.appliedVersions).toEqual([NEXT_VERSION])
+      expect(ok.appliedVersions).toEqual([27, NEXT_VERSION])
       expect(tableExists(sqlite, 'migration_guard_next_marker')).toBe(true)
     } finally {
       sqlite.close()
     }
   })
 
-  it('重复 migrate 幂等：v26 再跑不报错、不重复写版本', () => {
+  it('重复 migrate 幂等：v26 升级到最新后再次 migrate 不报错、不重复写版本', () => {
     const sqlite = createDbAtVersion(':memory:', 26)
     try {
       expect(() => migrate(sqlite)).not.toThrow()
       expect(() => migrate(sqlite)).not.toThrow()
-      expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
+      expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
     } finally {
       sqlite.close()
     }
   })
 
-  it('openDatabase：v20 文件升级到 v26，自动备份、数据保留；再次打开不重复备份', () => {
+  it('openDatabase：v20 文件升级到最新基线 v27，自动备份、数据保留；再次打开不重复备份', () => {
     const dir = tempDir()
     const file = join(dir, 'brewphase.db')
     const fixture = createDbAtVersion(file, 20)
@@ -818,9 +829,11 @@ describe('备份与升级流程（保留/失败/幂等/兼容）', () => {
 
     const handle = openDatabase(file)
     try {
-      expect(Number(handle.sqlite.pragma('user_version', { simple: true }))).toBe(26)
+      expect(Number(handle.sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
       expect(tableExists(handle.sqlite, 'mcp_write_operations')).toBe(true)
       expect(tableExists(handle.sqlite, 'record_relations')).toBe(true)
+      expect(tableHasColumn(handle.sqlite, 'canvas_nodes', 'is_position_manual')).toBe(true)
+      expect(tableHasColumn(handle.sqlite, 'canvas_journey_placements', 'is_position_manual')).toBe(true)
       expect(
         (handle.sqlite.prepare('select name from canvases where id = ?').get('c1') as { name: string }).name
       ).toBe('旧画布')
@@ -834,7 +847,7 @@ describe('备份与升级流程（保留/失败/幂等/兼容）', () => {
 
     const reopened = openDatabase(file)
     try {
-      expect(Number(reopened.sqlite.pragma('user_version', { simple: true }))).toBe(26)
+      expect(Number(reopened.sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
     } finally {
       reopened.close()
     }
@@ -934,7 +947,7 @@ describe('C3 人工修复与 v26 完整性判定', () => {
     }
   })
 
-  it('分叉库在副本补齐 21–25 DDL 后经探测为 C2，且只执行下一迁移（人工修复闭环）', () => {
+  it('分叉库在副本补齐 21–25 与 27 后经探测为 C2，且只执行下一迁移（人工修复闭环）', () => {
     const dir = tempDir()
     const file = join(dir, 'fork.db')
     const fork = createDbAtVersion(file, 20)
@@ -958,22 +971,23 @@ describe('C3 人工修复与 v26 完整性判定', () => {
         repaired.pragma(`user_version = ${migration.version}`)
         repaired.exec('COMMIT')
       }
-      // record_relations 已由分叉迁移创建，补齐 21–25 后置为基线版本 26
-      repaired.pragma('user_version = 26')
+      // record_relations 已由分叉迁移创建，补齐 21–25 后再补 27（加 manual 列）并置为基线版本 27
+      repaired.exec(migrations[26].sql)
+      repaired.pragma('user_version = 27')
 
       const probe = probeMigrationState(repaired, NEXT_LIST)
       expect(probe.kind).toBe('C2')
       expect(probe.missingMarkers).toEqual([])
       expect(probe.aheadMarkers).toEqual([])
       expect(probe.pendingVersions).toEqual([NEXT_VERSION])
-      expect(() => verifyPostMigrationSchema(repaired, 26)).not.toThrow()
+      expect(() => verifyPostMigrationSchema(repaired, 27)).not.toThrow()
 
       const result = runGuardedMigrations(repaired, {
         dbFile: file,
         migrations: NEXT_LIST,
         now: () => 1_800_000_000_900
       })
-      expect(result.fromVersion).toBe(26)
+      expect(result.fromVersion).toBe(27)
       expect(result.appliedVersions).toEqual([NEXT_VERSION])
       expect(tableExists(repaired, 'migration_guard_next_marker')).toBe(true)
     } finally {
@@ -1038,8 +1052,8 @@ describe('迁移窗口并发边界（BEGIN IMMEDIATE + 锁内复核 + 整批原�
       blocker.exec('ROLLBACK')
     }
     const ok = runGuardedMigrations(sqlite, { dbFile: file, now: () => 1_800_000_000_401 })
-    expect(ok.appliedVersions).toEqual([21, 22, 23, 24, 25, 26])
-    expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
+    expect(ok.appliedVersions).toEqual(migrations.filter((m) => m.version >= 21).map((m) => m.version))
+    expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
     blocker.close()
     sqlite.close()
   })
@@ -1068,8 +1082,8 @@ describe('迁移窗口并发边界（BEGIN IMMEDIATE + 锁内复核 + 整批原�
       expect(tableExists(sqlite, 'record_relations')).toBe(false)
 
       const ok = runGuardedMigrations(sqlite, { dbFile: file, now: () => 1_800_000_000_301 })
-      expect(ok.appliedVersions).toEqual([21, 22, 23, 24, 25, 26])
-      expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
+      expect(ok.appliedVersions).toEqual(migrations.filter((m) => m.version >= 21).map((m) => m.version))
+      expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
     } finally {
       sqlite.close()
     }
@@ -1077,7 +1091,7 @@ describe('迁移窗口并发边界（BEGIN IMMEDIATE + 锁内复核 + 整批原�
 })
 
 describe('历史升级路径（单外层事务 + SAVEPOINT 兼容性）', () => {
-  it('v0 全新库（fresh 路径，无备份）→ v26：1–26 全部在单个写事务内应用', () => {
+  it('v0 全新库（fresh 路径，无备份）→ 最新基线：全部迁移在单个写事务内应用', () => {
     const dir = tempDir()
     const file = join(dir, 'fresh.db')
     const sqlite = new Database(file)
@@ -1086,15 +1100,16 @@ describe('历史升级路径（单外层事务 + SAVEPOINT 兼容性）', () => 
       expect(result.probe.isFresh).toBe(true)
       expect(result.backup).toBeNull()
       expect(result.fromVersion).toBe(0)
-      expect(result.toVersion).toBe(26)
+      expect(result.toVersion).toBe(LATEST_MIGRATION_VERSION)
       expect(result.appliedVersions).toEqual(migrations.map((migration) => migration.version))
-      expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
-      expect(() => verifyPostMigrationSchema(sqlite, 26)).not.toThrow()
+      expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
+      expect(() => verifyPostMigrationSchema(sqlite, LATEST_MIGRATION_VERSION)).not.toThrow()
       expect(sqlite.pragma('integrity_check', { simple: true })).toBe('ok')
       expect(sqlite.pragma('foreign_key_check')).toEqual([])
       expect(probeMigrationState(sqlite).kind).toBe('C2')
       expect(tableExists(sqlite, 'mcp_write_operations')).toBe(true)
       expect(tableExists(sqlite, 'record_relations')).toBe(true)
+      expect(tableHasColumn(sqlite, 'canvas_nodes', 'is_position_manual')).toBe(true)
       expect(readdirSync(dir).filter((name) => name.endsWith('.bak'))).toHaveLength(0)
     } finally {
       sqlite.close()
@@ -1102,7 +1117,7 @@ describe('历史升级路径（单外层事务 + SAVEPOINT 兼容性）', () => 
   })
 
   it.each([1, 10, 19, 20, 25])(
-    'v%i → v26 升级成功、数据保留、完整性与外键检查通过',
+    'v%i → 最新基线 v27 升级成功、数据保留、完整性与外键检查通过',
     (start) => {
       const dir = tempDir()
       const file = join(dir, `v${start}.db`)
@@ -1118,12 +1133,12 @@ describe('历史升级路径（单外层事务 + SAVEPOINT 兼容性）', () => 
           now: () => 1_800_000_001_000 + start
         })
         expect(result.fromVersion).toBe(start)
-        expect(result.toVersion).toBe(26)
+        expect(result.toVersion).toBe(LATEST_MIGRATION_VERSION)
         expect(result.appliedVersions).toEqual(
-          Array.from({ length: 26 - start }, (_, index) => start + 1 + index)
+          Array.from({ length: LATEST_MIGRATION_VERSION - start }, (_, index) => start + 1 + index)
         )
-        expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
-        expect(() => verifyPostMigrationSchema(sqlite, 26)).not.toThrow()
+        expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
+        expect(() => verifyPostMigrationSchema(sqlite, LATEST_MIGRATION_VERSION)).not.toThrow()
         expect(sqlite.pragma('integrity_check', { simple: true })).toBe('ok')
         expect(sqlite.pragma('foreign_key_check')).toEqual([])
         const marker = sqlite
@@ -1139,10 +1154,10 @@ describe('历史升级路径（单外层事务 + SAVEPOINT 兼容性）', () => 
     }
   )
 
-  it('v26 → 当前最新：不重复执行任何迁移、不新建备份、库文件不被改写', () => {
+  it('当前最新 → 再跑：不重复执行任何迁移、不新建备份、库文件不被改写', () => {
     const dir = tempDir()
-    const file = join(dir, 'v26.db')
-    const setup = createDbAtVersion(file, 26)
+    const file = join(dir, 'latest.db')
+    const setup = createDbAtVersion(file, LATEST_MIGRATION_VERSION)
     setup
       .prepare("insert into local_state (key, value) values ('latest-marker', 'ok')")
       .run()
@@ -1151,11 +1166,11 @@ describe('历史升级路径（单外层事务 + SAVEPOINT 兼容性）', () => 
     const sqlite = new Database(file)
     try {
       const result = runGuardedMigrations(sqlite, { dbFile: file, now: () => 1_800_000_001_500 })
-      expect(result.fromVersion).toBe(26)
-      expect(result.toVersion).toBe(26)
+      expect(result.fromVersion).toBe(LATEST_MIGRATION_VERSION)
+      expect(result.toVersion).toBe(LATEST_MIGRATION_VERSION)
       expect(result.appliedVersions).toEqual([])
       expect(result.backup).toBeNull()
-      expect(() => verifyPostMigrationSchema(sqlite, 26)).not.toThrow()
+      expect(() => verifyPostMigrationSchema(sqlite, LATEST_MIGRATION_VERSION)).not.toThrow()
       expect(sqlite.pragma('integrity_check', { simple: true })).toBe('ok')
       expect(sqlite.pragma('foreign_key_check')).toEqual([])
       expect(readdirSync(dir).filter((name) => name.endsWith('.bak'))).toHaveLength(0)
@@ -1212,10 +1227,10 @@ describe('历史升级路径（单外层事务 + SAVEPOINT 兼容性）', () => 
           now: () => 1_800_000_001_700 + start
         })
         expect(ok.appliedVersions).toEqual(
-          Array.from({ length: 26 - start }, (_, index) => start + 1 + index)
+          Array.from({ length: LATEST_MIGRATION_VERSION - start }, (_, index) => start + 1 + index)
         )
-        expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(26)
-        expect(() => verifyPostMigrationSchema(sqlite, 26)).not.toThrow()
+        expect(Number(sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
+        expect(() => verifyPostMigrationSchema(sqlite, LATEST_MIGRATION_VERSION)).not.toThrow()
         expect(sqlite.pragma('integrity_check', { simple: true })).toBe('ok')
         expect(sqlite.pragma('foreign_key_check')).toEqual([])
         expect(probeMigrationState(sqlite).kind).toBe('C2')
@@ -1227,7 +1242,7 @@ describe('历史升级路径（单外层事务 + SAVEPOINT 兼容性）', () => 
 })
 
 describe('foreign_keys=ON 下的历史迁移语义（openDatabase 真实路径）', () => {
-  it('v15（已有 agent_journeys 行）→ v26：Migration 16 的 ADD COLUMN ... REFERENCES 在外键开启下成功', () => {
+  it('v15（已有 agent_journeys 行）→ 最新：Migration 16 的 ADD COLUMN ... REFERENCES 在外键开启下成功', () => {
     const dir = tempDir()
     const file = join(dir, 'v15-with-rows.db')
     const setup = createDbAtVersion(file, 15)
@@ -1243,7 +1258,7 @@ describe('foreign_keys=ON 下的历史迁移语义（openDatabase 真实路径�
     const handle = openDatabase(file)
     try {
       expect(handle.sqlite.pragma('foreign_keys', { simple: true })).toBe(1)
-      expect(Number(handle.sqlite.pragma('user_version', { simple: true }))).toBe(26)
+      expect(Number(handle.sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
       expect(handle.sqlite.pragma('integrity_check', { simple: true })).toBe('ok')
       expect(handle.sqlite.pragma('foreign_key_check')).toEqual([])
       const journey = handle.sqlite
@@ -1257,7 +1272,7 @@ describe('foreign_keys=ON 下的历史迁移语义（openDatabase 真实路径�
     }
   })
 
-  it('v21（mcp_write_operations 已有行）→ v26：Migration 22–24 ADD COLUMN CHECK 对历史行生效且不违反约束', () => {
+  it('v21（mcp_write_operations 已有行）→ 最新：Migration 22–24 ADD COLUMN CHECK 对历史行生效且不违反约束', () => {
     const dir = tempDir()
     const file = join(dir, 'v21-with-rows.db')
     const setup = createDbAtVersion(file, 21)
@@ -1272,7 +1287,7 @@ describe('foreign_keys=ON 下的历史迁移语义（openDatabase 真实路径�
 
     const handle = openDatabase(file)
     try {
-      expect(Number(handle.sqlite.pragma('user_version', { simple: true }))).toBe(26)
+      expect(Number(handle.sqlite.pragma('user_version', { simple: true }))).toBe(LATEST_MIGRATION_VERSION)
       expect(handle.sqlite.pragma('integrity_check', { simple: true })).toBe('ok')
       expect(handle.sqlite.pragma('foreign_key_check')).toEqual([])
       const row = handle.sqlite

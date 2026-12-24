@@ -25,12 +25,21 @@ export const canvasNodeSchema = z.object({
   height: z.number().min(48).max(4_000),
   zIndex: z.number().int().min(-10_000).max(10_000),
   annotation: z.string().max(2_000).default(''),
+  /** 手动布局标记（Migration 27）：repository 始终返回布尔值；旧对象缺省按 false 兼容。 */
+  isPositionManual: z.boolean().optional().default(false),
   createdAt: z.number().int(),
   updatedAt: z.number().int()
 })
 export type CanvasNode = z.infer<typeof canvasNodeSchema>
 
 export const canvasNodeMoveSchema = z.object({
+  id: z.string().uuid(),
+  positionX: z.number().finite(),
+  positionY: z.number().finite()
+})
+
+/** 程序化落位（`addImage` / `addPicked` 搬入视口）：位置写入但 **不** 标为手动。 */
+export const canvasNodePlaceSchema = z.object({
   id: z.string().uuid(),
   positionX: z.number().finite(),
   positionY: z.number().finite()

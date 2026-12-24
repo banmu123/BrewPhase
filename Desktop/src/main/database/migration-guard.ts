@@ -13,15 +13,16 @@ type SqliteDatabase = Database.Database
  * 同号不同义的迁移（19：coffee-logs vs canvas-edges；21：record-relations
  * vs mcp-write-operations）。因此升级前必须做只读 Schema 探测，把数据库分为：
  *
- * - C1：未执行冲突迁移，或 test 线 21–25 合法前缀 —— 备份后允许升级；
- * - C2：正确的 v26 基准 Schema —— 允许执行下一条迁移；
+ * - C1：未执行冲突迁移，或历史合法前缀（≤ baseline-1）—— 备份后允许升级；
+ * - C2：正确的当前基准 Schema（v27）—— 允许执行下一条迁移；
  * - C3：分叉数据库（版本号与结构标记不匹配，例如 v21 有 record_relations
  *   却缺 mcp_write_operations）—— 拒绝自动迁移，零 DDL 零写入；
  * - C4：未知/降级/损坏（版本高于支持上限、核心表缺失、探测失败）—— 拒绝。
  */
 export type MigrationDatabaseClass = 'C1' | 'C2' | 'C3' | 'C4'
 
-export const BASELINE_SCHEMA_VERSION = 26
+/** 当前基线 Schema 版本（Migration 27 加两列 is_position_manual）。 */
+export const BASELINE_SCHEMA_VERSION = 27
 
 export type MigrationProbe = {
   kind: MigrationDatabaseClass
@@ -290,6 +291,16 @@ function buildMarkers(sqlite: SqliteDatabase): SchemaMarker[] {
         hasUniqueIndex('record_relations_pair_type_uidx') &&
         foreignKeyTargets(sqlite, 'record_relations').filter((target) => target === 'records')
           .length >= 2
+    },
+    {
+      id: 'canvas_nodes.is_position_manual (27)',
+      since: 27,
+      isPresent: () => hasColumns('canvas_nodes', ['is_position_manual'])
+    },
+    {
+      id: 'canvas_journey_placements.is_position_manual (27)',
+      since: 27,
+      isPresent: () => hasColumns('canvas_journey_placements', ['is_position_manual'])
     }
   ]
 }

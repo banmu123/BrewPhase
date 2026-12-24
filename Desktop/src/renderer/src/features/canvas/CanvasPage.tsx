@@ -904,7 +904,8 @@ export function CanvasPage() {
       })
       const center = screenToWorld({ x: size.width / 2, y: size.height / 2 }, viewport)
       const node = await withSave(() => api.canvas.addNode(active.id, created.id))
-      await api.canvas.moveNode(node.id, center.x - node.width / 2, center.y - node.height / 2)
+      // 程序化落位（搬入视野）：写坐标但不标 manual，避免把自动落位当作用户拖动。
+      await api.canvas.placeNode(node.id, center.x - node.width / 2, center.y - node.height / 2)
       await loadContent(active.id, true)
     } catch {
       await loadContent(active.id, true) // 任一步失败：以数据库为准恢复
@@ -947,7 +948,7 @@ export function CanvasPage() {
             startX: Math.round(viewLeft),
             startY: Math.round(viewTop)
           })
-          await api.canvas.moveNode(node.id, origin.x, origin.y)
+          await api.canvas.placeNode(node.id, origin.x, origin.y)
           finalX = origin.x
           finalY = origin.y
         }
@@ -1423,7 +1424,11 @@ export function CanvasPage() {
                       liveDrag.set(node.id, x, y)
                     }}
                     onMoved={async (positionX, positionY) => {
-                      const previous = { x: node.positionX, y: node.positionY }
+                      const previous = {
+                        x: node.positionX,
+                        y: node.positionY,
+                        manual: node.isPositionManual
+                      }
                       const seq = (dragSeq.current.get(node.id) ?? 0) + 1
                       dragSeq.current.set(node.id, seq)
                       activeDrags.current.delete(node.id)
@@ -1431,7 +1436,11 @@ export function CanvasPage() {
                       // edges 层同一帧只渲染一次最终几何，不闪回旧值
                       liveDrag.clear(node.id)
                       setNodes((current) =>
-                        current.map((item) => (item.id === node.id ? { ...item, positionX, positionY } : item))
+                        current.map((item) =>
+                          item.id === node.id
+                            ? { ...item, positionX, positionY, isPositionManual: true }
+                            : item
+                        )
                       )
                       try {
                         await withSave(() => api.canvas.moveNode(node.id, positionX, positionY))
@@ -1444,7 +1453,14 @@ export function CanvasPage() {
                         if (isLatest && !stillDragging) {
                           setNodes((current) =>
                             current.map((item) =>
-                              item.id === node.id ? { ...item, positionX: previous.x, positionY: previous.y } : item
+                              item.id === node.id
+                                ? {
+                                    ...item,
+                                    positionX: previous.x,
+                                    positionY: previous.y,
+                                    isPositionManual: previous.manual
+                                  }
+                                : item
                             )
                           )
                         }
@@ -1552,19 +1568,33 @@ export function CanvasPage() {
                     onGroupMoved={async (positionX, positionY) => {
                       const previous = {
                         x: journey.placement.position_x,
-                        y: journey.placement.position_y
+                        y: journey.placement.position_y,
+                        manual: journey.placement.is_position_manual,
+                        nodes: journey.nodes.map((node) => ({
+                          eventId: node.event_id,
+                          x: node.position_x,
+                          y: node.position_y,
+                          manual: node.is_position_manual
+                        }))
                       }
-                      // 乐观更新：整组（分组行 + 事件行）一起平移
+                      // 乐观更新：整组（分组行 + 事件行）一起平移，并同步 manual=1
+                      // （用户手动拖动整组 → 分组与全部事件都固定）。
                       setJourneys((current) =>
                         current.map((item) =>
                           item.placement.id === journey.placement.id
                             ? {
                                 ...item,
-                                placement: { ...item.placement, position_x: positionX, position_y: positionY },
+                                placement: {
+                                  ...item.placement,
+                                  position_x: positionX,
+                                  position_y: positionY,
+                                  is_position_manual: true
+                                },
                                 nodes: item.nodes.map((node) => ({
                                   ...node,
                                   position_x: node.position_x + (positionX - previous.x),
-                                  position_y: node.position_y + (positionY - previous.y)
+                                  position_y: node.position_y + (positionY - previous.y),
+                                  is_position_manual: true
                                 }))
                               }
                             : item
@@ -1580,7 +1610,7 @@ export function CanvasPage() {
                           )
                         )
                       } catch {
-                        // 失败回滚到拖动前的位置
+                        // 失败回滚到拖动前的位置与 manual 标记
                         setJourneys((current) =>
                           current.map((item) =>
                             item.placement.id === journey.placement.id
@@ -1589,13 +1619,22 @@ export function CanvasPage() {
                                   placement: {
                                     ...item.placement,
                                     position_x: previous.x,
-                                    position_y: previous.y
+                                    position_y: previous.y,
+                                    is_position_manual: previous.manual
                                   },
-                                  nodes: item.nodes.map((node) => ({
-                                    ...node,
-                                    position_x: node.position_x - (positionX - previous.x),
-                                    position_y: node.position_y - (positionY - previous.y)
-                                  }))
+                                  nodes: item.nodes.map((node) => {
+                                    const prev = previous.nodes.find(
+                                      (entry) => entry.eventId === node.event_id
+                                    )
+                                    return prev
+                                      ? {
+                                          ...node,
+                                          position_x: prev.x,
+                                          position_y: prev.y,
+                                          is_position_manual: prev.manual
+                                        }
+                                      : node
+                                  })
                                 }
                               : item
                           )
@@ -1605,8 +1644,9 @@ export function CanvasPage() {
                     onEventMoved={async (eventId, positionX, positionY) => {
                       const target = journey.nodes.find((node) => node.event_id === eventId)
                       const previous = target
-                        ? { x: target.position_x, y: target.position_y }
-                        : { x: positionX, y: positionY }
+                        ? { x: target.position_x, y: target.position_y, manual: target.is_position_manual }
+                        : { x: positionX, y: positionY, manual: false }
+                      // 用户单独拖动事件：只把该事件行标 manual=1，分组行不变。
                       setJourneys((current) =>
                         current.map((item) =>
                           item.placement.journey_id === journey.placement.journey_id
@@ -1614,7 +1654,12 @@ export function CanvasPage() {
                                 ...item,
                                 nodes: item.nodes.map((node) =>
                                   node.event_id === eventId
-                                    ? { ...node, position_x: positionX, position_y: positionY }
+                                    ? {
+                                        ...node,
+                                        position_x: positionX,
+                                        position_y: positionY,
+                                        is_position_manual: true
+                                      }
                                     : node
                                 )
                               }
@@ -1633,7 +1678,12 @@ export function CanvasPage() {
                                   ...item,
                                   nodes: item.nodes.map((node) =>
                                     node.event_id === eventId
-                                      ? { ...node, position_x: previous.x, position_y: previous.y }
+                                      ? {
+                                          ...node,
+                                          position_x: previous.x,
+                                          position_y: previous.y,
+                                          is_position_manual: previous.manual
+                                        }
                                       : node
                                   )
                                 }

@@ -263,6 +263,8 @@ export const canvasNodes = sqliteTable(
     height: real('height').notNull().default(180),
     zIndex: integer('z_index').notNull().default(0),
     annotation: text('annotation').notNull().default(''),
+    /** 手动布局标记（Migration 27）：用户显式拖动写 1；自动布局/程序化落位写 0。 */
+    isPositionManual: integer('is_position_manual', { mode: 'boolean' }).notNull().default(false),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull()
   },
@@ -1025,6 +1027,8 @@ export const canvasJourneyPlacements = sqliteTable(
     height: real('height').notNull().default(140),
     zIndex: integer('z_index').notNull().default(0),
     collapsed: integer('collapsed', { mode: 'boolean' }).notNull().default(false),
+    /** 手动布局标记（Migration 27）：分组=整组拖动过；事件=该事件单独拖动过。 */
+    isPositionManual: integer('is_position_manual', { mode: 'boolean' }).notNull().default(false),
     updatedAt: integer('updated_at').notNull()
   },
   (table) => [

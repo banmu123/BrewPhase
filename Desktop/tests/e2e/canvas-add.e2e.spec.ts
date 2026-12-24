@@ -115,15 +115,16 @@ function countNodes(dbPath: string): Array<{
   position_y: number
   width: number
   height: number
+  is_position_manual: number
 }> {
   const db = new Database(dbPath, { readonly: true })
   const rows = db
     .prepare(
-      `select n.record_id, r.title, n.position_x, n.position_y, n.width, n.height
+      `select n.record_id, r.title, n.position_x, n.position_y, n.width, n.height, n.is_position_manual
        from canvas_nodes n join records r on r.id = n.record_id
        order by n.created_at`
     )
-    .all() as Array<{ record_id: string; title: string; position_x: number; position_y: number; width: number; height: number }>
+    .all() as Array<{ record_id: string; title: string; position_x: number; position_y: number; width: number; height: number; is_position_manual: number }>
   db.close()
   return rows
 }
@@ -286,6 +287,8 @@ test('画布：Gallery 导航、多选批量、拖动、双击打开、画布备
   await page.waitForTimeout(800)
   const nodes = countNodes(fixture.dbPath)
   expect(nodes.length).toBe(3)
+  // 程序化落位（addPicked 搬入视野）不得把节点标成手动固定
+  expect(nodes.every((row) => row.is_position_manual === 0)).toBe(true)
 
   // 4) 关闭 Picker；装窗后由内容包围盒推算节点 1 的屏幕中心（与 CanvasPage 公式一致）
   await page.locator('.picker-panel').getByRole('button', { name: '关闭面板' }).click()
@@ -311,6 +314,8 @@ test('画布：Gallery 导航、多选批量、拖动、双击打开、画布备
   expect((annotated as { n: number }).n).toBeGreaterThanOrEqual(1)
   // 源记录的 note 不被画布备注污染
   expect(sourceNote.note).toBe('这是文字正文，用于卡片预览。')
+  // 非位置字段（annotation）更新不改变 manual
+  expect(countNodes(fixture.dbPath).every((row) => row.is_position_manual === 0)).toBe(true)
 
   // 6) 透明命中层回归：拖动节点 1（中心），落库位置变化
   await page.mouse.move(center.x, center.y)
@@ -319,11 +324,14 @@ test('画布：Gallery 导航、多选批量、拖动、双击打开、画布备
   await page.mouse.up()
   await page.waitForTimeout(600)
   const afterDrag = countNodes(fixture.dbPath)
-  const moved = afterDrag.some((row, index) => {
+  const movedIndex = afterDrag.findIndex((row, index) => {
     const before = nodes[index]
     return Math.abs(row.position_x - before.position_x) > 5 || Math.abs(row.position_y - before.position_y) > 5
   })
-  expect(moved).toBe(true)
+  expect(movedIndex).toBeGreaterThanOrEqual(0)
+  // 用户手动拖动：被拖节点 manual=1，未拖节点保持 0
+  expect(afterDrag[movedIndex].is_position_manual).toBe(1)
+  expect(afterDrag.filter((row, index) => index !== movedIndex).every((row) => row.is_position_manual === 0)).toBe(true)
 
   // 7) 双击拖后的节点 1 → 跨页打开原记录（切到 Records 并选中）
   center = nodeScreenCenter(afterDrag, await page.locator('.canvas-wrap').boundingBox(), 0)

@@ -561,6 +561,8 @@ export const canvasJourneyPlacementSchema = z.object({
   height: z.number(),
   z_index: z.number().int(),
   collapsed: z.boolean(),
+  /** 手动布局标记（Migration 27）：分组=整组拖动过；事件=该事件单独拖动过。 */
+  is_position_manual: z.boolean().optional().default(false),
   updated_at: z.number().int()
 })
 export type CanvasJourneyPlacement = z.infer<typeof canvasJourneyPlacementSchema>

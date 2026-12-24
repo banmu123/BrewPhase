@@ -222,6 +222,27 @@ function readRow(sqlite: Database, table: string, id: string): Row | undefined {
   return sqlite.prepare(`select * from ${table} where id = ?`).get(id) as Row | undefined
 }
 
+/**
+ * 远端 `canvasNode` payload 的坐标是否改变了当前行（§18 iOS Manual State Decision）。
+ *
+ * 仅比较 payload 实际提供且数值合法的 `position_x` / `position_y`：
+ * - 任一坐标与当前行不同 → 视为「手机侧调整了位置」，接受覆盖时写 `is_position_manual=1`；
+ * - 仅 `annotation` / `width` / `height` / `zIndex` 等非位置字段变化 → 返回 false，
+ *   接收方保留当前 manual 值（不因改备注或尺寸误标/误清固定）。
+ */
+export function canvasNodePositionChanged(
+  existing: Record<string, unknown>,
+  columns: Record<string, unknown>
+): boolean {
+  const differs = (column: 'position_x' | 'position_y'): boolean => {
+    if (!(column in columns)) return false
+    const next = columns[column]
+    if (next === null || next === undefined) return false
+    return Number(existing[column]) !== Number(next)
+  }
+  return differs('position_x') || differs('position_y')
+}
+
 function readLink(
   sqlite: Database,
   recordId: string,
@@ -491,6 +512,7 @@ function applyUpsert(
 ): void {
   let targetId = upsert.id
   let existing = readRow(sqlite, table, targetId)
+  const columns = toColumns(upsert.payload)
 
   // CoffeeLog 的名称是唯一必填字段：远端 payload 空白时明确 failed，
   // 不能把一条无名记录写进库（错误留给 iOS 修正后重推）。
@@ -506,13 +528,16 @@ function applyUpsert(
   // 命中既有规则后**必须走同一套冲突检测**（直接覆盖会把基线记到 iOS
   // UUID 上，基线与行错位，冲突检测从此失效）。
   if (!existing && entityType === 'phaseRule') {
-    const matched = phaseRuleIdByRoastLevel(sqlite, toColumns(upsert.payload))
+    const matched = phaseRuleIdByRoastLevel(sqlite, columns)
     if (matched) targetId = matched
     existing = matched ? readRow(sqlite, table, matched) : undefined
   }
 
   if (!existing) {
-    insertRow(sqlite, table, targetId, toColumns(upsert.payload))
+    // 新建 canvasNode：产品保守默认 manual=1（§18，非技术检测）——手机首次同步的
+    // 位置视为用户所有，避免被桌面自动整理覆盖。显式写列而非依赖 DB 默认值。
+    const insertColumns = entityType === 'canvasNode' ? { ...columns, is_position_manual: 1 } : columns
+    insertRow(sqlite, table, targetId, insertColumns)
     setBaseline(sqlite, entityType, targetId, upsert.fingerprint)
     logChange(sqlite, entityType, targetId, 'upsert', sourceDeviceId)
     mark({ entityType, id: upsert.id, status: 'applied' })
@@ -543,10 +568,15 @@ function applyUpsert(
 
   if (baseline && baseline.fingerprint === localFp) {
     // 桌面端没改过：iOS 是该实体的唯一事实来源。
+    // canvasNode 仅在坐标发生变化时写 manual=1；仅 annotation/尺寸等变化保留原值。
+    const updateColumns =
+      entityType === 'canvasNode' && canvasNodePositionChanged(existing, columns)
+        ? { ...columns, is_position_manual: 1 }
+        : columns
     if (entityType === 'phaseRule') {
-      updateRow(sqlite, 'phase_rules', targetId, toColumns(upsert.payload))
+      updateRow(sqlite, 'phase_rules', targetId, updateColumns)
     } else {
-      updateRow(sqlite, table, targetId, toColumns(upsert.payload))
+      updateRow(sqlite, table, targetId, updateColumns)
     }
     if (entityType === 'record') reconcileRecordMetadata(sqlite, targetId)
     setBaseline(sqlite, entityType, targetId, upsert.fingerprint)

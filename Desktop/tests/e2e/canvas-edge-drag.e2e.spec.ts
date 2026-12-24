@@ -290,11 +290,14 @@ async function patchMoveNode(app: ElectronApplication, mode: 'count' | 'fail'): 
   }
 }
 
-function nodeRow(dbPath: string, nodeId: string): { position_x: number; position_y: number } {
+function nodeRow(
+  dbPath: string,
+  nodeId: string
+): { position_x: number; position_y: number; is_position_manual: number } {
   const db = new Database(dbPath, { readonly: true })
   const row = db
-    .prepare('select position_x, position_y from canvas_nodes where id = ?')
-    .get(nodeId) as { position_x: number; position_y: number }
+    .prepare('select position_x, position_y, is_position_manual from canvas_nodes where id = ?')
+    .get(nodeId) as { position_x: number; position_y: number; is_position_manual: number }
   db.close()
   return row
 }
@@ -362,6 +365,8 @@ test('单边：拖动中线实时跟随，dragend 一次保存，重开一致', 
   await expectPainted(page, edges, curvePoint(from0, to0, NEAR_T))
   await shot(page, 'before.png')
 
+  // 种子节点默认 manual=0；用户拖拽结束后必须变 1
+  expect(nodeRow(fixture.dbPath, na.nodeId).is_position_manual).toBe(0)
   const patch = await patchMoveNode(app, 'count')
   const scale = (await readViewport(page)).scale
   // 向远离乙节点的方向拖：拖动中曲线完全离开卡片遮挡，截图能直接看到跟随
@@ -386,6 +391,7 @@ test('单边：拖动中线实时跟随，dragend 一次保存，重开一致', 
   await shot(page, 'after.png')
 
   const row = nodeRow(fixture.dbPath, na.nodeId)
+  expect(row.is_position_manual).toBe(1)
   if (Math.abs(row.position_x - targetWorld.x) > 2 || Math.abs(row.position_y - targetWorld.y) > 2) {
     throw new Error(
       `save did not persist: moveError=${await patch.lastError()}, row=${JSON.stringify(row)}, target=${JSON.stringify(targetWorld)}`
@@ -501,6 +507,8 @@ test('保存失败：节点与关联线一起恢复原位', async () => {
   const row = nodeRow(fixture.dbPath, na.nodeId)
   expect(row.position_x).toBeCloseTo(na.x, 0)
   expect(row.position_y).toBeCloseTo(na.y, 0)
+  // 保存失败整事务回滚：坐标与 manual 都保持原值（0）
+  expect(row.is_position_manual).toBe(0)
   await expectPainted(page, edges, curvePoint(from0, to0, NEAR_T))
   await expectCleared(page, edges, curvePoint(liveFrom, to0, NEAR_T))
   await shot(page, 'fail-restore.png')

@@ -1,7 +1,13 @@
 import { z } from 'zod'
 import { beanDraftSchema, brewDraftSchema, coffeeLogDraftSchema } from '../entities/coffee'
 import { recordDraftSchema, recordQuerySchema } from '../entities/records'
-import { canvasNodeMoveSchema, canvasNodeResizeSchema, canvasNoteSchema, canvasStrokeSchema } from '../entities/canvas'
+import {
+  canvasNodeMoveSchema,
+  canvasNodePlaceSchema,
+  canvasNodeResizeSchema,
+  canvasNoteSchema,
+  canvasStrokeSchema
+} from '../entities/canvas'
 import { mcpClientCreateInputSchema, mcpScopeSchema } from '../mcp'
 import { aiAskInputSchema, aiProviderSchema } from '../ai-chat'
 import { roundtableAIAskInputSchema, roundtableAIDescribeInputSchema } from '../roundtable-ai'
@@ -124,7 +130,10 @@ export const IPC = {
   canvasEdgeCreate: 'canvas:edge:create',
   canvasEdgeRemove: 'canvas:edge:remove',
   canvasNodeAdd: 'canvas:node:add',
+  /** 用户拖拽提交（写 manual=1）。 */
   canvasNodeMove: 'canvas:node:move',
+  /** 程序化落位（新建搬入视野，写 manual=0，不误标手动）。 */
+  canvasNodePlace: 'canvas:node:place',
   canvasNodeResize: 'canvas:node:resize',
   canvasNodeAnnotate: 'canvas:node:annotate',
   canvasNodeRemove: 'canvas:node:remove',
@@ -402,6 +411,7 @@ export const ipcRequestSchemas = {
   }),
   [IPC.canvasNodeAdd]: z.object({ canvasId: z.string().uuid(), recordId: z.string().uuid() }),
   [IPC.canvasNodeMove]: canvasNodeMoveSchema,
+  [IPC.canvasNodePlace]: canvasNodePlaceSchema,
   [IPC.canvasNodeResize]: canvasNodeResizeSchema,
   [IPC.canvasNodeAnnotate]: z.object({ id: z.string().uuid(), annotation: z.string().max(2_000) }),
   [IPC.canvasNodeRemove]: z.object({ id: z.string().uuid() }),

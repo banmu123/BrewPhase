@@ -1088,6 +1088,18 @@ create unique index if not exists record_relations_pair_type_uidx
   on record_relations (source_record_id, target_record_id, relationship_type);
 `
 
+/**
+ * 手动布局标记（Phase 3 Batch 1 / C3）：`is_position_manual`。
+ *
+ * - `canvas_nodes` 与 `canvas_journey_placements` 各加一列，历史行默认 0
+ *   （视为可被自动布局管理；用户显式拖动才写 1）；
+ * - 纯 DDL、无数据迁移；与同步指纹/协议无关（iOS 快照不包含该列）。
+ */
+const CANVAS_MANUAL_PINS_SQL = `
+alter table canvas_nodes add column is_position_manual integer not null default 0;
+alter table canvas_journey_placements add column is_position_manual integer not null default 0;
+`
+
 export const migrations: Migration[] = [
   { version: 1, name: 'init', sql: INIT_SQL },
   { version: 2, name: 'sync-align-ios', sql: SYNC_ALIGN_SQL },
@@ -1126,7 +1138,8 @@ export const migrations: Migration[] = [
     name: 'mcp-ack-outbox',
     sql: ACK_OUTBOX_SQL
   },
-  { version: 26, name: 'record-relations', sql: RECORD_RELATIONS_SQL }
+  { version: 26, name: 'record-relations', sql: RECORD_RELATIONS_SQL },
+  { version: 27, name: 'canvas-manual-pins', sql: CANVAS_MANUAL_PINS_SQL }
 ]
 
 export const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1]?.version ?? 0

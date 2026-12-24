@@ -197,7 +197,7 @@ describe('画布节点', () => {
     const nodeA = canvasRepo.addNode(handle.db, handle.deviceId, canvas.id, a.id)
     const nodeB = canvasRepo.addNode(handle.db, handle.deviceId, canvas.id, b.id)
 
-    canvasRepo.moveNode(handle.db, handle.deviceId, nodeA.id, 321.5, -45.25)
+    canvasRepo.moveNode(handle.db, handle.deviceId, nodeA.id, 321.5, -45.25, true)
 
     const nodes = canvasRepo.listNodes(handle.db, canvas.id)
     expect(nodes.find((node) => node.id === nodeA.id)?.positionX).toBe(321.5)
@@ -243,7 +243,7 @@ describe('磁盘持久化', () => {
     const canvas = canvasRepo.createCanvas(handle.db, handle.deviceId, '持久化')
     const record = recordsRepo.createRecord(handle.db, handle.deviceId, recordDraft({ title: '留下的卡片' }))
     const node = canvasRepo.addNode(handle.db, handle.deviceId, canvas.id, record.id)
-    canvasRepo.moveNode(handle.db, handle.deviceId, node.id, 613.5, -128.25)
+    canvasRepo.moveNode(handle.db, handle.deviceId, node.id, 613.5, -128.25, true)
 
     const file = handle.sqlite.name
     const deviceId = handle.deviceId

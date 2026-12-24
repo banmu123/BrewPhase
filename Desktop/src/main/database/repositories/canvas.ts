@@ -127,6 +127,7 @@ export function addNode(db: Db, deviceId: string, canvasId: string, recordId: st
         height: size.height,
         zIndex: (maxZ ?? 0) + 1,
         annotation: '',
+        isPositionManual: false,
         createdAt: at,
         updatedAt: at
       })
@@ -139,8 +140,24 @@ export function addNode(db: Db, deviceId: string, canvasId: string, recordId: st
   return toNode(db.select().from(canvasNodes).where(eq(canvasNodes.id, id)).get()!)
 }
 
-/** 拖动结束才调用：一次拖动只写一次库，过程中只改渲染层的内存状态。 */
-export function moveNode(db: Db, deviceId: string, id: string, positionX: number, positionY: number): void {
+/**
+ * 写单节点位置。
+ *
+ * `manual` 必须由调用方显式指定（Phase 3 Batch 1）：
+ * - 用户拖拽（`canvas:node:move`）→ `true`（坐标与 `is_position_manual=1` 同事务写入）；
+ * - 程序化落位（`canvas:node:place`：addImage / addPicked 搬入视口）→ `false`，
+ *   只改坐标并保持 `is_position_manual=0`，不把自动落位误标为手动。
+ *
+ * 拖动结束才调用：一次拖动只写一次库，过程中只改渲染层的内存状态。
+ */
+export function moveNode(
+  db: Db,
+  deviceId: string,
+  id: string,
+  positionX: number,
+  positionY: number,
+  manual: boolean
+): void {
   if (!Number.isFinite(positionX) || !Number.isFinite(positionY)) throw new Error('invalid position')
   const node = db.select().from(canvasNodes).where(eq(canvasNodes.id, id)).get()
   if (!node) return
@@ -150,7 +167,7 @@ export function moveNode(db: Db, deviceId: string, id: string, positionX: number
     const scoped = tx as unknown as Db
     scoped
       .update(canvasNodes)
-      .set({ positionX, positionY, updatedAt: at })
+      .set({ positionX, positionY, isPositionManual: manual, updatedAt: at })
       .where(eq(canvasNodes.id, id))
       .run()
     touchCanvas(scoped, node.canvasId, at)
@@ -226,7 +243,13 @@ export function moveNodes(
     for (const update of updates) {
       const result = scoped
         .update(canvasNodes)
-        .set({ positionX: update.positionX, positionY: update.positionY, updatedAt: at })
+        .set({
+          positionX: update.positionX,
+          positionY: update.positionY,
+          // 程序化布局（MCP arrange / 自动整理）永不把节点标成手动固定。
+          isPositionManual: false,
+          updatedAt: at
+        })
         .where(
           and(
             eq(canvasNodes.id, update.id),
@@ -312,6 +335,7 @@ function toNode(row: NodeRow): CanvasNode {
     height: row.height,
     zIndex: row.zIndex,
     annotation: row.annotation,
+    isPositionManual: row.isPositionManual,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt
   }

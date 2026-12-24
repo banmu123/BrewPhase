@@ -29,6 +29,8 @@ export type JourneyPlacement = {
   height: number
   zIndex: number
   collapsed: boolean
+  /** 手动布局标记：分组=整组拖动过；事件=该事件单独拖动过（Migration 27）。 */
+  isPositionManual: boolean
   updatedAt: number
 }
 
@@ -46,8 +48,20 @@ function toPlacement(row: Row): JourneyPlacement {
     height: row.height,
     zIndex: row.zIndex,
     collapsed: row.collapsed,
+    isPositionManual: row.isPositionManual,
     updatedAt: row.updatedAt
   }
+}
+
+/**
+ * 组级自动移动准入（§19 派生谓词）：分组行与组内全部事件行都未被手动固定。
+ * 手动整组拖动不受此限；它会把分组与全部事件一起标为 manual=1。
+ */
+export function isJourneyGroupAutoMovable(
+  group: Pick<JourneyPlacement, 'isPositionManual'>,
+  events: ReadonlyArray<Pick<JourneyPlacement, 'isPositionManual'>>
+): boolean {
+  return !group.isPositionManual && events.every((event) => !event.isPositionManual)
 }
 
 /** 某块画布上的全部 Journey 摆位（分组行在前，事件行按 sequence 排在后由调用方拼）。 */
@@ -141,6 +155,7 @@ export function placeJourney(
           height: input.group.height,
           zIndex: 0,
           collapsed: false,
+          isPositionManual: false,
           updatedAt: input.now
         })
         .run()
@@ -160,6 +175,7 @@ export function placeJourney(
           height: node.height,
           zIndex: 0,
           collapsed: false,
+          isPositionManual: false,
           updatedAt: input.now
         })
         .run()
@@ -169,7 +185,14 @@ export function placeJourney(
   return { created: existing === null }
 }
 
-/** 挪动分组：只改分组行的绝对位置，组内事件行一并平移（保持相对关系）。 */
+/**
+ * 挪动分组：只改分组行的绝对位置，组内事件行一并平移（保持相对关系）。
+ *
+ * `manual` 由调用方显式指定：
+ * - `true`（用户手动拖动整组）：分组行与**全部**事件行写 `is_position_manual=1`；
+ * - `false`（自动移动）：仅当 `isJourneyGroupAutoMovable` 为真时允许，否则抛错；
+ *   所有行的 manual 保持 0。
+ */
 export function moveJourneyGroup(
   db: Db,
   input: {
@@ -178,10 +201,17 @@ export function moveJourneyGroup(
     positionX: number
     positionY: number
     now: number
+    manual: boolean
   }
 ): JourneyPlacement | null {
   const group = getGroupPlacement(db, input.canvasId, input.journeyId)
   if (!group) return null
+  if (!input.manual) {
+    const events = listEventPlacements(db, input.canvasId, input.journeyId)
+    if (!isJourneyGroupAutoMovable(group, events)) {
+      throw new Error('journey group is pinned; automatic move is not allowed')
+    }
+  }
   const deltaX = input.positionX - group.positionX
   const deltaY = input.positionY - group.positionY
 
@@ -189,7 +219,12 @@ export function moveJourneyGroup(
     const scoped = tx as unknown as Db
     scoped
       .update(canvasJourneyPlacements)
-      .set({ positionX: input.positionX, positionY: input.positionY, updatedAt: input.now })
+      .set({
+        positionX: input.positionX,
+        positionY: input.positionY,
+        isPositionManual: input.manual,
+        updatedAt: input.now
+      })
       .where(
         and(
           eq(canvasJourneyPlacements.canvasId, input.canvasId),
@@ -198,12 +233,13 @@ export function moveJourneyGroup(
         )
       )
       .run()
-    if (deltaX !== 0 || deltaY !== 0) {
+    if (deltaX !== 0 || deltaY !== 0 || input.manual) {
       scoped
         .update(canvasJourneyPlacements)
         .set({
           positionX: sql`${canvasJourneyPlacements.positionX} + ${deltaX}`,
           positionY: sql`${canvasJourneyPlacements.positionY} + ${deltaY}`,
+          isPositionManual: input.manual,
           updatedAt: input.now
         })
         .where(
@@ -220,7 +256,15 @@ export function moveJourneyGroup(
   return getGroupPlacement(db, input.canvasId, input.journeyId)
 }
 
-/** 挪动单个事件节点：只写这一行，**绝不碰** sequence 或业务 Edge。 */
+/**
+ * 挪动单个事件节点：只写这一行，**绝不碰** sequence、业务 Edge 或分组行。
+ *
+ * `manual` 由调用方显式指定：
+ * - `true`（用户手动拖动事件）：本事件行写 `is_position_manual=1`，分组行不变；
+ * - `false`（组内自动整理/tidy）：仅当本事件行 manual=0 时允许（分组已固定也允许），
+ *   已固定事件抛错、绝不被自动整理覆盖。
+ * 无论哪种模式都包在单事务内。
+ */
 export function moveJourneyEvent(
   db: Db,
   input: {
@@ -229,29 +273,43 @@ export function moveJourneyEvent(
     positionX: number
     positionY: number
     now: number
+    manual: boolean
   }
 ): JourneyPlacement | null {
-  const row = db
-    .select()
-    .from(canvasJourneyPlacements)
-    .where(
-      and(
-        eq(canvasJourneyPlacements.canvasId, input.canvasId),
-        eq(canvasJourneyPlacements.eventId, input.eventId)
+  const result = db.transaction((tx) => {
+    const scoped = tx as unknown as Db
+    const row = scoped
+      .select()
+      .from(canvasJourneyPlacements)
+      .where(
+        and(
+          eq(canvasJourneyPlacements.canvasId, input.canvasId),
+          eq(canvasJourneyPlacements.eventId, input.eventId)
+        )
       )
-    )
-    .get()
-  if (!row) return null
-  db.update(canvasJourneyPlacements)
-    .set({ positionX: input.positionX, positionY: input.positionY, updatedAt: input.now })
-    .where(eq(canvasJourneyPlacements.id, row.id))
-    .run()
-  const updated = db
-    .select()
-    .from(canvasJourneyPlacements)
-    .where(eq(canvasJourneyPlacements.id, row.id))
-    .get()
-  return updated ? toPlacement(updated) : null
+      .get()
+    if (!row) return null
+    if (!input.manual && row.isPositionManual) {
+      throw new Error('journey event is pinned; automatic move is not allowed')
+    }
+    scoped
+      .update(canvasJourneyPlacements)
+      .set({
+        positionX: input.positionX,
+        positionY: input.positionY,
+        isPositionManual: input.manual,
+        updatedAt: input.now
+      })
+      .where(eq(canvasJourneyPlacements.id, row.id))
+      .run()
+    const updated = scoped
+      .select()
+      .from(canvasJourneyPlacements)
+      .where(eq(canvasJourneyPlacements.id, row.id))
+      .get()
+    return updated ? toPlacement(updated) : null
+  })
+  return result
 }
 
 /** 折叠 / 展开整组：只改分组行，事件行位置不动。 */

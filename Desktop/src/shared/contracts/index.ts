@@ -331,6 +331,8 @@ export interface RendererApi {
     removeEdge: (canvasId: string, fromNodeId: string, toNodeId: string) => Promise<{ removed: boolean }>
     addNode: (canvasId: string, recordId: string) => Promise<CanvasNode>
     moveNode: (id: string, positionX: number, positionY: number) => Promise<void>
+    /** 程序化落位（非用户拖动）：写入坐标但不标 manual。 */
+    placeNode: (id: string, positionX: number, positionY: number) => Promise<void>
     resizeNode: (id: string, width: number, height: number) => Promise<void>
     annotateNode: (id: string, annotation: string) => Promise<void>
     removeNode: (id: string) => Promise<void>

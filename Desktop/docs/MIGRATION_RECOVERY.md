@@ -6,8 +6,8 @@
 
 | 类别 | 含义 | 行为 |
 |---|---|---|
-| C1 | 未执行冲突迁移（v ≤ 20，或 test 线 21–25 合法前缀且 Schema 标记一致） | 通过只读探测后，备份成功才自动升级 |
-| C2 | 正确的 v26 基准 Schema（18–26 表/列/索引/唯一索引/外键标记齐全） | 只执行后续迁移（当前无待执行版本；将来为 v27） |
+| C1 | 未执行冲突迁移（v ≤ 26，或 test 线 21–26 合法前缀且 Schema 标记一致） | 通过只读探测后，备份成功才自动升级 |
+| C2 | 正确的 v27 基准 Schema（18–27 表/列/索引/唯一索引/外键标记齐全） | 只执行后续迁移（当前无待执行版本；将来为 v28） |
 | C3 | 分叉库（版本号与结构标记不匹配，例如 v21 但含 `record_relations` 且缺 `mcp_write_operations`） | 拒绝启动，零 DDL / 零写入 |
 | C4 | 未知 / 降级 / 损坏（版本高于支持上限、核心表缺失、`user_version=0` 但有表、探测失败） | 拒绝启动，零 DDL / 零写入 |
 
@@ -100,7 +100,7 @@ sqlite3 "$DATA_DIR/brewphase.db" "PRAGMA user_version;"
 
 ## 5. 版本兼容与「恢复后首次启动」会做什么
 
-- 恢复的是**旧版本数据库结构**（例如 `pre-v20` → `user_version=20`）。必须用**支持该版本升级路径**的当前 BrewPhase Desktop 启动：新版启动时会自动执行「只读探测 → 备份 → 迁移 → 校验」，把 v20 升到 v26（或仅执行后续缺失迁移）。
+- 恢复的是**旧版本数据库结构**（例如 `pre-v20` → `user_version=20`）。必须用**支持该版本升级路径**的当前 BrewPhase Desktop 启动：新版启动时会自动执行「只读探测 → 备份 → 迁移 → 校验」，把 v20 升到 v27（或仅执行后续缺失迁移）。
 - **不要手工改 `user_version` 来跳过迁移**：错误版本号会把库变成 C3（拒绝）或 C4（拒绝）。
 - 若恢复出的 `user_version` 高于当前应用支持上限（C4），改用匹配的新版本应用，或改恢复更旧的备份。
 - 恢复数据库文件与「重启应用后自动迁移」是两件事：恢复只是把旧状态放回原位；下一次应用启动才会重新探测、自动备份并迁移。
@@ -120,8 +120,9 @@ Migration Guard **不会自动修复**分叉库。典型场景：数据库由携
 - 24 `mcp-write-operations-result-kind`：`add column result_kind`（带 CHECK）；
 - 25 `mcp-ack-outbox`：`create table mcp_ack_outbox`（14 列 + `result` CHECK）+ 唯一索引 `uq_ack_outbox_lease` + 索引 `idx_ack_outbox_due`；
 - 26 `record-relations`：`create table record_relations`（13 列 + 6 个 CHECK 约束 + 2 个指向 `records(id)` 的 `ON DELETE CASCADE` 外键）+ 3 个普通索引 + 唯一索引 `record_relations_pair_type_uidx`。
+- 27 `canvas-manual-pins`：`alter table canvas_nodes add column is_position_manual integer not null default 0`；`alter table canvas_journey_placements add column is_position_manual integer not null default 0`。
 
-**21–26 全部是纯 DDL（只有 `create`/`alter` 语句），没有 `insert/update/delete` 数据迁移或数据转换。** 这由测试断言保证（`tests/integration/migration-guard.test.ts` → 「迁移 21–26 全部语句均为纯 DDL」），因此手工修复只需要补齐结构，不需要、也不存在需要核对的既有数据转换效果；但**必须补齐全部结构（表、列、CHECK、普通/唯一索引、外键）**，不能只看「表在不在」。
+**21–27 全部是纯 DDL（只有 `create`/`alter` 语句），没有 `insert/update/delete` 数据迁移或数据转换。** 这由测试断言保证（`tests/integration/migration-guard.test.ts` → 「迁移 21–26 全部语句均为纯 DDL」循环现覆盖至 27），因此手工修复只需要补齐结构，不需要、也不存在需要核对的既有数据转换效果；但**必须补齐全部结构（表、列、CHECK、普通/唯一索引、外键）**，不能只看「表在不在」。
 
 ### 6.2 修复步骤（全部在副本上进行）
 
@@ -160,12 +161,12 @@ Migration Guard **不会自动修复**分叉库。典型场景：数据库由携
      "
      ```
      预期：`ok`；外键检查无输出；索引列表含全部 8 个名字；3 个附加列都在；外键指向 `records` 的计数为 `2`。
-   - **最终判定以应用自己的只读探测为准**：用当前 BrewPhase Desktop 指向修复后的副本启动（把副本放回数据目录前，先按第 3 节把原库移为证据、并保留 6.2 第 1 步的副本做为再一份证据）。Guard 探测为 **C2** 才会正常启动并只执行后续迁移；若仍为 C3，错误文本会列出缺失/超前的 Schema 标记——**不要强行改版本号绕过**，回到恢复备份或重建。
+   - **最终判定以应用自己的只读探测为准**：用当前 BrewPhase Desktop 指向修复后的副本启动（把副本放回数据目录前，先按第 3 节把原库移为证据、并保留 6.2 第 1 步的副本做为再一份证据）。Guard 探测为 **C1**（v26 前缀、后续待执行 27）或补齐 27 后的 **C2** 才会正常启动并执行后续迁移（未补 27 时应用启动会自动加列升到 v27）；若仍为 C3，错误文本会列出缺失/超前的 Schema 标记——**不要强行改版本号绕过**，回到恢复备份或重建。
 6. 只有上述验证全部通过，才允许用修复后的副本替换正式库（原库仍保留在 `recovery-*` 证据目录）。
 
 ### 6.3 禁止事项
 
-- 不能只确认「几张表/几个索引存在」就设置 `user_version = 26`——`verifyPostMigrationSchema` / `probeMigrationState` 会核对 18–26 全部标记（列、普通索引、唯一索引、外键数量），任何一项缺失都会判 C3 并拒绝启动；
+- 不能只确认「几张表/几个索引存在」就设置 `user_version = 26`——`verifyPostMigrationSchema` / `probeMigrationState` 会核对对应版本及以下全部标记（18–27 的列、普通索引、唯一索引、外键数量），任何一项缺失都会判 C3 并拒绝启动；
 - 不要在原始库上直接执行修复 SQL；
 - 不要为分叉库手工把 `user_version` 改成其它值来「试」；
 - 无法证明修复完整（例如不确定该分叉库由哪条迁移线创建、或 `record_relations` 的定义与 §7 不一致）时，恢复备份或重建数据库，不强行修改版本号。
@@ -265,7 +266,7 @@ create index if not exists idx_ack_outbox_due
 ## 8. 迁移失败后的状态
 
 - 应用启动的升级流程在**单个外层写事务**（`BEGIN IMMEDIATE`）中执行全部待迁移版本，每个版本以独立 `SAVEPOINT` 包裹：任一版本失败即回滚到该保存点并回滚整个外层事务，**整批待迁移版本全部不生效**（`user_version` 与数据保持升级前状态），错误文本为 `migration <version> (<name>) failed: ...`。不会再出现「前几个版本已提交、后面失败」的半迁移状态。
-- 提交前会执行 `verifyPostMigrationSchema()`：版本号、核心表、18–26 全部 Schema 标记任一不符都会报错并回滚整批事务，不会把半迁移库当作成功。
+- 提交前会执行 `verifyPostMigrationSchema()`：版本号、核心表、18–27 全部 Schema 标记任一不符都会报错并回滚整批事务，不会把半迁移库当作成功。
 - 升级前生成的备份仍保留，可按第 3 节恢复。
 - （`migrations.ts` 中独立导出的 `migrate()` 仍为逐版本事务，仅用于旧接口/测试，不用于应用启动路径。）
 
@@ -275,4 +276,4 @@ create index if not exists idx_ack_outbox_due
 sqlite3 -readonly "$HOME/Library/Application Support/brewphase-desktop/brewphase.db" "PRAGMA user_version; SELECT name FROM sqlite_master WHERE type='table' AND name IN ('mcp_write_operations','mcp_ack_outbox','record_relations') ORDER BY name;"
 ```
 
-预期：当前版本号（26），三张表都存在。缺项说明是分叉/降级库（C3/C4），不要直接启动新版本升级。
+预期：当前版本号（27），三张表都存在，且 `canvas_nodes` / `canvas_journey_placements` 均有 `is_position_manual` 列（v27 新增）。缺项说明是分叉/降级库（C3/C4），不要直接启动新版本升级。

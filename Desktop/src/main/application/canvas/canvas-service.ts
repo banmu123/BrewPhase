@@ -559,7 +559,9 @@ export class CanvasService {
       journeyId: input.journeyId,
       positionX: input.positionX,
       positionY: input.positionY,
-      now: Date.now()
+      now: Date.now(),
+      // 画布上的整组拖动是用户显式操作：分组与全部事件一起固定。
+      manual: true
     })
     if (!updated) {
       throw new ApplicationError(
@@ -584,7 +586,9 @@ export class CanvasService {
       eventId: input.eventId,
       positionX: input.positionX,
       positionY: input.positionY,
-      now: Date.now()
+      now: Date.now(),
+      // 用户单独拖动事件：只固定该事件行，分组行 manual 不变。
+      manual: true
     })
     if (!updated) {
       throw new ApplicationError(
@@ -695,6 +699,7 @@ function nodeFromRow(row: typeof canvasNodes.$inferSelect): CanvasNode {
     height: row.height,
     zIndex: row.zIndex,
     annotation: row.annotation,
+    isPositionManual: row.isPositionManual,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt
   }
@@ -714,6 +719,7 @@ function nodeDto(
     height: node.height,
     z_index: node.zIndex,
     annotation: node.annotation,
+    is_position_manual: node.isPositionManual ?? false,
     record: withRecord.recordTitle !== undefined
       ? {
           title: withRecord.recordTitle,
@@ -785,6 +791,7 @@ function placementDto(placement: JourneyPlacement) {
     height: placement.height,
     z_index: placement.zIndex,
     collapsed: placement.collapsed,
+    is_position_manual: placement.isPositionManual,
     updated_at: placement.updatedAt
   }
 }

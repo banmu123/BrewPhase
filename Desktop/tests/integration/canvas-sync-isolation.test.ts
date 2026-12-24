@@ -20,6 +20,7 @@ import {
 // TLS 证书身份目录（Windows 跳过场景的 SyncService 需要）
 const testUserDataDir = mkdtempSync(join(tmpdir(), 'bp-canvas-iso-ud-'))
 import { wipeSyncedData } from '../../src/main/sync/wipe'
+import { SYNC_PROTOCOL_VERSION } from '../../src/shared/contracts/version'
 
 /**
  * Canvas 单向同步边界（iOS → Desktop；Desktop 本地创作不回传 iOS）。
@@ -198,6 +199,8 @@ describe('Canvas 同步隔离：iOS → Desktop 单向，Desktop 本地创作不
     expect(node.height).toBe(180)
     expect(node.z_index).toBe(1)
     expect(node.annotation).toBe('手机写的备注')
+    // §18：iOS 新建的 canvasNode 保守标为 manual=1（产品默认，非技术检测拖动）
+    expect(node.is_position_manual).toBe(1)
 
     expect(baseline('canvas', CANVAS_ID)).toBe(canvasFingerprint())
     expect(baseline('canvasNode', NODE_ID)).toBe(nodeFingerprint(nodePayload()))
@@ -212,11 +215,12 @@ describe('Canvas 同步隔离：iOS → Desktop 单向，Desktop 本地创作不
     const localFpBefore = localFingerprint('canvasNode', row('canvas_nodes', NODE_ID))
 
     // 真实桌面写入路径（Renderer 拖动松手时调用的 repository）。
-    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888)
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888, true)
 
     const node = row('canvas_nodes', NODE_ID)
     expect(node.position_x).toBe(999)
     expect(node.position_y).toBe(888)
+    expect(node.is_position_manual).toBe(1)
     expect(localFingerprint('canvasNode', node)).not.toBe(localFpBefore)
     // 本地写入绝不能把基线推进到「旧的 iOS 指纹」或新的本地指纹。
     expect(baseline('canvasNode', NODE_ID)).toBe(before)
@@ -267,7 +271,7 @@ describe('Canvas 同步隔离：iOS → Desktop 单向，Desktop 本地创作不
 
   it('C iOS 再次发送未修改的原始 payload：形成冲突，桌面位置保持不变', () => {
     importIos()
-    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888)
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888, true)
 
     const result = importIos()
     expect(result.conflictCount).toBe(1)
@@ -315,7 +319,7 @@ describe('Canvas 同步隔离：iOS → Desktop 单向，Desktop 本地创作不
 
   it('D2 裁决「保留电脑版本」：基线不推进，同指纹重复推送收敛为 skipped', () => {
     importIos()
-    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888)
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888, true)
     importIos()
 
     const conflicts = conflictRows()
@@ -336,7 +340,7 @@ describe('Canvas 同步隔离：iOS → Desktop 单向，Desktop 本地创作不
 
   it('E iOS 删除已被桌面修改的 CanvasNode：删除冲突，桌面数据保留', () => {
     importIos()
-    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888)
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888, true)
     const expected = nodeFingerprint(nodePayload())
 
     const result = applyBatch(
@@ -556,5 +560,192 @@ describe('Canvas 同步隔离：iOS → Desktop 单向，Desktop 本地创作不
     expect(count('canvas_notes')).toBe(0)
     expect(count('canvas_strokes')).toBe(0)
     expect(count('change_log')).toBe(0)
+  })
+})
+
+
+describe('Batch 1：iOS Sync 的 is_position_manual 语义（§18）', () => {
+  it('新建节点 manual=1；远端位置变化接受覆盖后写 1（从 0 与从 1 都成立）', () => {
+    importIos()
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(1)
+
+    // 基线 === 本地指纹 → 接受远端位置覆盖；manual 已 1 时保持 1
+    const moved = nodePayload({ positionX: 500, positionY: 420 })
+    const result = importIos(moved)
+    expect(resultOf(result, 'canvasNode')?.status).toBe('applied')
+    expect(row('canvas_nodes', NODE_ID).position_x).toBe(500)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(1)
+
+    // 从 manual=0 出发：仅改 manual（坐标不变、指纹不变），随后远端位置变化 → 写 1
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 500, 420, false)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(0)
+    expect(localFingerprint('canvasNode', row('canvas_nodes', NODE_ID))).toBe(nodeFingerprint(moved))
+    const movedAgain = nodePayload({ positionX: 640, positionY: 360 })
+    const second = importIos(movedAgain)
+    expect(resultOf(second, 'canvasNode')?.status).toBe('applied')
+    expect(row('canvas_nodes', NODE_ID).position_x).toBe(640)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(1)
+  })
+
+  it('仅非位置字段变化（annotation / width / zIndex）：保留原 manual（1 与 0 均不变）', () => {
+    importIos()
+    // manual=1：仅改 annotation → 保持 1
+    const annotationChanged = nodePayload({ annotation: '手机改的备注' })
+    const first = importIos(annotationChanged)
+    expect(resultOf(first, 'canvasNode')?.status).toBe('applied')
+    expect(row('canvas_nodes', NODE_ID).annotation).toBe('手机改的备注')
+    expect(row('canvas_nodes', NODE_ID).position_x).toBe(120)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(1)
+
+    // manual=0：仅改尺寸 / 层级 → 保持 0
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 120, 80, false)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(0)
+    const sized = nodePayload({ annotation: '手机改的备注', width: 320, height: 240, zIndex: 5 })
+    const second = importIos(sized)
+    expect(resultOf(second, 'canvasNode')?.status).toBe('applied')
+    expect(row('canvas_nodes', NODE_ID)).toMatchObject({
+      position_x: 120,
+      position_y: 80,
+      width: 320,
+      height: 240,
+      z_index: 5,
+      is_position_manual: 0
+    })
+  })
+
+  it('重复推送 skipped / 拒绝记录不改变 manual', () => {
+    importIos()
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 120, 80, false)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(0)
+
+    const repeat = importIos()
+    expect(resultOf(repeat, 'canvasNode')?.status).toBe('skipped')
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(0)
+    expect(row('canvas_nodes', NODE_ID).position_x).toBe(120)
+  })
+
+  it('冲突保留本地：manual 不变；resolveConflict(local) 不变、resolveConflict(remote) 按位置规则写入', () => {
+    importIos()
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 120, 80, false)
+    canvasRepo.setAnnotation(handle.db, handle.deviceId, NODE_ID, '桌面改的备注')
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(0)
+
+    // iOS 推送位置变化 → 双方都改 → 冲突，保留本地（manual 仍 0、位置仍 120/80）
+    const remoteMoved = nodePayload({ positionX: 777, annotation: '手机改的备注' })
+    const conflictResult = importIos(remoteMoved)
+    expect(resultOf(conflictResult, 'canvasNode')?.status).toBe('conflict')
+    expect(row('canvas_nodes', NODE_ID)).toMatchObject({
+      position_x: 120,
+      position_y: 80,
+      annotation: '桌面改的备注',
+      is_position_manual: 0
+    })
+
+    // 裁决 local：写 sync_rejected，manual 与坐标保持
+    const service = new SyncService(handle.sqlite, () => undefined, undefined, testUserDataDir)
+    const conflicts = conflictRows()
+    expect(conflicts).toHaveLength(1)
+    service.resolveConflict(String(conflicts[0].id), 'local')
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(0)
+    expect(row('canvas_nodes', NODE_ID).position_x).toBe(120)
+    expect(count('sync_rejected')).toBe(1)
+
+    // 新的远端改动重新进入冲突；裁决 remote（位置变化）→ 写 manual=1
+    const remoteMovedAgain = nodePayload({ positionX: 888, annotation: '手机再改' })
+    expect(resultOf(importIos(remoteMovedAgain), 'canvasNode')?.status).toBe('conflict')
+    const conflicts2 = conflictRows()
+    const fresh = conflicts2.find(
+      (item) => String(item.remote_fingerprint) === nodeFingerprint(remoteMovedAgain)
+    )
+    expect(fresh).toBeTruthy()
+    service.resolveConflict(String(fresh!.id), 'remote')
+    expect(row('canvas_nodes', NODE_ID)).toMatchObject({
+      position_x: 888,
+      annotation: '手机再改',
+      is_position_manual: 1
+    })
+  })
+
+  it('裁决 remote 仅非位置字段变化时保留当前 manual=0', () => {
+    importIos()
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 120, 80, false)
+    canvasRepo.setAnnotation(handle.db, handle.deviceId, NODE_ID, '桌面改的备注')
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(0)
+
+    // 远端只改 annotation（位置不变）→ 与桌面修改形成冲突
+    const remoteAnnotation = nodePayload({ annotation: '手机改的备注' })
+    expect(resultOf(importIos(remoteAnnotation), 'canvasNode')?.status).toBe('conflict')
+    const conflicts = conflictRows()
+    expect(conflicts).toHaveLength(1)
+
+    const service = new SyncService(handle.sqlite, () => undefined, undefined, testUserDataDir)
+    service.resolveConflict(String(conflicts[0].id), 'remote')
+    expect(row('canvas_nodes', NODE_ID)).toMatchObject({
+      position_x: 120,
+      position_y: 80,
+      annotation: '手机改的备注',
+      is_position_manual: 0
+    })
+  })
+
+  it('指纹与协议不变：localFingerprint 仍只含 8 字段，manual 变化不改变指纹；协议版本仍为 2', () => {
+    importIos()
+    const original = localFingerprint('canvasNode', row('canvas_nodes', NODE_ID))
+    expect(original).toBe(nodeFingerprint(nodePayload()))
+
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 120, 80, false)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(0)
+    expect(localFingerprint('canvasNode', row('canvas_nodes', NODE_ID))).toBe(original)
+
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 120, 80, true)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(1)
+    expect(localFingerprint('canvasNode', row('canvas_nodes', NODE_ID))).toBe(original)
+    expect(SYNC_PROTOCOL_VERSION).toBe(2)
+  })
+
+  it('删除被接受后行与 manual 标记一起消失；删除冲突保留行与 manual', () => {
+    importIos()
+    // 删除冲突：桌面改过位置 → 保留行与 manual=1
+    canvasRepo.moveNode(handle.db, handle.deviceId, NODE_ID, 999, 888, true)
+    const conflict = applyBatch(
+      handle.sqlite,
+      deletionBatch('canvasNode', NODE_ID, nodeFingerprint(nodePayload())),
+      IOS_DEVICE
+    )
+    expect(conflict.conflictCount).toBe(1)
+    expect(row('canvas_nodes', NODE_ID).is_position_manual).toBe(1)
+
+    // 删除接受：新建一个未改动的节点（不同 record 以避开 canvas+record 唯一约束）再删
+    const secondRecordId = '44444444-4444-4444-8444-444444444444'
+    handle.sqlite
+      .prepare(
+        `insert into records (id, carrier, title, note, url_string, provider, media_path,
+          metadata_status, is_sample, created_at, updated_at)
+         values (?, 'image', '第二张图', '', '', 'generic', '', 'idle', 0, ?, ?)`
+      )
+      .run(secondRecordId, NOW, NOW)
+    const secondNode = nodePayload({ recordId: secondRecordId })
+    const secondId = '99999999-9999-4999-8999-999999999999'
+    const secondBatch: SyncBatch = {
+      operations: [
+        {
+          entityType: 'canvasNode',
+          upserts: [
+            { id: secondId, fingerprint: nodeFingerprint(secondNode), payload: { ...secondNode } }
+          ],
+          deletes: []
+        }
+      ]
+    }
+    expect(applyBatch(handle.sqlite, secondBatch, IOS_DEVICE).appliedCount).toBe(1)
+    expect(row('canvas_nodes', secondId).is_position_manual).toBe(1)
+
+    const accepted = applyBatch(
+      handle.sqlite,
+      { operations: [{ entityType: 'canvasNode', upserts: [], deletes: [{ id: secondId, expectedFingerprint: nodeFingerprint(secondNode) }] }] },
+      IOS_DEVICE
+    )
+    expect(accepted.appliedCount).toBe(1)
+    expect(row('canvas_nodes', secondId)).toBeUndefined()
   })
 })
