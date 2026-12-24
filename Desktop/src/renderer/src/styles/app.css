@@ -2034,6 +2034,110 @@ textarea {
   background: var(--hairline);
 }
 
+/* Phase 3 Batch 4：自动整理入口与折叠菜单，沿用 canvas-hud 的胶囊语言。 */
+.canvas-hud__layout {
+  position: relative;
+  display: inline-flex;
+}
+
+.canvas-hud__menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  min-width: 184px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lifted);
+  z-index: 10;
+}
+
+.canvas-hud__menu-status {
+  padding: 5px 9px 7px;
+  font-size: var(--fs-caption);
+  color: var(--ink-soft);
+  border-bottom: 1px solid var(--hairline);
+  margin-bottom: 3px;
+  white-space: nowrap;
+}
+
+.canvas-hud__menu button[role='menuitem'] {
+  display: block;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.canvas-hud__menu button[role='menuitem']:hover:not(:disabled) {
+  background: var(--well);
+}
+
+.canvas-hud__menu button[role='menuitem']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.canvas-layout-dialog {
+  max-width: 420px;
+  text-align: left;
+}
+
+.canvas-layout-dialog__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  margin: 8px 0;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--well);
+  font-size: var(--fs-caption);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.canvas-layout-dialog__option input {
+  margin-top: 2px;
+}
+
+.canvas-layout-dialog__hint {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-soft);
+}
+
+.canvas-layout-dialog__error {
+  color: var(--danger, #a8503f);
+}
+
+.canvas-layout-toast {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  padding: 9px 12px;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lifted);
+  font-size: var(--fs-caption);
+  color: var(--ink);
+}
+
 /* 窄窗口里底部居中的工具栏会顶到胶囊（英文版工具栏更宽），
    把它抬到工具栏上方一行：工具栏自身高约 47px + bottom 18px + 12px 间隙。 */
 @media (max-width: 980px) {

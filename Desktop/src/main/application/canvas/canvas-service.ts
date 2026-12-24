@@ -10,6 +10,20 @@ import { affectedNodeIdsOf } from '../../../shared/contracts'
 import { nextNodeOrigin, type Rect } from '../../../shared/domain/placement'
 import { arrangeGroupsWithPinned, type ArrangeGroup } from '../../../shared/domain/canvas-arrange'
 import {
+  summaryOfCanvasLayoutPlan,
+  validateCanvasLayoutPlan,
+  type CanvasLayoutMode,
+  type CanvasLayoutPlan,
+  type CanvasLayoutSummary
+} from '../../../shared/domain/canvas-layout-plan'
+import {
+  buildCanvasLayoutPlan,
+  CanvasLayoutRegistry,
+  readCanvasArrangeSnapshot,
+  type CanvasUndoEntry,
+  type CanvasUndoRecord
+} from './canvas-layout'
+import {
   JOURNEY_GROUP_INSET,
   journeyGroupRect,
   layoutJourneyEvents
@@ -26,7 +40,8 @@ import {
   listStrokes,
   moveNodes,
   setAnnotation,
-  updateNote
+  updateNote,
+  type CanvasNodeMove
 } from '../../database/repositories/canvas'
 import { canonicalPair, linkNodes, listEdges, unlinkNodes } from '../../database/repositories/canvas-edge'
 import {
@@ -71,6 +86,9 @@ const NOTE_WIDTH = 220
 const NOTE_HEIGHT = 180
 
 export class CanvasService {
+  /** 主进程会话内登记：单画布单待确认计划 + 单步撤销，不持久化、无 Migration 28。 */
+  private readonly layoutRegistry = new CanvasLayoutRegistry()
+
   constructor(
     private readonly db: Db,
     private readonly deviceId: string,
@@ -462,6 +480,253 @@ export class CanvasService {
       nodes: results.map((item) => ({ node_id: item.id, position_x: item.x, position_y: item.y })),
       skipped_pinned: skippedPinned,
       unpinned_node_ids: unpinnedNodeIds
+    }
+  }
+
+  // ================================================================
+  // Phase 3 Batch 4：LayoutPlan / Auto Arrange / 二次确认 / 会话撤销
+  //
+  // 规划只读、执行原子、撤销按 after 状态 CAS；与 MCP Arrange 共用
+  // `arrangeGroupsWithPinned` + `canvasArrangeOccupiedFingerprint` + `moveNodes`。
+  // ================================================================
+
+  /** HUD 轻量状态查询：是否可撤销、是否有待确认计划。 */
+  getCanvasLayoutStatus(canvasId: string): { canUndo: boolean; pendingPlan: boolean } {
+    requireCanvas(this.db, canvasId)
+    return {
+      canUndo: this.layoutRegistry.getUndo(canvasId) !== null,
+      pendingPlan: this.layoutRegistry.hasPendingPlan(canvasId)
+    }
+  }
+
+  /** 删除画布 / 数据清空时清理会话内计划与撤销槽。 */
+  forgetCanvasLayout(canvasId: string): void {
+    this.layoutRegistry.clearCanvas(canvasId)
+  }
+
+  /**
+   * 只读预览：生成 LayoutPlan 并登记单次 planId，绝不写任何数据库行。
+   * `overridePinned` 默认 false；true 只能由用户额外确认后显式传入。
+   */
+  previewCanvasLayout(input: {
+    canvasId: string
+    mode: CanvasLayoutMode
+    overridePinned?: boolean
+  }): CanvasLayoutSummary {
+    requireCanvas(this.db, input.canvasId)
+    const overridePinned = input.overridePinned === true
+    const snapshot = readCanvasArrangeSnapshot(this.db, input.canvasId)
+    const plan = buildCanvasLayoutPlan({
+      db: this.db,
+      canvasId: input.canvasId,
+      mode: input.mode,
+      overridePinned,
+      snapshot
+    })
+    if (!plan.layoutError) this.layoutRegistry.savePlan(plan)
+    return summaryOfCanvasLayoutPlan({
+      ...plan,
+      canUndo: this.layoutRegistry.getUndo(input.canvasId) !== null
+    })
+  }
+
+  /**
+   * 确认执行：只接受主进程登记的 planId，不重算、不扩大/缩小范围。
+   * 复核 digest、Canvas 归属、pinned 政策、静态障碍指纹与行级 CAS；
+   * 任一失败整事务回滚、删除旧 token，返回 STALE_PLAN 让 UI 重新预览。
+   */
+  applyCanvasLayout(input: { canvasId: string; planId: string }): {
+    planId: string
+    applied: number
+    changed: number
+    changedIds: string[]
+    unpinnedNodeIds: string[]
+    moves: CanvasActivityMove[]
+    undoToken: string | null
+    canUndo: boolean
+  } {
+    requireCanvas(this.db, input.canvasId)
+    const plan = this.layoutRegistry.consumePlan(input.canvasId, input.planId)
+    if (!plan) {
+      throw new ApplicationError(
+        'STALE_RECORD',
+        'PLAN_EXPIRED: layout plan expired or replaced; regenerate preview'
+      )
+    }
+    const movedIds = plan.moves.map((move) => move.nodeId)
+    const snapshot = readCanvasArrangeSnapshot(this.db, input.canvasId)
+    const currentFingerprint = canvasArrangeOccupiedFingerprint(this.db, input.canvasId, movedIds)
+    const movedSet = new Set(movedIds)
+    const staticRects: Rect[] = [
+      ...snapshot.occupied,
+      ...snapshot.nodes
+        .filter((node) => !movedSet.has(node.id))
+        .map((node) => ({
+          x: node.positionX,
+          y: node.positionY,
+          width: node.width,
+          height: node.height
+        }))
+    ]
+    const validationError = validateCanvasLayoutPlan(plan, {
+      canvasId: input.canvasId,
+      nodeCanvasById: new Map(snapshot.nodes.map((node) => [node.id, node.canvasID])),
+      staticRects,
+      occupiedFingerprint: currentFingerprint
+    })
+    if (validationError) {
+      throw new ApplicationError('STALE_RECORD', `STALE_PLAN: ${validationError}`)
+    }
+
+    const allMoves: CanvasNodeMove[] = plan.moves.map((move) => ({
+      id: move.nodeId,
+      positionX: move.after.positionX,
+      positionY: move.after.positionY,
+      expectedPositionX: move.before.positionX,
+      expectedPositionY: move.before.positionY,
+      expectedIsPositionManual: move.before.isPositionManual,
+      expectedWidth: move.expectedWidth,
+      expectedHeight: move.expectedHeight,
+      clearManual: move.before.isPositionManual
+    }))
+    const updates = allMoves.filter(
+      (move) =>
+        move.expectedPositionX !== move.positionX ||
+        move.expectedPositionY !== move.positionY ||
+        // 显式解除固定时，即使目标坐标与当前相同也必须落库清除 manual。
+        move.clearManual
+    )
+    try {
+      moveNodes(this.db, this.deviceId, input.canvasId, updates, plan.occupiedFingerprint, {
+        verifyMoves: allMoves
+      })
+    } catch (cause) {
+      // token 已消费：旧计划不可重放，UI 必须重新预览。
+      throw new ApplicationError(
+        'STALE_RECORD',
+        `STALE_PLAN: ${(cause as Error).message}`
+      )
+    }
+
+    const moved: CanvasActivityMove[] = []
+    const unpinnedNodeIds = updates.filter((update) => update.clearManual).map((update) => update.id)
+    for (const update of updates) {
+      if (update.expectedPositionX !== update.positionX || update.expectedPositionY !== update.positionY) {
+        moved.push({
+          nodeId: update.id,
+          fromX: update.expectedPositionX,
+          fromY: update.expectedPositionY,
+          toX: update.positionX,
+          toY: update.positionY
+        })
+      }
+    }
+    if (updates.length === 0) {
+      return {
+        planId: plan.planId,
+        applied: 0,
+        changed: 0,
+        changedIds: [],
+        unpinnedNodeIds: [],
+        moves: [],
+        undoToken: null,
+        canUndo: this.layoutRegistry.getUndo(input.canvasId) !== null
+      }
+    }
+    // 撤销快照覆盖全部计划节点（含坐标未变的节点），保证 Undo 的 CAS 与
+    // 静态障碍指纹排除集与本次提交完全一致。
+    const entries: CanvasUndoEntry[] = allMoves.map((move) => ({
+      id: move.id,
+      before: {
+        positionX: move.expectedPositionX,
+        positionY: move.expectedPositionY,
+        isPositionManual: move.expectedIsPositionManual ?? false
+      },
+      after: {
+        positionX: move.positionX,
+        positionY: move.positionY,
+        isPositionManual: false
+      },
+      expectedWidth: move.expectedWidth ?? 0,
+      expectedHeight: move.expectedHeight ?? 0
+    }))
+    const undoRecord: CanvasUndoRecord = {
+      undoToken: crypto.randomUUID(),
+      canvasId: input.canvasId,
+      sourcePlanId: plan.planId,
+      occupiedFingerprint: plan.occupiedFingerprint,
+      entries
+    }
+    this.layoutRegistry.setUndo(undoRecord)
+    this.events.emit('canvas')
+    return {
+      planId: plan.planId,
+      applied: updates.length,
+      changed: moved.length,
+      changedIds: moved.map((item) => item.nodeId),
+      unpinnedNodeIds,
+      moves: moved,
+      undoToken: undoRecord.undoToken,
+      canUndo: true
+    }
+  }
+
+  /**
+   * 一步会话撤销：按本次成功提交的 after 状态 CAS 恢复 before 坐标与 manual。
+   * 任一受影响行或静态障碍已变化 → 整批回滚、清空撤销槽、不覆盖后续用户操作。
+   */
+  undoCanvasLayout(input: { canvasId: string; undoToken: string }): {
+    undone: number
+    changedIds: string[]
+    canUndo: boolean
+  } {
+    requireCanvas(this.db, input.canvasId)
+    const record = this.layoutRegistry.getUndo(input.canvasId)
+    if (!record || record.undoToken !== input.undoToken || record.entries.length === 0) {
+      throw new ApplicationError('STALE_RECORD', 'STALE_UNDO: no active undo record')
+    }
+    const nodes = listNodes(this.db, input.canvasId)
+    const byId = new Map(nodes.map((node) => [node.id, node]))
+    const verifyMoves: CanvasNodeMove[] = []
+    for (const entry of record.entries) {
+      const row = byId.get(entry.id)
+      if (!row || row.canvasID !== input.canvasId) {
+        this.layoutRegistry.clearUndo(input.canvasId)
+        throw new ApplicationError('STALE_RECORD', 'STALE_UNDO: canvas node missing')
+      }
+      verifyMoves.push({
+        id: entry.id,
+        positionX: entry.before.positionX,
+        positionY: entry.before.positionY,
+        expectedPositionX: entry.after.positionX,
+        expectedPositionY: entry.after.positionY,
+        expectedIsPositionManual: entry.after.isPositionManual,
+        expectedWidth: row.width,
+        expectedHeight: row.height,
+        targetIsPositionManual: entry.before.isPositionManual
+      })
+    }
+    // 仅恢复本次真正修改过的行；未变化的计划项仍参与 CAS 与指纹排除集校验。
+    const restoreUpdates = verifyMoves.filter(
+      (move) =>
+        move.expectedPositionX !== move.positionX ||
+        move.expectedPositionY !== move.positionY ||
+        (move.targetIsPositionManual ?? false) !== (move.expectedIsPositionManual ?? false)
+    )
+    try {
+      moveNodes(this.db, this.deviceId, input.canvasId, restoreUpdates, record.occupiedFingerprint, {
+        verifyMoves
+      })
+    } catch (cause) {
+      this.layoutRegistry.clearUndo(input.canvasId)
+      throw new ApplicationError('STALE_RECORD', `STALE_UNDO: ${(cause as Error).message}`)
+    }
+    this.layoutRegistry.clearUndo(input.canvasId)
+    this.events.emit('canvas')
+    return {
+      undone: restoreUpdates.length,
+      changedIds: restoreUpdates.map((update) => update.id),
+      canUndo: false
     }
   }
 

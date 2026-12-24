@@ -166,6 +166,11 @@ export const IPC = {
   // Canvas Activity（Phase 1）：Renderer 拉取 Main 内存缓存的最近事件
   //（推送走 CANVAS_ACTIVITY_PUSH_CHANNEL，不在请求/响应通道表里）。
   canvasActivityRecent: 'canvas:activity:recent',
+  /** Phase 3 Batch 4：LayoutPlan 预览 / 确认执行 / 会话撤销 / 状态查询。 */
+  canvasLayoutPreview: 'canvas:layout:preview',
+  canvasLayoutApply: 'canvas:layout:apply',
+  canvasLayoutUndo: 'canvas:layout:undo',
+  canvasLayoutStatus: 'canvas:layout:status',
   canvasJourneyAdd: 'canvas:journey:add',
   canvasJourneyMove: 'canvas:journey:move',
   canvasJourneyEventMove: 'canvas:journey:event:move',
@@ -469,6 +474,14 @@ export const ipcRequestSchemas = {
   }),
   [IPC.canvasJourneys]: z.object({ canvasId: z.string().uuid() }),
   [IPC.canvasActivityRecent]: z.object({ canvasId: z.string().uuid() }),
+  [IPC.canvasLayoutPreview]: z.object({
+    canvasId: z.string().uuid(),
+    mode: z.enum(['tidy', 'restore']),
+    overridePinned: z.boolean().optional()
+  }),
+  [IPC.canvasLayoutApply]: z.object({ canvasId: z.string().uuid(), planId: z.string().min(1).max(128) }),
+  [IPC.canvasLayoutUndo]: z.object({ canvasId: z.string().uuid(), undoToken: z.string().min(1).max(128) }),
+  [IPC.canvasLayoutStatus]: z.object({ canvasId: z.string().uuid() }),
   [IPC.canvasJourneyAdd]: z.object({ canvasId: z.string().uuid(), journeyId: z.string().uuid() }),
   [IPC.canvasJourneyMove]: z.object({
     canvasId: z.string().uuid(),

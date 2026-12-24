@@ -51,6 +51,36 @@ export const canvas = {
     resetTitle: '100% (1)'
   },
 
+  layout: {
+    menuLabel: '画布布局',
+    tidy: '自动整理',
+    restore: '恢复自动布局',
+    undoLast: '撤销上次整理',
+    status: (movable: number, pinned: number) => `可整理 ${movable} 个节点 · 固定跳过 ${pinned} 个`,
+    computing: '正在计算布局…',
+    confirmTidy: '确认自动整理？',
+    confirmRestore: '确认恢复自动布局？',
+    plannedCount: (count: number) => `准备移动 ${count} 个节点`,
+    skippedPinned: (count: number) => `本次跳过固定节点 ${count} 个`,
+    unchangedCount: (count: number) => `已位于目标位置 ${count} 个`,
+    unpinOption: '解除固定并重新布局',
+    unpinHint: (count: number) => `将解除 ${count} 个节点的手动固定状态，并重新纳入自动布局`,
+    keepPinnedNote: '默认不会擅自解除任何手动固定',
+    protectedNote: '便签、笔迹、连线、节点备注、记录与 Journey 原始事件及业务关系均保持原位',
+    undoAvailable: '本次会话内可撤销一次',
+    confirm: '确认执行',
+    cancel: '取消',
+    noChange: '布局已无需移动',
+    success: (count: number) => `已整理 ${count} 个节点`,
+    successUnpin: (count: number, unpinned: number) => `已整理 ${count} 个节点，解除固定 ${unpinned} 个`,
+    failed: (reason: string) => `布局执行失败：${reason}`,
+    stale: '画布已发生变化，旧预览已过期，请重新生成预览',
+    regenerate: '重新生成预览',
+    undoSuccess: '已撤销上次自动整理',
+    undoFailed: '画布已被修改，无法安全撤销',
+    dismiss: '关闭'
+  },
+
   activity: {
     title: 'AI 整理记录',
     empty: '还没有 AI 操作。通过 MCP 让 AI 整理画布后，这里会记录它做了什么。',

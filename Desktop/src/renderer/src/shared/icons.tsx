@@ -304,3 +304,15 @@ export function FitIcon({ size = 20 }: IconProps) {
     </svg>
   )
 }
+
+/** 画布自动整理：紧凑的 2×2 对齐网格 */
+export function LayoutIcon({ size = 20 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <rect x="3.6" y="3.6" width="5.2" height="5.2" rx="1" />
+      <rect x="11.2" y="3.6" width="5.2" height="5.2" rx="1" />
+      <rect x="3.6" y="11.2" width="5.2" height="5.2" rx="1" />
+      <rect x="11.2" y="11.2" width="5.2" height="5.2" rx="1" />
+    </svg>
+  )
+}

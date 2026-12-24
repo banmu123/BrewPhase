@@ -31,6 +31,7 @@ import { liveDrag } from './canvas-live-drag'
 import { edgePulses, prefersReducedMotion } from './canvas-edge-pulse'
 import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
+import { CanvasLayoutHud } from './CanvasLayoutHud'
 import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
 import { pickerCoverURL, previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
@@ -1803,6 +1804,15 @@ export function CanvasPage() {
             >
               1:1
             </button>
+            {active && loadState === 'ready' && (
+              <CanvasLayoutHud
+                canvasId={active.id}
+                nodes={nodes}
+                disabled={Boolean(playingNodeId || linkDrag || editingNoteId || saveState === 'saving')}
+                onRefresh={() => void loadContent(active.id, true)}
+                onTransition={runArrangeTransition}
+              />
+            )}
           </div>
 
           {/* AI Activity（Phase 1）：MCP 整理操作的事实流。紧凑浮动面板，

@@ -162,7 +162,7 @@ export function arrangeGroupsWithPinned(params: {
 }
 
 /** 校验最终布局：有限正数矩形、互不重叠、且不侵入任何静态占用矩形。 */
-function validateArrangeLayout(
+export function validateArrangeLayout(
   planned: Array<Rect & { id: string }>,
   stationary: Rect[]
 ): string | null {

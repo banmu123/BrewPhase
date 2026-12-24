@@ -189,6 +189,11 @@ export type CanvasNodeMove = {
   expectedHeight?: number
   /** 是否由本次授权解除手动固定；仅 override_pinned=true 时为 true。 */
   clearManual?: boolean
+  /**
+   * 目标 manual 状态；省略时为 false（MCP 与自动布局保持既有语义）。
+   * 仅会话撤销恢复原有手动固定时显式传 true，仍复用同一套 CAS 与事务。
+   */
+  targetIsPositionManual?: boolean
 }
 
 /**
@@ -265,6 +270,8 @@ export function canvasArrangeOccupiedFingerprint(
  *   任何一行 `changes !== 1` 立即抛错并由事务整体回滚，避免覆盖并发修改；
  * - `expectedOccupiedFingerprint` 在写锁内复核静态障碍快照，防止规划期间 pinned 节点
  *   移动、删除、缩放或新增固定；
+ * - `options.verifyMoves` 允许把「无需写库但属于计划范围」的节点也纳入同一事务的
+ *   CAS 与指纹排除集，确保目标与当前一致的计划项同样不会被并发修改悄悄跳过；
  * - 只允许改 `position_x/position_y/is_position_manual`（+ `updated_at`），
  *   普通布局写入 manual=false，仅显式授权的目标允许从 manual=true 解除固定。
  */
@@ -273,10 +280,13 @@ export function moveNodes(
   deviceId: string,
   canvasId: string,
   updates: readonly CanvasNodeMove[],
-  expectedOccupiedFingerprint?: string
+  expectedOccupiedFingerprint?: string,
+  options?: { verifyMoves?: readonly CanvasNodeMove[] }
 ): void {
-  if (updates.length === 0) return
+  if (updates.length === 0 && !options?.verifyMoves?.length) return
+  const verifyMoves = options?.verifyMoves ?? updates
   const seen = new Set<string>()
+  const verifySeen = new Set<string>()
   for (const update of updates) {
     if (!Number.isFinite(update.positionX) || !Number.isFinite(update.positionY)) {
       throw new Error('invalid position')
@@ -296,6 +306,13 @@ export function moveNodes(
     if (seen.has(update.id)) throw new Error(`duplicate canvas node: ${update.id}`)
     seen.add(update.id)
   }
+  for (const move of verifyMoves) {
+    if (!Number.isFinite(move.expectedPositionX) || !Number.isFinite(move.expectedPositionY)) {
+      throw new Error('invalid expected position')
+    }
+    if (verifySeen.has(move.id)) throw new Error(`duplicate canvas node: ${move.id}`)
+    verifySeen.add(move.id)
+  }
   const at = Date.now()
   db.transaction((tx) => {
     const scoped = tx as unknown as Db
@@ -310,36 +327,33 @@ export function moveNodes(
         height: canvasNodes.height
       })
       .from(canvasNodes)
-      .where(inArray(canvasNodes.id, [...seen]))
+      .where(inArray(canvasNodes.id, [...verifySeen]))
       .all()
     const owned = new Map(
       rows.filter((row) => row.canvasId === canvasId).map((row) => [row.id, row])
     )
-    for (const update of updates) {
-      const row = owned.get(update.id)
-      if (!row) throw new Error(`canvas node not found in canvas: ${update.id}`)
-      if (
-        row.positionX !== update.expectedPositionX ||
-        row.positionY !== update.expectedPositionY
-      ) {
-        throw new Error(`canvas node position changed: ${update.id}`)
+    for (const move of verifyMoves) {
+      const row = owned.get(move.id)
+      if (!row) throw new Error(`canvas node not found in canvas: ${move.id}`)
+      if (row.positionX !== move.expectedPositionX || row.positionY !== move.expectedPositionY) {
+        throw new Error(`canvas node position changed: ${move.id}`)
       }
       if (
-        update.expectedIsPositionManual !== undefined &&
-        row.isPositionManual !== update.expectedIsPositionManual
+        move.expectedIsPositionManual !== undefined &&
+        row.isPositionManual !== move.expectedIsPositionManual
       ) {
-        throw new Error(`canvas node manual state changed: ${update.id}`)
+        throw new Error(`canvas node manual state changed: ${move.id}`)
       }
-      if (update.expectedWidth !== undefined && row.width !== update.expectedWidth) {
-        throw new Error(`canvas node width changed: ${update.id}`)
+      if (move.expectedWidth !== undefined && row.width !== move.expectedWidth) {
+        throw new Error(`canvas node width changed: ${move.id}`)
       }
-      if (update.expectedHeight !== undefined && row.height !== update.expectedHeight) {
-        throw new Error(`canvas node height changed: ${update.id}`)
+      if (move.expectedHeight !== undefined && row.height !== move.expectedHeight) {
+        throw new Error(`canvas node height changed: ${move.id}`)
       }
     }
     if (
       expectedOccupiedFingerprint !== undefined &&
-      canvasArrangeOccupiedFingerprint(scoped, canvasId, [...seen]) !== expectedOccupiedFingerprint
+      canvasArrangeOccupiedFingerprint(scoped, canvasId, [...verifySeen]) !== expectedOccupiedFingerprint
     ) {
       throw new Error('canvas arrange static obstacles changed')
     }
@@ -365,8 +379,9 @@ export function moveNodes(
           positionX: update.positionX,
           positionY: update.positionY,
           // 程序化布局（MCP arrange / 自动整理）只写 manual=false；
-          // override_pinned=true 时由 CAS 验证预期 manual=true 后在此显式解除固定。
-          isPositionManual: false,
+          // override_pinned=true 时由 CAS 验证预期 manual=true 后在此显式解除固定；
+          // Undo 显式指定恢复原有 manual 状态。
+          isPositionManual: update.targetIsPositionManual ?? false,
           updatedAt: at
         })
         .where(and(...conditions))

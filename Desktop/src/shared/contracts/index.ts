@@ -29,6 +29,13 @@ import type {
 } from './roundtable-ai'
 import type { RoundtableLayoutSnapshot } from '../roundtable'
 import type {
+  CanvasLayoutApplyResult,
+  CanvasLayoutMode,
+  CanvasLayoutStatusResult,
+  CanvasLayoutSummary,
+  CanvasLayoutUndoResult
+} from '../domain/canvas-layout-plan'
+import type {
   RemoteCancelResult,
   RemoteConfirmResult,
   RemoteDiagnosis,
@@ -362,6 +369,18 @@ export interface RendererApi {
     recentActivity: (canvasId: string) => Promise<CanvasActivityEvent[]>
     /** 实时推送订阅（推送载荷已在 preload 过 zod）。返回退订函数。 */
     onActivity: (listener: (event: CanvasActivityEvent) => void) => () => void
+    /** Phase 3 Batch 4：只读生成 LayoutPlan 并登记单次 token，绝不写库。 */
+    layoutPreview: (input: {
+      canvasId: string
+      mode: CanvasLayoutMode
+      overridePinned?: boolean
+    }) => Promise<CanvasLayoutSummary>
+    /** 确认执行已登记的 planId；CAS 或静态障碍变更时整批拒绝。 */
+    layoutApply: (input: { canvasId: string; planId: string }) => Promise<CanvasLayoutApplyResult>
+    /** 会话内一步撤销；按 after 状态 CAS 恢复坐标与 manual。 */
+    layoutUndo: (input: { canvasId: string; undoToken: string }) => Promise<CanvasLayoutUndoResult>
+    /** HUD 轻量状态（是否可撤销 / 是否有待确认计划）。 */
+    layoutStatus: (canvasId: string) => Promise<CanvasLayoutStatusResult>
   }
   /**
    * Agent Journey：Records 页的完整执行记录 + 用户笔记 + 跨记录关系。

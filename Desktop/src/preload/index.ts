@@ -289,6 +289,10 @@ const api: RendererApi = {
      * 过一次 zod（入站契约校验），无效载荷直接丢弃、不进 Renderer 状态。
      */
     recentActivity: (canvasId: string) => invoke(IPC.canvasActivityRecent, { canvasId }),
+    layoutPreview: (input) => invoke(IPC.canvasLayoutPreview, input),
+    layoutApply: (input) => invoke(IPC.canvasLayoutApply, input),
+    layoutUndo: (input) => invoke(IPC.canvasLayoutUndo, input),
+    layoutStatus: (canvasId) => invoke(IPC.canvasLayoutStatus, { canvasId }),
     onActivity: (listener: (event: CanvasActivityEvent) => void) => {
       const wrapped = (_event: unknown, payload: unknown): void => {
         const parsed = canvasActivityEventSchema.safeParse(payload)

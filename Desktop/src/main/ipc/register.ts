@@ -342,7 +342,9 @@ export function registerIpc(params: {
     return createCanvas(db.db, db.deviceId, value.name, value.note)
   })
   handle(IPC.canvasDelete, (input) => {
-    deleteCanvas(db.db, db.deviceId, (input as { id: string }).id)
+    const canvasId = (input as { id: string }).id
+    deleteCanvas(db.db, db.deviceId, canvasId)
+    services.canvas.forgetCanvasLayout(canvasId)
     return null
   })
   handle(IPC.canvasNodes, (input) => listNodes(db.db, (input as { canvasId: string }).canvasId))
@@ -467,6 +469,21 @@ export function registerIpc(params: {
 
   handle(IPC.canvasActivityRecent, (input) =>
     canvasActivity.recent((input as { canvasId: string }).canvasId)
+  )
+
+  handle(IPC.canvasLayoutStatus, (input) =>
+    services.canvas.getCanvasLayoutStatus((input as { canvasId: string }).canvasId)
+  )
+  handle(IPC.canvasLayoutPreview, (input) =>
+    services.canvas.previewCanvasLayout(
+      input as { canvasId: string; mode: 'tidy' | 'restore'; overridePinned?: boolean }
+    )
+  )
+  handle(IPC.canvasLayoutApply, (input) =>
+    services.canvas.applyCanvasLayout(input as { canvasId: string; planId: string })
+  )
+  handle(IPC.canvasLayoutUndo, (input) =>
+    services.canvas.undoCanvasLayout(input as { canvasId: string; undoToken: string })
   )
 
   handle(IPC.canvasJourneys, (input) =>

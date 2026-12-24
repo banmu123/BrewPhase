@@ -48,6 +48,36 @@ export const canvas = {
     resetTitle: '100% (1)'
   },
 
+  layout: {
+    menuLabel: 'Canvas layout',
+    tidy: 'Auto Arrange',
+    restore: 'Restore Auto Layout',
+    undoLast: 'Undo last arrange',
+    status: (movable: number, pinned: number) => `${movable} nodes to arrange · ${pinned} pinned to skip`,
+    computing: 'Computing layout…',
+    confirmTidy: 'Confirm Auto Arrange?',
+    confirmRestore: 'Confirm Restore Auto Layout?',
+    plannedCount: (count: number) => `${count} nodes planned to move`,
+    skippedPinned: (count: number) => `${count} pinned nodes skipped in this plan`,
+    unchangedCount: (count: number) => `${count} already at target position`,
+    unpinOption: 'Unpin pinned nodes and re-layout',
+    unpinHint: (count: number) => `Will clear manual pinning on ${count} nodes and include them in layout`,
+    keepPinnedNote: 'Manual pins are kept by default',
+    protectedNote: 'Notes, strokes, edges, annotations, records, and Journey events/relations stay untouched',
+    undoAvailable: 'Can be undone once in this session',
+    confirm: 'Confirm',
+    cancel: 'Cancel',
+    noChange: 'Nothing to move',
+    success: (count: number) => `Arranged ${count} nodes`,
+    successUnpin: (count: number, unpinned: number) => `Arranged ${count} nodes, unpinned ${unpinned}`,
+    failed: (reason: string) => `Layout failed: ${reason}`,
+    stale: 'Canvas changed since the preview; regenerate the layout preview',
+    regenerate: 'Regenerate preview',
+    undoSuccess: 'Undid last auto arrange',
+    undoFailed: 'Canvas changed; cannot safely undo',
+    dismiss: 'Dismiss'
+  },
+
   activity: {
     title: 'AI Activity',
     empty: 'No AI actions yet. Ask an AI to organize this canvas via MCP — its steps will show up here.',
