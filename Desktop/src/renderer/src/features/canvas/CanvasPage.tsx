@@ -29,6 +29,13 @@ import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
 import { linkCoverHeight } from '@shared/domain/canvas-card-layout'
 import { canvasLiveDragKey, liveDrag, type LiveDragKey } from './canvas-live-drag'
 import { JourneyDragGuard } from './canvas-journey-drag-guard'
+import {
+  applyEventConfirmedBaseline,
+  applyGroupConfirmedBaselines,
+  commitJourneyMove,
+  syncJourneyBaselinesFromCanvas,
+  type JourneyPlacementCasBaseline
+} from './canvas-journey-commit'
 import { edgePulses, prefersReducedMotion } from './canvas-edge-pulse'
 import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
@@ -315,11 +322,7 @@ export function CanvasPage() {
   const journeyGuard = useRef(new JourneyDragGuard())
   const journeyDragNodes = useRef(new Map<LiveDragKey, KonvaNode>())
   /** 已确认的持久化 CAS 基线，只由 loadContent 与成功 IPC 返回值维护，绝不混用乐观状态。 */
-  const journeyConfirmed = useRef(new Map<LiveDragKey, {
-    expectedPositionX: number
-    expectedPositionY: number
-    expectedUpdatedAt: number
-  }>())
+  const journeyConfirmed = useRef(new Map<LiveDragKey, JourneyPlacementCasBaseline>())
   const activeIdRef = useRef<string | null>(null)
   activeIdRef.current = activeId
 
@@ -552,27 +555,24 @@ export function CanvasPage() {
     }
   }, [])
 
-  const isStaleRecordError = (cause: unknown): boolean =>
-    cause instanceof Error && cause.message.includes('STALE_RECORD')
-
-  /** 从权威 DTO 刷新已确认 CAS 基线（loadContent 与成功 IPC 返回值共用）。 */
+  /** 从权威画布 DTO 刷新已确认 CAS 基线（loadContent 使用 Batch 5.5.1 共用 helper）。 */
   const syncJourneyConfirmed = useCallback((list: CanvasJourney[]) => {
-    for (const item of list) {
-      journeyConfirmed.current.set(canvasLiveDragKey.journey(item.placement.journey_id), {
-        expectedPositionX: item.placement.position_x,
-        expectedPositionY: item.placement.position_y,
-        expectedUpdatedAt: item.placement.updated_at
-      })
-      for (const node of item.nodes) {
-        if (!node.event_id) continue
-        journeyConfirmed.current.set(canvasLiveDragKey.journeyEvent(node.event_id), {
-          expectedPositionX: node.position_x,
-          expectedPositionY: node.position_y,
-          expectedUpdatedAt: node.updated_at
-        })
-      }
-    }
+    syncJourneyBaselinesFromCanvas(journeyConfirmed.current, list)
   }, [])
+
+  /** Journey 提交的 UI 保存状态回调（仅由最新且当前画布的操作触发）。 */
+  const journeySaveHandlers = useMemo(() => ({
+    onSaving: () => setSaveState('saving'),
+    onSaved: () => {
+      setSaveState('saved')
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = window.setTimeout(() => setSaveState('idle'), 1600)
+    },
+    onConflict: () => {
+      setError('')
+      setSaveState('idle')
+    }
+  }), [])
 
   const loadCanvases = useCallback(async () => {
     try {
@@ -620,52 +620,6 @@ export function CanvasPage() {
       setLoadState('error')
     }
   }, [syncJourneyConfirmed])
-
-  /**
-   * 实体级串行提交（Batch 5.4.3）：
-   * - CAS 基线只取已确认持久化状态，不取乐观目标；
-   * - 队列按 LiveDragKey 隔离，同一实体按序提交，不同实体并行；
-   * - 异步返回校验 seq 与 canvasId，旧响应不得覆盖新状态；
-   * - STALE_RECORD 以 SQLite 权威状态重读对齐，绝不回滚到过时 previous。
-   */
-  const commitJourneyMove = useCallback(async (params: {
-    key: LiveDragKey
-    canvasId: string
-    seq: number
-    rollback: () => void
-    send: (expected?: {
-      expectedPositionX: number
-      expectedPositionY: number
-      expectedUpdatedAt: number
-    }) => Promise<CanvasJourneyPlacement>
-  }) => {
-    await journeyGuard.current.enqueueCommit(params.key, async () => {
-      if (!journeyGuard.current.isLatest(params.key, params.seq)) return
-      if (activeIdRef.current !== params.canvasId) return
-      const expected = journeyConfirmed.current.get(params.key)
-      try {
-        const confirmed = await params.send(expected)
-        if (!journeyGuard.current.isLatest(params.key, params.seq)) return
-        if (activeIdRef.current !== params.canvasId) return
-        journeyConfirmed.current.set(params.key, {
-          expectedPositionX: confirmed.position_x,
-          expectedPositionY: confirmed.position_y,
-          expectedUpdatedAt: confirmed.updated_at
-        })
-      } catch (cause) {
-        if (!journeyGuard.current.isLatest(params.key, params.seq)) return
-        if (isStaleRecordError(cause)) {
-          setError('')
-          setSaveState('idle')
-          if (activeIdRef.current === params.canvasId) void loadContent(params.canvasId, true)
-          return
-        }
-        if (activeIdRef.current !== params.canvasId) return
-        params.rollback()
-        throw cause
-      }
-    })
-  }, [loadContent])
 
   /** 删除一条手动连线（removeEdge 幂等；失败以数据库为准回读）。 */
   const removeEdgeById = useCallback(
@@ -1802,21 +1756,36 @@ export function CanvasPage() {
                         )
                       )
                       void commitJourneyMove({
+                        guard: journeyGuard.current,
                         key,
-                        canvasId,
                         seq,
-                        rollback,
+                        canvasId,
+                        isActiveCanvas: () => activeIdRef.current === canvasId,
+                        baselines: journeyConfirmed.current,
+                        resync: () => loadContent(canvasId, true),
                         send: (expected) =>
-                          withSave(() =>
-                            api.canvas.moveJourney(
-                              canvasId,
-                              journey.placement.journey_id,
-                              positionX,
-                              positionY,
-                              expected
-                            )
-                          )
-                      }).catch(() => undefined)
+                          api.canvas.moveJourney(
+                            canvasId,
+                            journey.placement.journey_id,
+                            positionX,
+                            positionY,
+                            expected
+                          ),
+                        // Group 事务同时改写了全部关联 Event 的坐标与 updated_at：
+                        // 用同一事务返回的权威 placement 全量交接 Event 基线
+                        applyConfirmedBaselines: (result) =>
+                          applyGroupConfirmedBaselines(
+                            journeyConfirmed.current,
+                            journey.placement.journey_id,
+                            result
+                          ),
+                        rollback,
+                        ...journeySaveHandlers,
+                        onError: (message) => {
+                          setError(message)
+                          setSaveState('error')
+                        }
+                      })
                     }}
                     onEventMoved={(eventId, positionX, positionY) => {
                       const key = canvasLiveDragKey.journeyEvent(eventId)
@@ -1873,21 +1842,30 @@ export function CanvasPage() {
                         )
                       )
                       void commitJourneyMove({
+                        guard: journeyGuard.current,
                         key,
-                        canvasId,
                         seq,
-                        rollback,
+                        canvasId,
+                        isActiveCanvas: () => activeIdRef.current === canvasId,
+                        baselines: journeyConfirmed.current,
+                        resync: () => loadContent(canvasId, true),
                         send: (expected) =>
-                          withSave(() =>
-                            api.canvas.moveJourneyEvent(
-                              canvasId,
-                              eventId,
-                              positionX,
-                              positionY,
-                              expected
-                            )
-                          )
-                      }).catch(() => undefined)
+                          api.canvas.moveJourneyEvent(
+                            canvasId,
+                            eventId,
+                            positionX,
+                            positionY,
+                            expected
+                          ),
+                        applyConfirmedBaselines: (placement) =>
+                          applyEventConfirmedBaseline(journeyConfirmed.current, eventId, placement),
+                        rollback,
+                        ...journeySaveHandlers,
+                        onError: (message) => {
+                          setError(message)
+                          setSaveState('error')
+                        }
+                      })
                     }}
                   />
                 ))}

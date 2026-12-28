@@ -589,6 +589,15 @@ export const canvasJourneySchema = z.object({
 export type CanvasJourney = z.infer<typeof canvasJourneySchema>
 
 /**
+ * Batch 5.5.1：Group 拖动提交的权威结果。
+ * `events` 来自同一 SQLite 事务，仅供 Renderer 交接 Event 的 CAS 确认基线。
+ */
+export type CanvasJourneyMoveResult = {
+  placement: CanvasJourneyPlacement
+  events: CanvasJourneyPlacement[]
+}
+
+/**
  * 观察确定性（引擎 `GitFileDiff.observation` 的持久化值域，P5.1 起为共享
  * 严格类型）：`changed` = 工作区净变化已确定；`unavailable` = 无法判定；
  * `null` 仅表示 **Migration 18 之前的历史行**（没有该记录，绝不回填）。

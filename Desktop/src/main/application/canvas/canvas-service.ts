@@ -46,7 +46,7 @@ import {
   getGroupPlacement,
   listPlacements,
   moveJourneyEvent,
-  moveJourneyGroup,
+  moveJourneyGroupWithEvents,
   placeJourney,
   readJourneyGeometryBundle,
   removeJourneyFromCanvas as removeJourneyFromCanvasRow,
@@ -883,8 +883,11 @@ export class CanvasService {
     return { created: true, ...placed }
   }
 
-  /** 挪动分组：分组行改绝对位置，组内事件行同步平移（保持相对关系）。 */
-  moveJourneyGroupOnCanvas(input: {
+  /**
+   * 挪动分组（Batch 5.5.1 详细返回）：同一事务返回分组行 + 关联 Event 的权威
+   * placement，供 Renderer 交接 Event 的 CAS 确认基线（不伪造 updated_at）。
+   */
+  moveJourneyGroupOnCanvasWithEvents(input: {
     canvasId: string
     journeyId: string
     positionX: number
@@ -892,9 +895,9 @@ export class CanvasService {
     expected?: JourneyPlacementCas
   }) {
     assertFinitePosition(input.positionX, input.positionY)
-    let updated: JourneyPlacement | null
+    let moved: ReturnType<typeof moveJourneyGroupWithEvents>
     try {
-      updated = moveJourneyGroup(this.db, {
+      moved = moveJourneyGroupWithEvents(this.db, {
         canvasId: input.canvasId,
         journeyId: input.journeyId,
         positionX: input.positionX,
@@ -907,14 +910,28 @@ export class CanvasService {
     } catch (cause) {
       throw mapJourneyPlacementError(cause)
     }
-    if (!updated) {
+    if (!moved) {
       throw new ApplicationError(
         'NOT_FOUND',
         `journey ${input.journeyId} is not on canvas ${input.canvasId}`
       )
     }
     this.events.emit('canvas')
-    return placementDto(updated)
+    return {
+      placement: placementDto(moved.group),
+      events: moved.events.map(placementDto)
+    }
+  }
+
+  /** 挪动分组：分组行改绝对位置，组内事件行同步平移（保持相对关系）。 */
+  moveJourneyGroupOnCanvas(input: {
+    canvasId: string
+    journeyId: string
+    positionX: number
+    positionY: number
+    expected?: JourneyPlacementCas
+  }) {
+    return this.moveJourneyGroupOnCanvasWithEvents(input).placement
   }
 
   /** 挪动单个事件节点：只写这一行，sequence 与业务 Edge 一个字节都不动。 */

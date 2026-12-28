@@ -506,7 +506,7 @@ export function registerIpc(params: {
       expectedPositionY?: number
       expectedUpdatedAt?: number
     }
-    return services.canvas.moveJourneyGroupOnCanvas(value)
+    return services.canvas.moveJourneyGroupOnCanvasWithEvents(value)
   })
   handle(IPC.canvasJourneyEventMove, (input) => {
     const value = input as {

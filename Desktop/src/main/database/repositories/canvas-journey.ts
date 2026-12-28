@@ -220,7 +220,18 @@ function withCasConditions(
   ]
 }
 
-export function moveJourneyGroup(
+export type JourneyGroupMoveResult = {
+  /** 分组行权威摆位。 */
+  group: JourneyPlacement
+  /** 同一事务内被 delta 平移后的全部事件行权威摆位（含更新后的 updated_at）。 */
+  events: JourneyPlacement[]
+}
+
+/**
+ * 挪动分组（Batch 5.5.1）：与 `moveJourneyGroup` 同一事务，但同时返回关联
+ * Event 的权威 placement，供 Renderer 交接 Event 的 CAS 确认基线。
+ */
+export function moveJourneyGroupWithEvents(
   db: Db,
   input: {
     canvasId: string
@@ -232,7 +243,7 @@ export function moveJourneyGroup(
     /** 省略时保持旧行为；传入时在 SQL UPDATE 的 WHERE 内原子比对。 */
     expected?: JourneyPlacementCas
   }
-): JourneyPlacement | null {
+): JourneyGroupMoveResult | null {
   return db.transaction((tx) => {
     const scoped = tx as unknown as Db
     const group = getGroupPlacement(scoped, input.canvasId, input.journeyId)
@@ -281,8 +292,29 @@ export function moveJourneyGroup(
         )
         .run()
     }
-    return getGroupPlacement(scoped, input.canvasId, input.journeyId)
+    const updatedGroup = getGroupPlacement(scoped, input.canvasId, input.journeyId)
+    if (!updatedGroup) return null
+    return {
+      group: updatedGroup,
+      events: listEventPlacements(scoped, input.canvasId, input.journeyId)
+    }
   })
+}
+
+export function moveJourneyGroup(
+  db: Db,
+  input: {
+    canvasId: string
+    journeyId: string
+    positionX: number
+    positionY: number
+    now: number
+    manual: boolean
+    /** 省略时保持旧行为；传入时在 SQL UPDATE 的 WHERE 内原子比对。 */
+    expected?: JourneyPlacementCas
+  }
+): JourneyPlacement | null {
+  return moveJourneyGroupWithEvents(db, input)?.group ?? null
 }
 
 /**

@@ -59,6 +59,7 @@ import type { CanvasActivityEvent } from './entities/canvas-activity'
 import type {
   CanvasJourney,
   CanvasJourneyPlacement,
+  CanvasJourneyMoveResult,
   JourneyArtifact,
   JourneyCard,
   JourneyDetail,
@@ -355,14 +356,14 @@ export interface RendererApi {
     journeys: (canvasId: string) => Promise<CanvasJourney[]>
     /** 把一条 Journey 放进画布；已存在则幂等地返回现状。 */
     addJourney: (canvasId: string, journeyId: string) => Promise<CanvasJourney>
-    /** 挪动分组（组内事件同步平移）；可选 CAS 基线，返回权威摆位。 */
+    /** 挪动分组（组内事件同步平移）；可选 CAS 基线，返回分组 + 关联 Event 权威摆位。 */
     moveJourney: (
       canvasId: string,
       journeyId: string,
       positionX: number,
       positionY: number,
       expected?: { expectedPositionX: number; expectedPositionY: number; expectedUpdatedAt: number }
-    ) => Promise<CanvasJourneyPlacement>
+    ) => Promise<CanvasJourneyMoveResult>
     /** 挪动单个事件节点；只写摆位，不碰 sequence 与业务 Edge；可选 CAS 基线，返回权威摆位。 */
     moveJourneyEvent: (
       canvasId: string,
