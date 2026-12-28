@@ -2,7 +2,7 @@ import { memo, useCallback, useSyncExternalStore } from 'react'
 import { Circle, Group, Line, Rect, Text } from 'react-konva'
 import type { CanvasEdge, CanvasNodeWithRecord } from '@shared/contracts'
 import { getCanvasEdgeGeometry } from '@shared/domain/canvas-edge-geometry'
-import { liveDrag } from './canvas-live-drag'
+import { canvasLiveDragKey, liveDrag } from './canvas-live-drag'
 import { edgePulses, pulseDots, pulsePhase } from './canvas-edge-pulse'
 import { themeColors } from '../../shared/tokens'
 
@@ -11,7 +11,7 @@ import { themeColors } from '../../shared/tokens'
  *
  * - **绘制语义与旧 `CanvasEdgesLayer` 完全一致**：仍使用旧二次贝塞尔
  *   `getCanvasEdgeGeometry`，Phase 2 不切换生产绘制 API。
- * - **增量边界**：按节点订阅 `liveDrag.subscribeNode`（替代旧的整层
+ * - **增量边界**：按 node 命名空间 Key 订阅 `liveDrag.subscribeKey`（替代旧的整层
  *   `liveDrag.subscribe`），拖动时只有相邻边重渲染；脉冲走边级通道
  *   `edgePulses.subscribeEdgeFrame(edge.id)`（P1-1），其他边脉冲与空闲期
  *   都不触发本组件重渲染。
@@ -60,14 +60,16 @@ function CanvasEdgeItemImpl(props: CanvasEdgeItemProps) {
   const colors = themeColors()
   const { edge } = props
 
-  // 节点级实时坐标订阅：仅本边两端变化时重渲染（§24.5）。
+  // 节点级实时坐标订阅：仅本边两端变化时重渲染（§24.5），统一走 node 命名空间。
+  const fromKey = canvasLiveDragKey.node(edge.fromNodeID)
+  const toKey = canvasLiveDragKey.node(edge.toNodeID)
   const fromLive = useSyncExternalStore(
-    useCallback((cb: () => void) => liveDrag.subscribeNode(edge.fromNodeID, cb), [edge.fromNodeID]),
-    useCallback(() => liveDrag.getNodeSnapshot(edge.fromNodeID), [edge.fromNodeID])
+    useCallback((cb: () => void) => liveDrag.subscribeKey(fromKey, cb), [fromKey]),
+    useCallback(() => liveDrag.getKeySnapshot(fromKey), [fromKey])
   )
   const toLive = useSyncExternalStore(
-    useCallback((cb: () => void) => liveDrag.subscribeNode(edge.toNodeID, cb), [edge.toNodeID]),
-    useCallback(() => liveDrag.getNodeSnapshot(edge.toNodeID), [edge.toNodeID])
+    useCallback((cb: () => void) => liveDrag.subscribeKey(toKey, cb), [toKey]),
+    useCallback(() => liveDrag.getKeySnapshot(toKey), [toKey])
   )
   // 边级脉冲订阅（P1-1）：只有本边脉冲开始 / 运动帧 / 到期清理才重渲染本边；
   // 其他边脉冲、空闲状态都不会触发本组件。

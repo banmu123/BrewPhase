@@ -4,7 +4,7 @@ import {
   pointOnQuadratic,
   type CanvasEdgeNodeBox
 } from '../../src/shared/domain/canvas-edge-geometry'
-import { liveDrag } from '../../src/renderer/src/features/canvas/canvas-live-drag'
+import { canvasLiveDragKey, liveDrag } from '../../src/renderer/src/features/canvas/canvas-live-drag'
 
 /**
  * Canvas 连线几何（唯一公式来源）+ 拖拽实时坐标 store：
@@ -112,6 +112,7 @@ describe('getCanvasEdgeGeometry', () => {
 })
 
 describe('liveDrag store', () => {
+  const nodeKey = canvasLiveDragKey.node
   let rafQueue: Array<() => void>
   let rafSpy: ReturnType<typeof vi.fn>
 
@@ -143,40 +144,40 @@ describe('liveDrag store', () => {
   it('set 合并到每帧一次快照替换并通知订阅者', () => {
     const listener = vi.fn()
     const unsubscribe = liveDrag.subscribe(listener)
-    liveDrag.set('a', 10, 20)
+    liveDrag.set(nodeKey('a'), 10, 20)
     expect(listener).not.toHaveBeenCalled() // 未到帧：不通知
-    liveDrag.set('b', 30, 40)
+    liveDrag.set(nodeKey('b'), 30, 40)
     expect(rafQueue).toHaveLength(1) // 两次 set 共享同一帧
     flushFrame()
     expect(listener).toHaveBeenCalledTimes(1)
     const snapshot = liveDrag.getSnapshot()
-    expect(snapshot.get('a')).toEqual({ x: 10, y: 20 })
-    expect(snapshot.get('b')).toEqual({ x: 30, y: 40 })
+    expect(snapshot.get(nodeKey('a'))).toEqual({ x: 10, y: 20 })
+    expect(snapshot.get(nodeKey('b'))).toEqual({ x: 30, y: 40 })
     unsubscribe()
   })
 
   it('clear 取消 pending 帧：dragend 的最终位置不被旧坐标覆盖', () => {
     const listener = vi.fn()
     liveDrag.subscribe(listener)
-    liveDrag.set('a', 10, 20)
+    liveDrag.set(nodeKey('a'), 10, 20)
     expect(rafQueue).toHaveLength(1)
-    liveDrag.clear('a')
+    liveDrag.clear(nodeKey('a'))
     expect(rafQueue).toHaveLength(0) // pending RAF 已取消
     flushFrame()
     expect(listener).not.toHaveBeenCalled()
-    expect(liveDrag.getSnapshot().has('a')).toBe(false)
+    expect(liveDrag.getSnapshot().has(nodeKey('a'))).toBe(false)
   })
 
   it('快照引用稳定：无 flush 时 getSnapshot 返回同一对象', () => {
     const first = liveDrag.getSnapshot()
     expect(liveDrag.getSnapshot()).toBe(first)
-    liveDrag.set('a', 1, 2)
+    liveDrag.set(nodeKey('a'), 1, 2)
     flushFrame()
     expect(liveDrag.getSnapshot()).not.toBe(first)
   })
 
   it('clearAll 清空快照与 pending（卸载兜底）', () => {
-    liveDrag.set('a', 1, 2)
+    liveDrag.set(nodeKey('a'), 1, 2)
     liveDrag.clearAll()
     expect(rafQueue).toHaveLength(0)
     expect(liveDrag.getSnapshot().size).toBe(0)

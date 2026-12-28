@@ -27,7 +27,7 @@ import {
 } from '@shared/canvas-playback'
 import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
 import { linkCoverHeight } from '@shared/domain/canvas-card-layout'
-import { liveDrag } from './canvas-live-drag'
+import { canvasLiveDragKey, liveDrag } from './canvas-live-drag'
 import { edgePulses, prefersReducedMotion } from './canvas-edge-pulse'
 import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
@@ -369,7 +369,10 @@ export function CanvasPage() {
     arrangeTween.current = tween
     // 起点：该节点当前临时位置（连续两次布局不闪跳），否则事件里的 from
     const fromPositions = new Map(
-      moves.map((move) => [move.nodeId, liveDrag.getNodeSnapshot(move.nodeId) ?? { x: move.fromX, y: move.fromY }])
+      moves.map((move) => [
+        move.nodeId,
+        liveDrag.getKeySnapshot(canvasLiveDragKey.node(move.nodeId)) ?? { x: move.fromX, y: move.fromY }
+      ])
     )
     const step = (): void => {
       if (arrangeTween.current !== tween) return // 已被新事件取代
@@ -380,7 +383,7 @@ export function CanvasPage() {
         if (activeDrags.current.has(move.nodeId)) continue // 用户正在手动拖：不打架
         const from = fromPositions.get(move.nodeId) ?? { x: move.fromX, y: move.fromY }
         liveDrag.set(
-          move.nodeId,
+          canvasLiveDragKey.node(move.nodeId),
           from.x + (move.toX - from.x) * eased,
           from.y + (move.toY - from.y) * eased
         )
@@ -389,7 +392,7 @@ export function CanvasPage() {
         tween.frame = requestAnimationFrame(step)
       } else {
         for (const move of tween.moves) {
-          if (!activeDrags.current.has(move.nodeId)) liveDrag.clear(move.nodeId)
+          if (!activeDrags.current.has(move.nodeId)) liveDrag.clear(canvasLiveDragKey.node(move.nodeId))
         }
         arrangeTween.current = null
       }
@@ -1418,11 +1421,11 @@ export function CanvasPage() {
                     onDragStart={(x, y) => {
                       activeDrags.current.add(node.id)
                       // dragstart 即写实时坐标：零移动的拖拽也让关联线对齐真实起点
-                      liveDrag.set(node.id, x, y)
+                      liveDrag.set(canvasLiveDragKey.node(node.id), x, y)
                     }}
                     onLiveMove={(x, y) => {
                       // 拖动中只更新内存临时坐标（rAF 合并），不碰 IPC / 数据库
-                      liveDrag.set(node.id, x, y)
+                      liveDrag.set(canvasLiveDragKey.node(node.id), x, y)
                     }}
                     onMoved={async (positionX, positionY) => {
                       const previous = {
@@ -1435,7 +1438,7 @@ export function CanvasPage() {
                       activeDrags.current.delete(node.id)
                       // 先清临时坐标（连带取消 pending RAF）再提交最终位置：
                       // edges 层同一帧只渲染一次最终几何，不闪回旧值
-                      liveDrag.clear(node.id)
+                      liveDrag.clear(canvasLiveDragKey.node(node.id))
                       setNodes((current) =>
                         current.map((item) =>
                           item.id === node.id
@@ -2279,9 +2282,10 @@ function NodePlaySurface(props: {
   const embedHostOrigin = useEmbedHostOrigin()
   // 播放器浮在节点上：坐标必须与节点、连线共用同一份临时坐标（liveDrag）——
   // 手动拖动与 AI 自动布局过渡期间，播放器都不能留在旧位置。
+  const nodeDragKey = canvasLiveDragKey.node(node.id)
   const livePosition = useSyncExternalStore(
-    (callback) => liveDrag.subscribeNode(node.id, callback),
-    () => liveDrag.getNodeSnapshot(node.id)
+    (callback) => liveDrag.subscribeKey(nodeDragKey, callback),
+    () => liveDrag.getKeySnapshot(nodeDragKey)
   )
   const nodeX = livePosition ? livePosition.x : node.positionX
   const nodeY = livePosition ? livePosition.y : node.positionY
@@ -2784,9 +2788,10 @@ function CanvasNodeShape(props: {
   const playback = playbackOf(node)
   // 按节点订阅实时坐标：手动拖动 = Konva 原生拖拽（值相同，重渲染无害）；
   // AI 自动布局过渡 = 程序化写入（只有移动中的节点逐帧重渲染）。
+  const nodeDragKey = canvasLiveDragKey.node(node.id)
   const livePosition = useSyncExternalStore(
-    (callback) => liveDrag.subscribeNode(node.id, callback),
-    () => liveDrag.getNodeSnapshot(node.id)
+    (callback) => liveDrag.subscribeKey(nodeDragKey, callback),
+    () => liveDrag.getKeySnapshot(nodeDragKey)
   )
   const nodeX = livePosition ? livePosition.x : node.positionX
   const nodeY = livePosition ? livePosition.y : node.positionY
