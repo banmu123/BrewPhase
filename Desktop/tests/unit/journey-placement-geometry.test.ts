@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  baseJourneyGroupBox,
   computeCanvasJourneyGeometry,
   computeJourneyGeometry,
   isAdjacentJourneyEvent,
   subtractJourneyTray,
-  type JourneyGeometryEvent
+  type JourneyGeometryEvent,
+  type JourneyGeometryLink
 } from '../../src/shared/domain/journey-placement-geometry'
 import {
   JOURNEY_GROUP_HEADER,
@@ -206,6 +208,62 @@ describe('computeJourneyGeometry：Event 越界与占用并集', () => {
     const outside = { x: tray.x + tray.width + 40, y: tray.y + 10, width: 100, height: 80 }
     expect(subtractJourneyTray(inside, tray)).toEqual([])
     expect(subtractJourneyTray(outside, tray)).toEqual([outside])
+  })
+})
+
+describe('baseJourneyGroupBox：首次放置与统一几何同源', () => {
+  const events = [event('e1', 1), event('e2', 2, 340, 0), event('e3', 3, 680, 0), event('e4', 4, 1020, 0)]
+  const links: JourneyGeometryLink[] = [
+    { id: 'l1', eventId: 'e1', recordId: 'r1' },
+    { id: 'l2', eventId: 'e2', recordId: 'r2' },
+    { id: 'l3', eventId: 'e1', recordId: 'r2' }
+  ]
+
+  function expected(edgeList: { fromEventId: string; toEventId: string }[], linkList: JourneyGeometryLink[]) {
+    return computeJourneyGeometry({
+      originX: 0,
+      originY: 0,
+      events,
+      edges: edgeList,
+      links: linkList,
+      collapsed: false
+    })
+  }
+
+  it('无 links 时不增加 lane reserve，与统一几何一致', () => {
+    const box = baseJourneyGroupBox({ events, edges: [], links: [] })
+    const geometry = expected([], [])
+    expect(geometry.laneReserve).toBe(0)
+    expect({ width: box.width, height: box.height }).toEqual({ width: geometry.boxWidth, height: geometry.boxHeight })
+    expect(box.originInset).toEqual(JOURNEY_GROUP_INSET)
+  })
+
+  it('已有一个 link 时纳入 60px lane reserve，与统一几何一致', () => {
+    const one = links.slice(0, 1)
+    const box = baseJourneyGroupBox({ events, edges: [], links: one })
+    const geometry = expected([], one)
+    expect(geometry.laneReserve).toBe(60)
+    expect({ width: box.width, height: box.height }).toEqual({ width: geometry.boxWidth, height: geometry.boxHeight })
+    expect(box.height).toBe(baseJourneyGroupBox({ events, edges: [], links: [] }).height + 60)
+  })
+
+  it('多个 links 不叠加独立通道；非相邻业务边仍按既有公式增加高度', () => {
+    const noLinks = baseJourneyGroupBox({ events, edges: [], links: [] })
+    const oneLink = baseJourneyGroupBox({ events, edges: [], links: links.slice(0, 1) })
+    const threeLinks = baseJourneyGroupBox({ events, edges: [], links })
+    expect(threeLinks.height).toBe(oneLink.height)
+    expect(threeLinks.width).toBe(oneLink.width)
+    expect(threeLinks.height).toBe(noLinks.height + 60)
+
+    for (const edgeList of [
+      [{ fromEventId: 'e4', toEventId: 'e1' }],
+      [{ fromEventId: 'e4', toEventId: 'e1' }, { fromEventId: 'e3', toEventId: 'e1' }]
+    ]) {
+      const box = baseJourneyGroupBox({ events, edges: edgeList, links })
+      const geometry = expected(edgeList, links)
+      expect(geometry.laneReserve).toBe(edgeList.length === 1 ? 60 : 71)
+      expect({ width: box.width, height: box.height }).toEqual({ width: geometry.boxWidth, height: geometry.boxHeight })
+    }
   })
 })
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { eq } from 'drizzle-orm'
+import { asc, eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { McpScope, RecordDraft } from '@shared/contracts'
 import { openDatabase, type DatabaseHandle } from '../../src/main/database/client'
@@ -14,7 +14,8 @@ import {
   canvasNodes,
   canvasNotes,
   changeLog,
-  journeyRecordLinks
+  journeyRecordLinks,
+  records
 } from '../../src/main/database/schema'
 import { ApplicationEvents } from '../../src/main/application/events/application-events'
 import { CanvasService } from '../../src/main/application/canvas/canvas-service'
@@ -30,13 +31,23 @@ import { isApplicationError } from '../../src/main/application/errors'
 import * as canvasRepo from '../../src/main/database/repositories/canvas'
 import * as recordsRepo from '../../src/main/database/repositories/records'
 import { insertEdge } from '../../src/main/database/repositories/agent-journeys'
-import { createLink } from '../../src/main/database/repositories/agent-journey-supplements'
+import {
+  createLink,
+  listLinksForJourney
+} from '../../src/main/database/repositories/agent-journey-supplements'
 import {
   listPlacements,
   readJourneyGeometryBundle
 } from '../../src/main/database/repositories/canvas-journey'
 import { readCanvasArrangeSnapshot } from '../../src/main/application/canvas/canvas-layout'
-import { JOURNEY_GROUP_HEADER, JOURNEY_GROUP_HEAD_GAP, JOURNEY_NODE_SIZE } from '../../src/shared/domain/journey-layout'
+import {
+  JOURNEY_GROUP_HEADER,
+  JOURNEY_GROUP_HEAD_GAP,
+  JOURNEY_NODE_SIZE,
+  layoutJourneyEvents
+} from '../../src/shared/domain/journey-layout'
+import { computeJourneyGeometry } from '../../src/shared/domain/journey-placement-geometry'
+import { intersects, PLACEMENT, type Rect } from '../../src/shared/domain/placement'
 
 /**
  * Batch 5.2：真实 SQLite 上的 Journey 视觉几何、静态占用、指纹与 LayoutPlan 失效闭环。
@@ -413,5 +424,347 @@ describe('LayoutPlan 失效与零部分写入', () => {
       expect(overlaps).toBe(false)
     }
     expect(occupied.length).toBeGreaterThan(1) // 托盘 + Event 越界部分
+  })
+})
+
+/**
+ * Batch 5.2.1：首次放置时已有跨记录关联的几何一致性。
+ * 障碍坐标按 nextNodeOrigin 的逐行扫描算法推导（行内先扫 60 列，
+ * 候选宽 = boxWidth + gap、候选高 = boxHeight + gap），使「旧实现按无 links
+ * 尺寸避让、渲染时再扩张 60px」必然撞上障碍，而修复后必须换候选位避让。
+ */
+describe('首次放置几何一致性（Batch 5.2.1）', () => {
+  function createJourney(title: string, eventCount = 4): { journeyId: string; eventIds: string[] } {
+    const now = Date.now()
+    const jid = randomUUID()
+    handle.db.insert(agentJourneys).values({
+      id: jid,
+      title,
+      goal: '验证首次放置几何',
+      status: 'created',
+      sourceClientId: randomUUID(),
+      sourceAgent: 'codex',
+      model: 'test',
+      workContextId: null,
+      createdAt: now,
+      startedAt: null,
+      updatedAt: now,
+      completedAt: null,
+      captureMode: 'workflow_summary',
+      schemaVersion: 1
+    }).run()
+    const eids = Array.from({ length: eventCount }, (_, index) => {
+      const id = randomUUID()
+      const sequence = index + 1
+      handle.db.insert(agentJourneyEvents).values({
+        id,
+        journeyId: jid,
+        sequence,
+        eventType: 'plan',
+        role: 'agent',
+        status: 'completed',
+        evidenceLevel: 'agent_reported',
+        title: `事件 ${sequence}`,
+        summary: '',
+        content: '',
+        reason: '',
+        sourceClientId: randomUUID(),
+        sourceAgent: 'codex',
+        model: 'test',
+        attemptId: null,
+        parentEventId: null,
+        idempotencyKey: randomUUID(),
+        occurredAt: now,
+        receivedAt: now,
+        updatedAt: now,
+        metadata: null
+      }).run()
+      return id
+    })
+    return { journeyId: jid, eventIds: eids }
+  }
+
+  function domainRows(targetJourneyId: string) {
+    return {
+      events: handle.db.select().from(agentJourneyEvents)
+        .where(eq(agentJourneyEvents.journeyId, targetJourneyId))
+        .orderBy(asc(agentJourneyEvents.sequence)).all(),
+      edges: handle.db.select().from(agentJourneyEdges)
+        .where(eq(agentJourneyEdges.journeyId, targetJourneyId))
+        .orderBy(asc(agentJourneyEdges.id)).all(),
+      links: listLinksForJourney(handle.db, targetJourneyId)
+    }
+  }
+
+  /** 用统一几何 Domain 独立推导首次放置后的完整视觉尺寸（includeLinks=false 模拟旧口径）。 */
+  function geometryForFirstPlacement(targetJourneyId: string, includeLinks: boolean) {
+    const { events, edges, links } = domainRows(targetJourneyId)
+    const relative = layoutJourneyEvents(events, edges)
+    return computeJourneyGeometry({
+      originX: 0,
+      originY: 0,
+      events: relative.map((node) => ({
+        eventId: node.eventId,
+        sequence: events.find((event) => event.id === node.eventId)?.sequence ?? 0,
+        positionX: node.x,
+        positionY: node.y,
+        width: node.width,
+        height: node.height
+      })),
+      edges: edges.map((edge) => ({ fromEventId: edge.fromEventId, toEventId: edge.toEventId })),
+      links: includeLinks
+        ? links.map((link) => ({ id: link.id, eventId: link.eventId, recordId: link.recordId }))
+        : [],
+      collapsed: false
+    })
+  }
+
+  function obstaclesFor(targetJourneyId: string): Rect[] {
+    return [
+      ...canvasRepo.listNodes(handle.db, canvasId).map((node) => ({
+        x: node.positionX, y: node.positionY, width: node.width, height: node.height
+      })),
+      ...canvasRepo.listNotes(handle.db, canvasId).map((note) => ({
+        x: note.positionX, y: note.positionY, width: note.width, height: note.height
+      })),
+      ...readJourneyGeometryBundle(handle.db, canvasId).records
+        .filter((record) => record.journeyId !== targetJourneyId)
+        .flatMap((record) => record.geometry.occupiedRects)
+    ]
+  }
+
+  function expectNoOverlap(rects: readonly Rect[], obstacles: readonly Rect[]): void {
+    for (const rect of rects) {
+      for (const obstacle of obstacles) {
+        expect(intersects(rect, obstacle, 0), `overlap ${JSON.stringify(rect)} vs ${JSON.stringify(obstacle)}`).toBe(false)
+      }
+    }
+  }
+
+  /** D：放置后重新计算与首次避让尺寸必须同一口径，且 occupied 与真实障碍无重叠。 */
+  function expectConsistentPlacement(targetJourneyId: string) {
+    const bundle = readJourneyGeometryBundle(handle.db, canvasId)
+    const snapshot = readCanvasArrangeSnapshot(handle.db, canvasId)
+    const expected = geometryForFirstPlacement(targetJourneyId, true)
+    const group = listPlacements(handle.db, canvasId)
+      .find((item) => item.journeyId === targetJourneyId && item.eventId === null)!
+    const record = bundle.records.find((item) => item.journeyId === targetJourneyId)!
+
+    // 首次用于 nextNodeOrigin 避让的最终尺寸 = 分组行尺寸 = 放置后重新计算的托盘尺寸
+    expect(group.width).toBe(expected.boxWidth)
+    expect(group.height).toBe(expected.boxHeight)
+    expect(record.geometry.boxWidth).toBe(expected.boxWidth)
+    expect(record.geometry.boxHeight).toBe(expected.boxHeight)
+    expect(record.geometry.laneReserve).toBe(expected.laneReserve)
+    expect(record.geometry.tray).toEqual({
+      x: group.positionX + expected.trayLocal.x,
+      y: group.positionY + expected.trayLocal.y,
+      width: expected.boxWidth,
+      height: expected.boxHeight
+    })
+    const noteRects = canvasRepo.listNotes(handle.db, canvasId).map((note) => ({
+      x: note.positionX, y: note.positionY, width: note.width, height: note.height
+    }))
+    expect(snapshot.occupied).toEqual([...noteRects, ...bundle.occupied])
+    expectNoOverlap(record.geometry.occupiedRects, obstaclesFor(targetJourneyId))
+    return { bundle, snapshot, expected, group, record }
+  }
+
+  it('A：无 links 的首次放置不增加 lane reserve，原有布局行为不回归', () => {
+    const expected = geometryForFirstPlacement(journeyId, true)
+    expect(expected.laneReserve).toBe(0)
+    expect(expected.boxWidth).toBe(1320)
+    expect(expected.boxHeight).toBe(248)
+
+    const placed = service.placeJourneyOnCanvas({ canvasId, journeyId })
+    expect(placed.created).toBe(true)
+    const { bundle, snapshot, record, group } = expectConsistentPlacement(journeyId)
+    expect(record.geometry.tray).toEqual({ x: 1336, y: 0, width: 1320, height: 248 })
+    expect(group.positionX).toBe(1336 + 18)
+    expect(group.positionY).toBe(JOURNEY_GROUP_HEADER + JOURNEY_GROUP_HEAD_GAP)
+    expect(snapshot.occupied).toEqual(bundle.occupied)
+    expect(bundle.occupied).toEqual([record.geometry.tray])
+  })
+
+  it('B：放置前已有一个 link，最终 60px lane reserve 纳入避让，不与已有 Node 重叠', () => {
+    // 1. Journey 尚未放入画布时先建立 Event ↔ Record link
+    const link = ctx.agentJourneys.addRecordLink({
+      journeyId, eventId: eventIds[0], recordId, relationshipType: 'references'
+    })
+    expect(listLinksForJourney(handle.db, journeyId)).toHaveLength(1)
+    expect(link.relationshipType).toBe('references')
+
+    const small = geometryForFirstPlacement(journeyId, false)
+    const full = geometryForFirstPlacement(journeyId, true)
+    expect(full.laneReserve).toBe(60)
+    expect(full.boxHeight).toBe(small.boxHeight + 60)
+    expect(full.boxWidth).toBe(small.boxWidth)
+
+    // 2. 构造确定性障碍：默认节点占据 (0,0,220,170)，新节点放在旧候选 (1336,0) 的 lane reserve 带内。
+    //    旧实现按 small.boxHeight 避让 → 选 (1336,0)，实际托盘扩张 60px 后压住该节点；
+    //    新实现按 full.boxHeight 避让 → 跳过该候选，行内继续扫到 (2672,0)。
+    const obstacleRecord = recordsRepo.createRecord(handle.db, handle.deviceId, recordDraft('通道障碍记录'))
+    const obstacleNode = canvasRepo.addNode(handle.db, handle.deviceId, canvasId, obstacleRecord.id)
+    canvasRepo.moveNode(
+      handle.db, handle.deviceId, obstacleNode.id,
+      full.boxWidth + PLACEMENT.gap + 64, small.boxHeight + PLACEMENT.gap, false
+    )
+    const movedNode = canvasRepo.listNodes(handle.db, canvasId).find((node) => node.id === obstacleNode.id)!
+    const obstacleRect = {
+      x: movedNode.positionX, y: movedNode.positionY, width: movedNode.width, height: movedNode.height
+    }
+    const oldCandidate = { x: full.boxWidth + PLACEMENT.gap, y: 0, width: full.boxWidth, height: full.boxHeight }
+    expect(intersects({ ...oldCandidate, height: small.boxHeight }, obstacleRect)).toBe(false)
+    expect(intersects(oldCandidate, obstacleRect)).toBe(true)
+
+    const placed = service.placeJourneyOnCanvas({ canvasId, journeyId })
+    expect(placed.created).toBe(true)
+    const { bundle, snapshot, record, group } = expectConsistentPlacement(journeyId)
+    // 几何证据：最终托盘 = (2672, 0, 1320, 308)，与旧候选 (1336, 0) 的 60px 扩张完全错开
+    expect(record.geometry.tray).toEqual({
+      x: 2 * (full.boxWidth + PLACEMENT.gap), y: 0, width: full.boxWidth, height: full.boxHeight
+    })
+    expect(record.geometry.tray.x).toBe(2672)
+    expect(group.height).toBe(full.boxHeight)
+    expect(record.geometry.laneReserve).toBe(60)
+    expect(snapshot.occupied).toEqual(bundle.occupied)
+    expectNoOverlap(bundle.occupied, obstaclesFor(journeyId))
+  })
+
+  it('B2：便签障碍同样按包含已有 link 的最终尺寸避让', () => {
+    ctx.agentJourneys.addRecordLink({
+      journeyId, eventId: eventIds[0], recordId, relationshipType: 'supports'
+    })
+    const small = geometryForFirstPlacement(journeyId, false)
+    const full = geometryForFirstPlacement(journeyId, true)
+    const note = canvasRepo.createNote(handle.db, handle.deviceId, {
+      canvasId,
+      positionX: full.boxWidth + PLACEMENT.gap + 64,
+      positionY: small.boxHeight + PLACEMENT.gap,
+      title: '通道便签'
+    })
+    const noteRect = { x: note.positionX, y: note.positionY, width: note.width, height: note.height }
+    expect(intersects({ x: full.boxWidth + PLACEMENT.gap, y: 0, width: full.boxWidth, height: full.boxHeight }, noteRect)).toBe(true)
+
+    service.placeJourneyOnCanvas({ canvasId, journeyId })
+    const { bundle, snapshot, record } = expectConsistentPlacement(journeyId)
+    expect(record.geometry.tray).toEqual({
+      x: 2 * (full.boxWidth + PLACEMENT.gap), y: 0, width: full.boxWidth, height: full.boxHeight
+    })
+    expect(snapshot.occupied).toEqual([noteRect, ...bundle.occupied])
+  })
+
+  it('C：多个已有 links 的 Journey 与统一几何一致，不按 link 数叠加通道', () => {
+    const linkedRecords = [1, 2, 3].map((index) =>
+      recordsRepo.createRecord(handle.db, handle.deviceId, recordDraft(`关联记录 ${index}`))
+    )
+    ctx.agentJourneys.addRecordLink({
+      journeyId, eventId: eventIds[0], recordId, relationshipType: 'references'
+    })
+    const threeLinks = createJourney('三关联 Journey', 4)
+    const threeTypes = ['references', 'supports', 'validates'] as const
+    threeTypes.forEach((type, index) => {
+      ctx.agentJourneys.addRecordLink({
+        journeyId: threeLinks.journeyId,
+        eventId: threeLinks.eventIds[index],
+        recordId: linkedRecords[index].id,
+        relationshipType: type
+      })
+    })
+    const twoLinks = createJourney('双关联 Journey', 4)
+    const twoTypes = ['produces', 'related_to'] as const
+    twoTypes.forEach((type, index) => {
+      ctx.agentJourneys.addRecordLink({
+        journeyId: twoLinks.journeyId,
+        eventId: twoLinks.eventIds[index],
+        recordId: linkedRecords[index].id,
+        relationshipType: type
+      })
+    })
+    const targets = [journeyId, threeLinks.journeyId, twoLinks.journeyId].map((id) => ({
+      id,
+      linkCount: listLinksForJourney(handle.db, id).length,
+      expected: geometryForFirstPlacement(id, true)
+    }))
+    expect(targets.map((item) => item.linkCount)).toEqual([1, 3, 2])
+
+    for (const target of targets) {
+      service.placeJourneyOnCanvas({ canvasId, journeyId: target.id })
+      const { record, group } = expectConsistentPlacement(target.id)
+      expect(record.geometry.laneReserve).toBe(60)
+      expect(group.height).toBe(target.expected.boxHeight)
+      expect(record.geometry.boxHeight).toBe(target.expected.boxHeight)
+      expect(record.geometry.boxWidth).toBe(target.expected.boxWidth)
+    }
+    const bundle = readJourneyGeometryBundle(handle.db, canvasId)
+    expect(new Set(bundle.records.map((item) => item.geometry.boxHeight)).size).toBe(1)
+    expect(readCanvasArrangeSnapshot(handle.db, canvasId).occupied).toEqual(bundle.occupied)
+    for (const record of bundle.records) expectNoOverlap(record.geometry.occupiedRects, obstaclesFor(record.journeyId))
+  })
+
+  it('D：已有 Journey 的 occupied 纳入后续首次放置避让，occupied 与快照一致', () => {
+    ctx.agentJourneys.addRecordLink({
+      journeyId, eventId: eventIds[0], recordId, relationshipType: 'references'
+    })
+    service.placeJourneyOnCanvas({ canvasId, journeyId })
+    const first = expectConsistentPlacement(journeyId)
+
+    const second = createJourney('后续 Journey', 4)
+    const secondRecord = recordsRepo.createRecord(handle.db, handle.deviceId, recordDraft('后续关联记录'))
+    ctx.agentJourneys.addRecordLink({
+      journeyId: second.journeyId,
+      eventId: second.eventIds[0],
+      recordId: secondRecord.id,
+      relationshipType: 'validates'
+    })
+    service.placeJourneyOnCanvas({ canvasId, journeyId: second.journeyId })
+    const after = expectConsistentPlacement(second.journeyId)
+    expect(after.record.geometry.laneReserve).toBe(60)
+    expect(after.record.geometry.tray.x).toBeGreaterThanOrEqual(
+      first.record.geometry.tray.x + first.record.geometry.tray.width + PLACEMENT.gap
+    )
+    expectNoOverlap(after.record.geometry.occupiedRects, [
+      ...obstaclesFor(second.journeyId),
+      ...first.record.geometry.occupiedRects
+    ])
+    const bundle = readJourneyGeometryBundle(handle.db, canvasId)
+    expect(readCanvasArrangeSnapshot(handle.db, canvasId).occupied).toEqual(bundle.occupied)
+    expect(fingerprint()).toBe(fingerprint())
+  })
+
+  it('E：建立 link 与首次放置均不改动 Event、sequence、业务边、原始 Record 与 link 类型', () => {
+    const snapshotDomain = () => ({
+      events: handle.db.select().from(agentJourneyEvents)
+        .where(eq(agentJourneyEvents.journeyId, journeyId))
+        .orderBy(asc(agentJourneyEvents.sequence)).all(),
+      edges: handle.db.select().from(agentJourneyEdges)
+        .where(eq(agentJourneyEdges.journeyId, journeyId))
+        .orderBy(asc(agentJourneyEdges.id)).all(),
+      record: handle.db.select().from(records).where(eq(records.id, recordId)).get(),
+      links: handle.db.select().from(journeyRecordLinks)
+        .where(eq(journeyRecordLinks.journeyId, journeyId))
+        .orderBy(asc(journeyRecordLinks.id)).all()
+    })
+    const before = snapshotDomain()
+    const changesBefore = handle.db.select().from(changeLog).all().length
+
+    const created = ctx.agentJourneys.addRecordLink({
+      journeyId, eventId: eventIds[2], recordId, relationshipType: 'validates'
+    })
+    const afterLink = snapshotDomain()
+    expect(afterLink.events).toEqual(before.events)
+    expect(afterLink.edges).toEqual(before.edges)
+    expect(afterLink.record).toEqual(before.record)
+    expect(afterLink.links).toHaveLength(before.links.length + 1)
+    expect(created.relationshipType).toBe('validates')
+
+    service.placeJourneyOnCanvas({ canvasId, journeyId })
+    const afterPlace = snapshotDomain()
+    expect(afterPlace.events).toEqual(before.events)
+    expect(afterPlace.edges).toEqual(before.edges)
+    expect(afterPlace.record).toEqual(before.record)
+    expect(afterPlace.links).toEqual(afterLink.links)
+    expect(afterPlace.links.find((item) => item.id === created.id)!.relationshipType).toBe('validates')
+    expect(handle.db.select().from(changeLog).all().length).toBe(changesBefore)
   })
 })

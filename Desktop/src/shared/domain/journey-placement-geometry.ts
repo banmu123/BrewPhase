@@ -10,9 +10,7 @@ import {
   JOURNEY_GROUP_LANE_SLOT_HEIGHT,
   JOURNEY_GROUP_MIN_BOX_WIDTH,
   JOURNEY_GROUP_PAD,
-  JOURNEY_GROUP_PADDING,
-  JOURNEY_MAX_COLUMNS,
-  JOURNEY_NODE_SIZE
+  JOURNEY_MAX_COLUMNS
 } from './journey-layout'
 
 /**
@@ -289,32 +287,27 @@ export function computeCanvasJourneyGeometry(journey: CanvasJourneyGeometrySourc
 }
 
 /**
- * 分组盒的基础尺寸（首次放置时使用，不含 links / 手动事件偏移）。
- * 与 `computeJourneyGeometry` 同源，避免 placeJourneyOnCanvas 再维护一套公式。
+ * 分组盒的基础尺寸（首次放置时使用，不含手动事件偏移）。
+ * 必须传入首次放置前已建立的跨记录 links，否则会少算底部 lane reserve，
+ * 使避让尺寸小于最终渲染尺寸。与 `computeJourneyGeometry` 同源，
+ * 避免 placeJourneyOnCanvas 再维护一套公式。
  */
 export function baseJourneyGroupBox(params: {
   events: readonly JourneyGeometryEvent[]
   edges: readonly JourneyGeometryEdge[]
+  links: readonly JourneyGeometryLink[]
 }): { width: number; height: number; originInset: typeof JOURNEY_GROUP_INSET } {
   const geometry = computeJourneyGeometry({
     originX: 0,
     originY: 0,
     events: params.events,
     edges: params.edges,
-    links: [],
+    links: params.links,
     collapsed: false
   })
   return {
     width: geometry.boxWidth,
     height: geometry.boxHeight,
     originInset: JOURNEY_GROUP_INSET
-  }
-}
-
-/** 空 Journey 的最小托盘尺寸（与 `journeyGroupRect([])` 一致）。 */
-export function emptyJourneyGroupBox(): { width: number; height: number } {
-  return {
-    width: JOURNEY_NODE_SIZE.width + JOURNEY_GROUP_PADDING.left + JOURNEY_GROUP_PADDING.right,
-    height: JOURNEY_GROUP_PADDING.top + JOURNEY_NODE_SIZE.height + JOURNEY_GROUP_PADDING.bottom
   }
 }

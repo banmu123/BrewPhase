@@ -808,8 +808,10 @@ export class CanvasService {
 
     const events = selectEvents(this.db, journey.id)
     const edges = selectEdges(this.db, journey.id)
+    const links = listLinksForJourney(this.db, journey.id)
     const relative = layoutJourneyEvents(events, edges)
-    // 基础尺寸由统一 Geometry Domain 推导（创建时的布局快照，不含 links / 手动偏移）。
+    // 基础尺寸由统一 Geometry Domain 推导：纳入首次放置前已建立的跨记录 links，
+    // 与后续渲染 / readJourneyGeometryBundle 的 lane reserve 口径完全一致（不含手动偏移）。
     const box = baseJourneyGroupBox({
       events: relative.map((node) => ({
         eventId: node.eventId,
@@ -822,6 +824,11 @@ export class CanvasService {
       edges: edges.map((edge) => ({
         fromEventId: edge.fromEventId,
         toEventId: edge.toEventId
+      })),
+      links: links.map((link) => ({
+        id: link.id,
+        eventId: link.eventId,
+        recordId: link.recordId
       }))
     })
 
