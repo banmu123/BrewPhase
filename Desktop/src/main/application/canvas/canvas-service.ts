@@ -51,7 +51,8 @@ import {
   readJourneyGeometryBundle,
   removeJourneyFromCanvas as removeJourneyFromCanvasRow,
   setJourneyCollapsed,
-  type JourneyPlacement
+  type JourneyPlacement,
+  type JourneyPlacementCas
 } from '../../database/repositories/canvas-journey'
 import {
   selectEdges,
@@ -888,17 +889,24 @@ export class CanvasService {
     journeyId: string
     positionX: number
     positionY: number
+    expected?: JourneyPlacementCas
   }) {
     assertFinitePosition(input.positionX, input.positionY)
-    const updated = moveJourneyGroup(this.db, {
-      canvasId: input.canvasId,
-      journeyId: input.journeyId,
-      positionX: input.positionX,
-      positionY: input.positionY,
-      now: Date.now(),
-      // 画布上的整组拖动是用户显式操作：分组与全部事件一起固定。
-      manual: true
-    })
+    let updated: JourneyPlacement | null
+    try {
+      updated = moveJourneyGroup(this.db, {
+        canvasId: input.canvasId,
+        journeyId: input.journeyId,
+        positionX: input.positionX,
+        positionY: input.positionY,
+        now: Date.now(),
+        // 画布上的整组拖动是用户显式操作：分组与全部事件一起固定。
+        manual: true,
+        expected: input.expected
+      })
+    } catch (cause) {
+      throw mapJourneyPlacementError(cause)
+    }
     if (!updated) {
       throw new ApplicationError(
         'NOT_FOUND',
@@ -915,17 +923,24 @@ export class CanvasService {
     eventId: string
     positionX: number
     positionY: number
+    expected?: JourneyPlacementCas
   }) {
     assertFinitePosition(input.positionX, input.positionY)
-    const updated = moveJourneyEvent(this.db, {
-      canvasId: input.canvasId,
-      eventId: input.eventId,
-      positionX: input.positionX,
-      positionY: input.positionY,
-      now: Date.now(),
-      // 用户单独拖动事件：只固定该事件行，分组行 manual 不变。
-      manual: true
-    })
+    let updated: JourneyPlacement | null
+    try {
+      updated = moveJourneyEvent(this.db, {
+        canvasId: input.canvasId,
+        eventId: input.eventId,
+        positionX: input.positionX,
+        positionY: input.positionY,
+        now: Date.now(),
+        // 用户单独拖动事件：只固定该事件行，分组行 manual 不变。
+        manual: true,
+        expected: input.expected
+      })
+    } catch (cause) {
+      throw mapJourneyPlacementError(cause)
+    }
     if (!updated) {
       throw new ApplicationError(
         'NOT_FOUND',
@@ -1108,6 +1123,13 @@ function edgeDto(edge: {
 }
 
 // MARK: - Journey 融合 DTO
+
+function mapJourneyPlacementError(cause: unknown): unknown {
+  if (cause instanceof Error && cause.message.startsWith('STALE_RECORD:')) {
+    return new ApplicationError('STALE_RECORD', cause.message)
+  }
+  return cause
+}
 
 function assertFinitePosition(positionX: number, positionY: number): void {
   if (!Number.isFinite(positionX) || !Number.isFinite(positionY)) {

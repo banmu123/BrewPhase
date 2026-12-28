@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type React from 'react'
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Shape, Stage, Text } from 'react-konva'
-import type { KonvaEventObject } from 'konva/lib/Node'
+import type { KonvaEventObject, Node as KonvaNode } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
 import type {
   Canvas,
@@ -27,7 +27,8 @@ import {
 } from '@shared/canvas-playback'
 import { nextNodeOrigin, fitViewport } from '@shared/domain/placement'
 import { linkCoverHeight } from '@shared/domain/canvas-card-layout'
-import { canvasLiveDragKey, liveDrag } from './canvas-live-drag'
+import { canvasLiveDragKey, liveDrag, type LiveDragKey } from './canvas-live-drag'
+import { JourneyDragGuard } from './canvas-journey-drag-guard'
 import { edgePulses, prefersReducedMotion } from './canvas-edge-pulse'
 import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
@@ -310,6 +311,37 @@ export function CanvasPage() {
    */
   const activeDrags = useRef(new Set<string>())
   const dragSeq = useRef(new Map<string, number>())
+  /** Batch 5.4：Journey 实体级取消 / 序列 / 提交队列（按 LiveDragKey 隔离）。 */
+  const journeyGuard = useRef(new JourneyDragGuard())
+  const journeyDragNodes = useRef(new Map<LiveDragKey, KonvaNode>())
+  /** 已确认的持久化 CAS 基线，只由 loadContent 与成功 IPC 返回值维护，绝不混用乐观状态。 */
+  const journeyConfirmed = useRef(new Map<LiveDragKey, {
+    expectedPositionX: number
+    expectedPositionY: number
+    expectedUpdatedAt: number
+  }>())
+  const activeIdRef = useRef<string | null>(null)
+  activeIdRef.current = activeId
+
+  /**
+   * 统一取消入口：抑制 stopDrag() 引发的 dragend → 停 Konva 拖动 → 清对应 LiveDrag key。
+   * 只清指定实体（Escape/blur 等取消所有当前拖动实体），不误伤无关节点。
+   */
+  const cancelJourneyDrag = useCallback((target?: LiveDragKey) => {
+    const keys = target ? [target] : [...journeyDragNodes.current.keys()]
+    for (const key of keys) {
+      const node = journeyDragNodes.current.get(key)
+      journeyDragNodes.current.delete(key)
+      journeyGuard.current.suppressCommit(key)
+      try {
+        node?.stopDrag()
+      } finally {
+        // Konva stopDrag() 同步触发 dragend 并消费抑制标志；未在拖动中则立即清除
+        journeyGuard.current.clearSuppression(key)
+      }
+      liveDrag.clear(key)
+    }
+  }, [])
   /**
    * Canvas Activity（Phase 1）：MCP 写操作的事件流（新→旧保序，上限 50）。
    * 实时推送 + 打开画布时补拉 Main 内存缓存（去重合并）。
@@ -338,9 +370,12 @@ export function CanvasPage() {
 
   useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
 
-  // 卸载兜底：清掉拖拽临时坐标与 pending RAF（正常路径 dragend 已逐个 clear）。
+  // 卸载兜底：先取消进行中的 Journey 拖动，再清掉拖拽临时坐标与 pending RAF。
   useEffect(
     () => () => {
+      cancelJourneyDrag()
+      journeyGuard.current.clearAll()
+      journeyDragNodes.current.clear()
       liveDrag.clearAll()
       edgePulses.clearAll()
       if (arrangeTween.current) {
@@ -348,8 +383,26 @@ export function CanvasPage() {
         arrangeTween.current = null
       }
     },
-    []
+    [cancelJourneyDrag]
   )
+
+  // Batch 5.4：Escape / Pointer Cancel / 窗口失焦 / 页面隐藏统一取消 Journey 拖动。
+  useEffect(() => {
+    const onBlurOrCancel = () => cancelJourneyDrag()
+    const onVisibility = () => {
+      if (document.hidden) cancelJourneyDrag()
+    }
+    window.addEventListener('blur', onBlurOrCancel)
+    window.addEventListener('pointercancel', onBlurOrCancel)
+    window.addEventListener('touchcancel', onBlurOrCancel)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('blur', onBlurOrCancel)
+      window.removeEventListener('pointercancel', onBlurOrCancel)
+      window.removeEventListener('touchcancel', onBlurOrCancel)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [cancelJourneyDrag])
 
   /**
    * AI 自动布局过渡（nodes_arranged）：事件里的 from/to 都是数据库真实坐标。
@@ -499,6 +552,28 @@ export function CanvasPage() {
     }
   }, [])
 
+  const isStaleRecordError = (cause: unknown): boolean =>
+    cause instanceof Error && cause.message.includes('STALE_RECORD')
+
+  /** 从权威 DTO 刷新已确认 CAS 基线（loadContent 与成功 IPC 返回值共用）。 */
+  const syncJourneyConfirmed = useCallback((list: CanvasJourney[]) => {
+    for (const item of list) {
+      journeyConfirmed.current.set(canvasLiveDragKey.journey(item.placement.journey_id), {
+        expectedPositionX: item.placement.position_x,
+        expectedPositionY: item.placement.position_y,
+        expectedUpdatedAt: item.placement.updated_at
+      })
+      for (const node of item.nodes) {
+        if (!node.event_id) continue
+        journeyConfirmed.current.set(canvasLiveDragKey.journeyEvent(node.event_id), {
+          expectedPositionX: node.position_x,
+          expectedPositionY: node.position_y,
+          expectedUpdatedAt: node.updated_at
+        })
+      }
+    }
+  }, [])
+
   const loadCanvases = useCallback(async () => {
     try {
       const next = await api.canvas.list()
@@ -529,6 +604,7 @@ export function CanvasPage() {
         api.canvas.edges(canvasId)
       ])
       if (seq !== loadSeq.current) return // 过期响应：丢弃
+      syncJourneyConfirmed(nextJourneys)
       setNodes(nextNodes)
       setNotes(nextNotes)
       setStrokes(nextStrokes)
@@ -543,7 +619,53 @@ export function CanvasPage() {
       setError((cause as Error).message)
       setLoadState('error')
     }
-  }, [])
+  }, [syncJourneyConfirmed])
+
+  /**
+   * 实体级串行提交（Batch 5.4.3）：
+   * - CAS 基线只取已确认持久化状态，不取乐观目标；
+   * - 队列按 LiveDragKey 隔离，同一实体按序提交，不同实体并行；
+   * - 异步返回校验 seq 与 canvasId，旧响应不得覆盖新状态；
+   * - STALE_RECORD 以 SQLite 权威状态重读对齐，绝不回滚到过时 previous。
+   */
+  const commitJourneyMove = useCallback(async (params: {
+    key: LiveDragKey
+    canvasId: string
+    seq: number
+    rollback: () => void
+    send: (expected?: {
+      expectedPositionX: number
+      expectedPositionY: number
+      expectedUpdatedAt: number
+    }) => Promise<CanvasJourneyPlacement>
+  }) => {
+    await journeyGuard.current.enqueueCommit(params.key, async () => {
+      if (!journeyGuard.current.isLatest(params.key, params.seq)) return
+      if (activeIdRef.current !== params.canvasId) return
+      const expected = journeyConfirmed.current.get(params.key)
+      try {
+        const confirmed = await params.send(expected)
+        if (!journeyGuard.current.isLatest(params.key, params.seq)) return
+        if (activeIdRef.current !== params.canvasId) return
+        journeyConfirmed.current.set(params.key, {
+          expectedPositionX: confirmed.position_x,
+          expectedPositionY: confirmed.position_y,
+          expectedUpdatedAt: confirmed.updated_at
+        })
+      } catch (cause) {
+        if (!journeyGuard.current.isLatest(params.key, params.seq)) return
+        if (isStaleRecordError(cause)) {
+          setError('')
+          setSaveState('idle')
+          if (activeIdRef.current === params.canvasId) void loadContent(params.canvasId, true)
+          return
+        }
+        if (activeIdRef.current !== params.canvasId) return
+        params.rollback()
+        throw cause
+      }
+    })
+  }, [loadContent])
 
   /** 删除一条手动连线（removeEdge 幂等；失败以数据库为准回读）。 */
   const removeEdgeById = useCallback(
@@ -613,6 +735,11 @@ export function CanvasPage() {
     setEditingNoteId(null)
     fitMeta.current = { didFit: false, width: 0, height: 0, userAdjusted: false }
     setViewport({ scale: 1, offsetX: 0, offsetY: 0 })
+    // 切换画布时取消进行中的 Journey 拖动并清掉单例 Store 临时坐标
+    cancelJourneyDrag()
+    journeyGuard.current.clearAll()
+    journeyDragNodes.current.clear()
+    liveDrag.clearAll()
     if (!activeId) {
       setNodes([])
       setEdges([])
@@ -786,6 +913,10 @@ export function CanvasPage() {
         case '0': fitAll(); break
         case '1': markUserAdjusted(); setViewport((current) => zoomAt(current, 1, { x: size.width / 2, y: size.height / 2 })); break
         case 'escape':
+          if (journeyDragNodes.current.size > 0) {
+            cancelJourneyDrag()
+            break
+          }
           if (linkLabelDraft) setLinkLabelDraft(null)
           else if (linkDrag) setLinkDrag(null)
           else if (contextMenu) setContextMenu(null)
@@ -808,7 +939,7 @@ export function CanvasPage() {
       window.removeEventListener('keyup', onKeyUp)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitAll, size, sidePanel, editingNoteId, dialog, switcherOpen, contextMenu, playingNodeId, linkLabelDraft, linkDrag, selectedEdgeId, removeEdgeById])
+  }, [fitAll, size, sidePanel, editingNoteId, dialog, switcherOpen, contextMenu, playingNodeId, linkLabelDraft, linkDrag, selectedEdgeId, removeEdgeById, cancelJourneyDrag])
 
   // MARK: - 写操作
 
@@ -1156,6 +1287,8 @@ export function CanvasPage() {
             aria-label={t.canvas.workspace.back}
             title={t.canvas.workspace.back}
             onClick={() => {
+              // 返回画廊即取消进行中的 Journey 拖动，避免随后画廊点击的 mouseup 误触发 dragend 提交
+              cancelJourneyDrag()
               setPlayingNodeId(null)
               setView('gallery')
             }}
@@ -1547,6 +1680,28 @@ export function CanvasPage() {
                         : null
                     }
                     draggable={tool === 'select'}
+                    onGroupDragStart={(x, y, node) => {
+                      const key = canvasLiveDragKey.journey(journey.placement.journey_id)
+                      journeyGuard.current.beginDrag(key)
+                      if (node && typeof (node as KonvaNode).stopDrag === 'function') {
+                        journeyDragNodes.current.set(key, node as KonvaNode)
+                      }
+                      liveDrag.set(key, x, y)
+                    }}
+                    onGroupDragMove={(x, y) => {
+                      liveDrag.set(canvasLiveDragKey.journey(journey.placement.journey_id), x, y)
+                    }}
+                    onEventDragStart={(eventId, x, y, node) => {
+                      const key = canvasLiveDragKey.journeyEvent(eventId)
+                      journeyGuard.current.beginDrag(key)
+                      if (node && typeof (node as KonvaNode).stopDrag === 'function') {
+                        journeyDragNodes.current.set(key, node as KonvaNode)
+                      }
+                      liveDrag.set(key, x, y)
+                    }}
+                    onEventDragMove={(eventId, x, y) => {
+                      liveDrag.set(canvasLiveDragKey.journeyEvent(eventId), x, y)
+                    }}
                     onSelect={() => {
                       setSelectedJourneyId(journey.placement.journey_id)
                       setSelectedJourneyEventId(null)
@@ -1570,7 +1725,19 @@ export function CanvasPage() {
                         )
                       ).then(() => loadContent(activeId!, true))
                     }}
-                    onGroupMoved={async (positionX, positionY) => {
+                    onGroupMoved={(positionX, positionY) => {
+                      const key = canvasLiveDragKey.journey(journey.placement.journey_id)
+                      // cancelJourneyDrag() 调用 stopDrag() 会同步触发 dragend：此处必须拦截
+                      if (journeyGuard.current.consumeSuppressedCommit(key)) return
+                      journeyDragNodes.current.delete(key)
+                      const canvasId = activeId!
+                      // 切画布后迟到的 dragend 不得提交到旧画布
+                      if (activeIdRef.current !== canvasId) return
+                      const seq = journeyGuard.current.currentSeq(key)
+                      liveDrag.clear(key)
+                      for (const node of journey.nodes) {
+                        if (node.event_id) liveDrag.clear(canvasLiveDragKey.journeyEvent(node.event_id))
+                      }
                       const previous = {
                         x: journey.placement.position_x,
                         y: journey.placement.position_y,
@@ -1582,40 +1749,7 @@ export function CanvasPage() {
                           manual: node.is_position_manual
                         }))
                       }
-                      // 乐观更新：整组（分组行 + 事件行）一起平移，并同步 manual=1
-                      // （用户手动拖动整组 → 分组与全部事件都固定）。
-                      setJourneys((current) =>
-                        current.map((item) =>
-                          item.placement.id === journey.placement.id
-                            ? {
-                                ...item,
-                                placement: {
-                                  ...item.placement,
-                                  position_x: positionX,
-                                  position_y: positionY,
-                                  is_position_manual: true
-                                },
-                                nodes: item.nodes.map((node) => ({
-                                  ...node,
-                                  position_x: node.position_x + (positionX - previous.x),
-                                  position_y: node.position_y + (positionY - previous.y),
-                                  is_position_manual: true
-                                }))
-                              }
-                            : item
-                        )
-                      )
-                      try {
-                        await withSave(() =>
-                          api.canvas.moveJourney(
-                            activeId!,
-                            journey.placement.journey_id,
-                            positionX,
-                            positionY
-                          )
-                        )
-                      } catch {
-                        // 失败回滚到拖动前的位置与 manual 标记
+                      const rollback = () => {
                         setJourneys((current) =>
                           current.map((item) =>
                             item.placement.id === journey.placement.id
@@ -1645,37 +1779,59 @@ export function CanvasPage() {
                           )
                         )
                       }
-                    }}
-                    onEventMoved={async (eventId, positionX, positionY) => {
-                      const target = journey.nodes.find((node) => node.event_id === eventId)
-                      const previous = target
-                        ? { x: target.position_x, y: target.position_y, manual: target.is_position_manual }
-                        : { x: positionX, y: positionY, manual: false }
-                      // 用户单独拖动事件：只把该事件行标 manual=1，分组行不变。
+                      // 乐观更新：整组（分组行 + 事件行）一起平移，并同步 manual=1
                       setJourneys((current) =>
                         current.map((item) =>
-                          item.placement.journey_id === journey.placement.journey_id
+                          item.placement.id === journey.placement.id
                             ? {
                                 ...item,
-                                nodes: item.nodes.map((node) =>
-                                  node.event_id === eventId
-                                    ? {
-                                        ...node,
-                                        position_x: positionX,
-                                        position_y: positionY,
-                                        is_position_manual: true
-                                      }
-                                    : node
-                                )
+                                placement: {
+                                  ...item.placement,
+                                  position_x: positionX,
+                                  position_y: positionY,
+                                  is_position_manual: true
+                                },
+                                nodes: item.nodes.map((node) => ({
+                                  ...node,
+                                  position_x: node.position_x + (positionX - previous.x),
+                                  position_y: node.position_y + (positionY - previous.y),
+                                  is_position_manual: true
+                                }))
                               }
                             : item
                         )
                       )
-                      try {
-                        await withSave(() =>
-                          api.canvas.moveJourneyEvent(activeId!, eventId, positionX, positionY)
-                        )
-                      } catch {
+                      void commitJourneyMove({
+                        key,
+                        canvasId,
+                        seq,
+                        rollback,
+                        send: (expected) =>
+                          withSave(() =>
+                            api.canvas.moveJourney(
+                              canvasId,
+                              journey.placement.journey_id,
+                              positionX,
+                              positionY,
+                              expected
+                            )
+                          )
+                      }).catch(() => undefined)
+                    }}
+                    onEventMoved={(eventId, positionX, positionY) => {
+                      const key = canvasLiveDragKey.journeyEvent(eventId)
+                      if (journeyGuard.current.consumeSuppressedCommit(key)) return
+                      journeyDragNodes.current.delete(key)
+                      const canvasId = activeId!
+                      if (activeIdRef.current !== canvasId) return
+                      const seq = journeyGuard.current.currentSeq(key)
+                      liveDrag.clear(key)
+                      liveDrag.clear(canvasLiveDragKey.journey(journey.placement.journey_id))
+                      const target = journey.nodes.find((node) => node.event_id === eventId)
+                      const previous = target
+                        ? { x: target.position_x, y: target.position_y, manual: target.is_position_manual }
+                        : { x: positionX, y: positionY, manual: false }
+                      const rollback = () => {
                         setJourneys((current) =>
                           current.map((item) =>
                             item.placement.journey_id === journey.placement.journey_id
@@ -1696,6 +1852,42 @@ export function CanvasPage() {
                           )
                         )
                       }
+                      // 用户单独拖动事件：只把该事件行标 manual=1，分组行不变。
+                      setJourneys((current) =>
+                        current.map((item) =>
+                          item.placement.journey_id === journey.placement.journey_id
+                            ? {
+                                ...item,
+                                nodes: item.nodes.map((node) =>
+                                  node.event_id === eventId
+                                    ? {
+                                        ...node,
+                                        position_x: positionX,
+                                        position_y: positionY,
+                                        is_position_manual: true
+                                      }
+                                    : node
+                                )
+                              }
+                            : item
+                        )
+                      )
+                      void commitJourneyMove({
+                        key,
+                        canvasId,
+                        seq,
+                        rollback,
+                        send: (expected) =>
+                          withSave(() =>
+                            api.canvas.moveJourneyEvent(
+                              canvasId,
+                              eventId,
+                              positionX,
+                              positionY,
+                              expected
+                            )
+                          )
+                      }).catch(() => undefined)
                     }}
                   />
                 ))}

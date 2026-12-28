@@ -355,10 +355,22 @@ export interface RendererApi {
     journeys: (canvasId: string) => Promise<CanvasJourney[]>
     /** 把一条 Journey 放进画布；已存在则幂等地返回现状。 */
     addJourney: (canvasId: string, journeyId: string) => Promise<CanvasJourney>
-    /** 挪动分组（组内事件同步平移）。 */
-    moveJourney: (canvasId: string, journeyId: string, positionX: number, positionY: number) => Promise<void>
-    /** 挪动单个事件节点；只写摆位，不碰 sequence 与业务 Edge。 */
-    moveJourneyEvent: (canvasId: string, eventId: string, positionX: number, positionY: number) => Promise<void>
+    /** 挪动分组（组内事件同步平移）；可选 CAS 基线，返回权威摆位。 */
+    moveJourney: (
+      canvasId: string,
+      journeyId: string,
+      positionX: number,
+      positionY: number,
+      expected?: { expectedPositionX: number; expectedPositionY: number; expectedUpdatedAt: number }
+    ) => Promise<CanvasJourneyPlacement>
+    /** 挪动单个事件节点；只写摆位，不碰 sequence 与业务 Edge；可选 CAS 基线，返回权威摆位。 */
+    moveJourneyEvent: (
+      canvasId: string,
+      eventId: string,
+      positionX: number,
+      positionY: number,
+      expected?: { expectedPositionX: number; expectedPositionY: number; expectedUpdatedAt: number }
+    ) => Promise<CanvasJourneyPlacement>
     collapseJourney: (canvasId: string, journeyId: string, collapsed: boolean) => Promise<void>
     /** 从画布移除：只删摆位，Journey 与事件、笔记、关系全部保留。 */
     removeJourney: (canvasId: string, journeyId: string) => Promise<void>

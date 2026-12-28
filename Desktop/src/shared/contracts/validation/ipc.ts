@@ -489,13 +489,20 @@ export const ipcRequestSchemas = {
     canvasId: z.string().uuid(),
     journeyId: z.string().uuid(),
     positionX: z.number().finite(),
-    positionY: z.number().finite()
+    positionY: z.number().finite(),
+    // 可选 CAS 基线（Batch 5.4）：旧调用方不传则保持既有行为
+    expectedPositionX: z.number().finite().optional(),
+    expectedPositionY: z.number().finite().optional(),
+    expectedUpdatedAt: z.number().int().optional()
   }),
   [IPC.canvasJourneyEventMove]: z.object({
     canvasId: z.string().uuid(),
     eventId: z.string().uuid(),
     positionX: z.number().finite(),
-    positionY: z.number().finite()
+    positionY: z.number().finite(),
+    expectedPositionX: z.number().finite().optional(),
+    expectedPositionY: z.number().finite().optional(),
+    expectedUpdatedAt: z.number().int().optional()
   }),
   [IPC.canvasJourneyCollapse]: z.object({
     canvasId: z.string().uuid(),

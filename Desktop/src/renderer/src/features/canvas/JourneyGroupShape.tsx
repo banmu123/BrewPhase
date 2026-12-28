@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Group, Line, Rect, Shape, Text } from 'react-konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
@@ -12,7 +12,9 @@ import {
 } from '@shared/domain/journey-layout'
 import {
   computeCanvasJourneyGeometry,
-  isAdjacentJourneyEvent
+  isAdjacentJourneyEvent,
+  withJourneyEventPreviews,
+  type LiveDragPosition
 } from '@shared/domain/journey-placement-geometry'
 import {
   eventCanvasToLocal,
@@ -20,6 +22,14 @@ import {
 } from '@shared/domain/journey-placement'
 import { parseJourneyDetail } from '@shared/contracts'
 import { useI18n } from '../../i18n'
+import {
+  canvasLiveDragKey,
+  liveDrag,
+  parseLiveDragKey,
+  type ChangedLiveDragKeys
+} from './canvas-live-drag'
+
+const NO_EVENT_PREVIEWS: ReadonlyMap<string, LiveDragPosition> = new Map()
 
 /**
  * 画布上的 **Journey Group**（§4.3 / §4.4， 视觉精修）。
@@ -354,7 +364,12 @@ type Props = {
   onSelect: () => void
   onSelectEvent: (eventId: string) => void
   onToggleCollapsed: () => void
+  /** 拖动开始 / 进行中：世界坐标 + Konva 节点（用于取消时 stopDrag），写入 LiveDrag Store。 */
+  onGroupDragStart?: (x: number, y: number, node: unknown) => void
+  onGroupDragMove?: (x: number, y: number) => void
   onGroupMoved: (x: number, y: number) => void | Promise<void>
+  onEventDragStart?: (eventId: string, x: number, y: number, node: unknown) => void
+  onEventDragMove?: (eventId: string, x: number, y: number) => void
   /** x/y 为画布绝对坐标（渲染层已用 eventLocalToCanvasAbsolute 从组内局部坐标换算）。 */
   onEventMoved: (eventId: string, x: number, y: number) => void | Promise<void>
 }
@@ -370,19 +385,122 @@ export function JourneyGroupShape(props: Props) {
   const origin = journey.placement
   const originX = origin.position_x
   const originY = origin.position_y
+  const journeyId = origin.journey_id
+
+  /**
+   * Batch 5.3：Group 拖动预览只影响外层 `<Group x/y>`（内容原点），
+   * 组内事件局部坐标不变——整组刚性平移，零逐事件 Store 写入。
+   */
+  const groupDragKey = canvasLiveDragKey.journey(journeyId)
+  const groupLive = useSyncExternalStore(
+    useCallback((cb: () => void) => liveDrag.subscribeKey(groupDragKey, cb), [groupDragKey]),
+    useCallback(() => liveDrag.getKeySnapshot(groupDragKey), [groupDragKey])
+  )
+  const displayOriginX = groupLive ? groupLive.x : originX
+  const displayOriginY = groupLive ? groupLive.y : originY
+
+  /**
+   * Event 单独拖动预览：只订阅本 Journey 所属 event Key 的每帧变化集，
+   * 把实时绝对坐标交给统一 Geometry Domain 重算托盘 / 通道 / 局部矩形。
+   */
+  const [eventPreviews, setEventPreviews] = useState<ReadonlyMap<string, LiveDragPosition>>(NO_EVENT_PREVIEWS)
+  const eventPreviewsRef = useRef(eventPreviews)
+  const updateEventPreviews = useCallback((next: ReadonlyMap<string, LiveDragPosition>) => {
+    eventPreviewsRef.current = next
+    setEventPreviews(next)
+  }, [])
+  /** Batch 5.4.4：同一订阅通道内顺带跟踪本 Journey links 引用的 Canvas Node 实时坐标。 */
+  const [nodePreviews, setNodePreviews] = useState<ReadonlyMap<string, LiveDragPosition>>(NO_EVENT_PREVIEWS)
+  const nodePreviewsRef = useRef(nodePreviews)
+  const updateNodePreviews = useCallback((next: ReadonlyMap<string, LiveDragPosition>) => {
+    nodePreviewsRef.current = next
+    setNodePreviews(next)
+  }, [])
+  const eventIdsKey = journey.events.map((event) => event.id).join('|')
+  // LiveDrag 的 node: key 用 canvas_nodes.id；links 用 record_id，必须先做映射
+  const linkedNodeIds = props.links.flatMap((link) =>
+    props.recordNodes.filter((node) => node.recordID === link.recordId).map((node) => node.id)
+  )
+  const nodeIdsKey = [...new Set(linkedNodeIds)].join('|')
+  useEffect(() => {
+    const ownedEvents = new Set(eventIdsKey ? eventIdsKey.split('|') : [])
+    const ownedNodes = new Set(nodeIdsKey ? nodeIdsKey.split('|') : [])
+    const initialEvents = new Map<string, LiveDragPosition>()
+    for (const id of ownedEvents) {
+      const pos = liveDrag.getKeySnapshot(canvasLiveDragKey.journeyEvent(id))
+      if (pos) initialEvents.set(id, pos)
+    }
+    updateEventPreviews(initialEvents)
+    const initialNodes = new Map<string, LiveDragPosition>()
+    for (const id of ownedNodes) {
+      const pos = liveDrag.getKeySnapshot(canvasLiveDragKey.node(id))
+      if (pos) initialNodes.set(id, pos)
+    }
+    updateNodePreviews(initialNodes)
+    const sync = (changed: ChangedLiveDragKeys) => {
+      let nextEvents: Map<string, LiveDragPosition> | null = null
+      let nextNodes: Map<string, LiveDragPosition> | null = null
+      for (const key of changed) {
+        const parsed = parseLiveDragKey(key)
+        if (!parsed) continue
+        if (parsed.kind === 'journey-event' && ownedEvents.has(parsed.id)) {
+          if (!nextEvents) nextEvents = new Map(eventPreviewsRef.current)
+          const pos = liveDrag.getKeySnapshot(key)
+          if (pos) nextEvents.set(parsed.id, pos)
+          else nextEvents.delete(parsed.id)
+        } else if (parsed.kind === 'node' && ownedNodes.has(parsed.id)) {
+          if (!nextNodes) nextNodes = new Map(nodePreviewsRef.current)
+          const pos = liveDrag.getKeySnapshot(key)
+          if (pos) nextNodes.set(parsed.id, pos)
+          else nextNodes.delete(parsed.id)
+        }
+      }
+      if (nextEvents) updateEventPreviews(nextEvents)
+      if (nextNodes) updateNodePreviews(nextNodes)
+    }
+    return liveDrag.subscribeChanged(sync)
+  }, [eventIdsKey, nodeIdsKey, updateEventPreviews, updateNodePreviews])
+
+  /**
+   * E2E / 调试观测点：与 `data-viewport` / `data-pulse-dot` 同一约定，
+   * 仅在实时预览存在时写入，dragEnd clear 后立即移除，便于验证无残留。
+   */
+  useEffect(() => {
+    const wrap = typeof document !== 'undefined' ? document.querySelector('.canvas-wrap') : null
+    if (!wrap) return
+    const active = groupLive !== null || eventPreviews.size > 0 || nodePreviews.size > 0
+    if (active) {
+      wrap.setAttribute('data-journey-preview', JSON.stringify({
+        journeyId,
+        origin: groupLive,
+        events: Object.fromEntries(eventPreviews),
+        records: Object.fromEntries(nodePreviews)
+      }))
+    } else if (wrap.getAttribute('data-journey-preview')?.includes(`"${journeyId}"`)) {
+      wrap.removeAttribute('data-journey-preview')
+    }
+    return () => {
+      if (wrap.getAttribute('data-journey-preview')?.includes(`"${journeyId}"`)) {
+        wrap.removeAttribute('data-journey-preview')
+      }
+    }
+  }, [groupLive, eventPreviews, nodePreviews, journeyId])
 
   /**
    * 托盘、通道与事件局部矩形统一由 Geometry Domain 计算：
-   * 与视口适配、静态占用、指纹共用同一套公式（Batch 5.2）。
+   * 与视口适配、静态占用、指纹共用同一套公式（Batch 5.2 / 5.3）。
    */
-  const geometry = computeCanvasJourneyGeometry({
-    ...journey,
-    links: props.links.map((link) => ({
-      id: link.id,
-      event_id: link.eventId,
-      record_id: link.recordId
-    }))
-  })
+  const geometry = computeCanvasJourneyGeometry(
+    {
+      ...journey,
+      links: props.links.map((link) => ({
+        id: link.id,
+        event_id: link.eventId,
+        record_id: link.recordId
+      }))
+    },
+    eventPreviews
+  )
   const eventById = new Map(journey.events.map((event) => [event.id, event]))
   const locals = geometry.events.flatMap((item) => {
     const event = eventById.get(item.eventId)
@@ -420,14 +538,26 @@ export function JourneyGroupShape(props: Props) {
 
   return (
     <Group
-      x={originX}
-      y={originY}
+      x={displayOriginX}
+      y={displayOriginY}
       draggable={props.draggable}
       onClick={props.onSelect}
       onTap={props.onSelect}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      onDragEnd={(event) => props.onGroupMoved(event.target.x(), event.target.y())}
+      onDragStart={(event) => {
+        // 子 Event 拖动时 target 不是当前 Group，不得误写 Group 预览
+        if (event.target !== event.currentTarget) return
+        props.onGroupDragStart?.(event.target.x(), event.target.y(), event.target)
+      }}
+      onDragMove={(event) => {
+        if (event.target !== event.currentTarget) return
+        props.onGroupDragMove?.(event.target.x(), event.target.y())
+      }}
+      onDragEnd={(event) => {
+        if (event.target !== event.currentTarget) return
+        props.onGroupMoved(event.target.x(), event.target.y())
+      }}
     >
       {/* ── 分组托盘：比台面深一档的凹陷区，卡片才浮得起来 ── */}
       <Rect
@@ -439,7 +569,8 @@ export function JourneyGroupShape(props: Props) {
         fill={selected ? colors.journeySelected : colors.journeySurface}
         stroke={selected ? colors.espresso : colors.journeyBorder}
         strokeWidth={selected ? 1.5 : 1}
-        listening={false}
+        /* 托盘是 Group 的拖动/选中命中区：标题与卡片之间的空白处可拖动整组；
+           卡片自身有独立命中层，按住卡片仍只拖该 Event。 */
       />
 
       <GroupHeader
@@ -475,7 +606,13 @@ export function JourneyGroupShape(props: Props) {
 
           {renderSequenceFlow(journey, locals, colors)}
           {renderBusinessEdges(journey, locals, isAdjacent, colors, edgeLabelOf, laneBase)}
-          {renderRecordLinks(props, locals, { originX, originY, boxW, colors, laneBase }, linkLabelOf)}
+          {/* 跨记录连线的 Record 端点锚定在世界坐标：Group 预览时必须用预览原点换算局部坐标 */}
+          {renderRecordLinks(
+            props,
+            locals,
+            { originX: displayOriginX, originY: displayOriginY, boxW, colors, laneBase, nodePreviews },
+            linkLabelOf
+          )}
 
           {locals.map(({ event, rect }) => (
             <EventNodeShape
@@ -486,14 +623,17 @@ export function JourneyGroupShape(props: Props) {
               selected={props.selectedEventId === event.id}
               draggable={props.draggable}
               onSelect={() => props.onSelectEvent(event.id)}
+              onDragStart={(x, y, node) => {
+                const absolute = eventLocalToCanvasAbsolute({ originX, originY, localX: x, localY: y })
+                props.onEventDragStart?.(event.id, absolute.x, absolute.y, node)
+              }}
+              onDragMove={(x, y) => {
+                const absolute = eventLocalToCanvasAbsolute({ originX, originY, localX: x, localY: y })
+                props.onEventDragMove?.(event.id, absolute.x, absolute.y)
+              }}
               onMoved={(x, y) => {
                 // Konva 事件节点在分组 Group 内，x/y 是局部坐标；落库必须是画布绝对坐标。
-                const absolute = eventLocalToCanvasAbsolute({
-                  originX,
-                  originY,
-                  localX: x,
-                  localY: y
-                })
+                const absolute = eventLocalToCanvasAbsolute({ originX, originY, localX: x, localY: y })
                 return props.onEventMoved(event.id, absolute.x, absolute.y)
               }}
               formatDate={formatDate}
@@ -722,6 +862,8 @@ function EventNodeShape(props: {
   selected: boolean
   draggable: boolean
   onSelect: () => void
+  onDragStart?: (x: number, y: number, node: unknown) => void
+  onDragMove?: (x: number, y: number) => void
   onMoved: (x: number, y: number) => void | Promise<void>
   formatDate: (value: number | Date) => string
 }) {
@@ -778,6 +920,15 @@ function EventNodeShape(props: {
       }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onDragStart={(e) => {
+        // 阻止冒泡到可拖的 Group 父级，避免同时写入 Group 预览
+        e.cancelBubble = true
+        props.onDragStart?.(e.target.x(), e.target.y(), e.target)
+      }}
+      onDragMove={(e) => {
+        e.cancelBubble = true
+        props.onDragMove?.(e.target.x(), e.target.y())
+      }}
       onDragEnd={(e) => {
         e.cancelBubble = true
         props.onMoved(e.target.x(), e.target.y())
@@ -1136,6 +1287,7 @@ function renderRecordLinks(
     boxW: number
     colors: ThemeColors
     laneBase: number
+    nodePreviews: ReadonlyMap<string, LiveDragPosition>
   },
   labelOf: (type: string) => string
 ) {
@@ -1151,11 +1303,12 @@ function renderRecordLinks(
 
     const x1 = from.rect.x + from.rect.w
     const y1 = from.rect.y + from.rect.h / 2
+    const liveTarget = ctx.nodePreviews.get(target.id)
     const targetLocal = eventCanvasToLocal({
       originX: ctx.originX,
       originY: ctx.originY,
-      canvasX: target.positionX,
-      canvasY: target.positionY
+      canvasX: liveTarget ? liveTarget.x : target.positionX,
+      canvasY: liveTarget ? liveTarget.y : target.positionY
     })
     const targetX = targetLocal.x
     const targetY = targetLocal.y

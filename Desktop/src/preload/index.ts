@@ -276,10 +276,10 @@ const api: RendererApi = {
     removeStroke: (id) => invoke(IPC.canvasStrokeRemove, { id }),
     journeys: (canvasId) => invoke(IPC.canvasJourneys, { canvasId }),
     addJourney: (canvasId, journeyId) => invoke(IPC.canvasJourneyAdd, { canvasId, journeyId }),
-    moveJourney: (canvasId, journeyId, positionX, positionY) =>
-      invoke(IPC.canvasJourneyMove, { canvasId, journeyId, positionX, positionY }),
-    moveJourneyEvent: (canvasId, eventId, positionX, positionY) =>
-      invoke(IPC.canvasJourneyEventMove, { canvasId, eventId, positionX, positionY }),
+    moveJourney: (canvasId, journeyId, positionX, positionY, expected) =>
+      invoke(IPC.canvasJourneyMove, { canvasId, journeyId, positionX, positionY, ...expected }),
+    moveJourneyEvent: (canvasId, eventId, positionX, positionY, expected) =>
+      invoke(IPC.canvasJourneyEventMove, { canvasId, eventId, positionX, positionY, ...expected }),
     collapseJourney: (canvasId, journeyId, collapsed) =>
       invoke(IPC.canvasJourneyCollapse, { canvasId, journeyId, collapsed }),
     removeJourney: (canvasId, journeyId) =>

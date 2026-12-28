@@ -502,14 +502,23 @@ export function registerIpc(params: {
       journeyId: string
       positionX: number
       positionY: number
+      expectedPositionX?: number
+      expectedPositionY?: number
+      expectedUpdatedAt?: number
     }
-    services.canvas.moveJourneyGroupOnCanvas(value)
-    return null
+    return services.canvas.moveJourneyGroupOnCanvas(value)
   })
   handle(IPC.canvasJourneyEventMove, (input) => {
-    const value = input as { canvasId: string; eventId: string; positionX: number; positionY: number }
-    services.canvas.moveJourneyEventOnCanvas(value)
-    return null
+    const value = input as {
+      canvasId: string
+      eventId: string
+      positionX: number
+      positionY: number
+      expectedPositionX?: number
+      expectedPositionY?: number
+      expectedUpdatedAt?: number
+    }
+    return services.canvas.moveJourneyEventOnCanvas(value)
   })
   handle(IPC.canvasJourneyCollapse, (input) => {
     const value = input as { canvasId: string; journeyId: string; collapsed: boolean }

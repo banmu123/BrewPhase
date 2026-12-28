@@ -252,38 +252,71 @@ export type CanvasJourneyGeometrySource = {
   }[]
 }
 
-export function computeCanvasJourneyGeometry(journey: CanvasJourneyGeometrySource): JourneyGeometry {
+export function computeCanvasJourneyGeometry(
+  journey: CanvasJourneyGeometrySource,
+  eventPreviews: ReadonlyMap<string, LiveDragPosition> = EMPTY_PREVIEWS
+): JourneyGeometry {
   const placementByEvent = new Map(
     journey.nodes
       .filter((item) => item.event_id !== null)
       .map((item) => [item.event_id!, item])
   )
-  return computeJourneyGeometry({
-    originX: journey.placement.position_x,
-    originY: journey.placement.position_y,
-    events: journey.events.flatMap((event) => {
-      const placement = placementByEvent.get(event.id)
-      if (!placement) return []
-      return [{
-        eventId: event.id,
-        sequence: event.sequence,
-        positionX: placement.position_x,
-        positionY: placement.position_y,
-        width: placement.width,
-        height: placement.height
-      }]
-    }),
-    edges: journey.edges.map((edge) => ({
-      fromEventId: edge.from_event_id,
-      toEventId: edge.to_event_id
-    })),
-    links: journey.links.map((link) => ({
-      id: link.id,
-      eventId: link.event_id,
-      recordId: link.record_id
-    })),
-    collapsed: journey.placement.collapsed
-  })
+  return computeJourneyGeometry(
+    withJourneyEventPreviews({
+      originX: journey.placement.position_x,
+      originY: journey.placement.position_y,
+      events: journey.events.flatMap((event) => {
+        const placement = placementByEvent.get(event.id)
+        if (!placement) return []
+        return [{
+          eventId: event.id,
+          sequence: event.sequence,
+          positionX: placement.position_x,
+          positionY: placement.position_y,
+          width: placement.width,
+          height: placement.height
+        }]
+      }),
+      edges: journey.edges.map((edge) => ({
+        fromEventId: edge.from_event_id,
+        toEventId: edge.to_event_id
+      })),
+      links: journey.links.map((link) => ({
+        id: link.id,
+        eventId: link.event_id,
+        recordId: link.record_id
+      })),
+      collapsed: journey.placement.collapsed
+    }, eventPreviews)
+  )
+}
+
+/** 与 Renderer LiveDrag Store 共用的最小世界坐标结构（避免领域层依赖 Renderer）。 */
+export type LiveDragPosition = { x: number; y: number }
+
+const EMPTY_PREVIEWS: ReadonlyMap<string, LiveDragPosition> = new Map()
+
+/**
+ * Batch 5.3：把 LiveDrag 中单个 / 多个 Event 的实时世界坐标并入统一几何输入。
+ *
+ * 仅替换被拖 Event 的画布绝对坐标，Group 内容原点、其余事件、业务边与
+ * 跨记录 links 原样保留；后续托盘、通道、局部矩形与占用仍全部由
+ * `computeJourneyGeometry` 唯一推导，不新增第二套坐标换算公式。
+ */
+export function withJourneyEventPreviews(
+  input: JourneyGroupGeometryInput,
+  previews: ReadonlyMap<string, LiveDragPosition>
+): JourneyGroupGeometryInput {
+  if (previews.size === 0) return input
+  return {
+    ...input,
+    events: input.events.map((event) => {
+      const preview = previews.get(event.eventId)
+      return preview
+        ? { ...event, positionX: preview.x, positionY: preview.y }
+        : event
+    })
+  }
 }
 
 /**

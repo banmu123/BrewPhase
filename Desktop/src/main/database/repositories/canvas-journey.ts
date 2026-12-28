@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import type { Db } from '../client'
 import {
   agentJourneyEdges,
@@ -200,6 +200,26 @@ export function placeJourney(
  * - `false`（自动移动）：仅当 `isJourneyGroupAutoMovable` 为真时允许，否则抛错；
  *   所有行的 manual 保持 0。
  */
+/** 旧持久化状态基线：坐标 + updated_at 联合 CAS，绝不单独依赖毫秒时间戳。 */
+export type JourneyPlacementCas = {
+  expectedPositionX: number
+  expectedPositionY: number
+  expectedUpdatedAt: number
+}
+
+function withCasConditions(
+  conditions: SQL[],
+  expected: JourneyPlacementCas | undefined
+): SQL[] {
+  if (!expected) return conditions
+  return [
+    ...conditions,
+    eq(canvasJourneyPlacements.positionX, expected.expectedPositionX),
+    eq(canvasJourneyPlacements.positionY, expected.expectedPositionY),
+    eq(canvasJourneyPlacements.updatedAt, expected.expectedUpdatedAt)
+  ]
+}
+
 export function moveJourneyGroup(
   db: Db,
   input: {
@@ -209,22 +229,28 @@ export function moveJourneyGroup(
     positionY: number
     now: number
     manual: boolean
+    /** 省略时保持旧行为；传入时在 SQL UPDATE 的 WHERE 内原子比对。 */
+    expected?: JourneyPlacementCas
   }
 ): JourneyPlacement | null {
-  const group = getGroupPlacement(db, input.canvasId, input.journeyId)
-  if (!group) return null
-  if (!input.manual) {
-    const events = listEventPlacements(db, input.canvasId, input.journeyId)
-    if (!isJourneyGroupAutoMovable(group, events)) {
-      throw new Error('journey group is pinned; automatic move is not allowed')
-    }
-  }
-  const deltaX = input.positionX - group.positionX
-  const deltaY = input.positionY - group.positionY
-
-  db.transaction((tx) => {
+  return db.transaction((tx) => {
     const scoped = tx as unknown as Db
-    scoped
+    const group = getGroupPlacement(scoped, input.canvasId, input.journeyId)
+    if (!group) return null
+    if (!input.manual) {
+      const events = listEventPlacements(scoped, input.canvasId, input.journeyId)
+      if (!isJourneyGroupAutoMovable(group, events)) {
+        throw new Error('journey group is pinned; automatic move is not allowed')
+      }
+    }
+    const deltaX = input.positionX - group.positionX
+    const deltaY = input.positionY - group.positionY
+    const baseConditions = [
+      eq(canvasJourneyPlacements.canvasId, input.canvasId),
+      eq(canvasJourneyPlacements.journeyId, input.journeyId),
+      isNull(canvasJourneyPlacements.eventId)
+    ]
+    const result = scoped
       .update(canvasJourneyPlacements)
       .set({
         positionX: input.positionX,
@@ -232,14 +258,11 @@ export function moveJourneyGroup(
         isPositionManual: input.manual,
         updatedAt: input.now
       })
-      .where(
-        and(
-          eq(canvasJourneyPlacements.canvasId, input.canvasId),
-          eq(canvasJourneyPlacements.journeyId, input.journeyId),
-          isNull(canvasJourneyPlacements.eventId)
-        )
-      )
+      .where(and(...withCasConditions(baseConditions, input.expected)))
       .run()
+    if (result.changes !== 1) {
+      throw new Error('STALE_RECORD: journey group placement state changed')
+    }
     if (deltaX !== 0 || deltaY !== 0 || input.manual) {
       scoped
         .update(canvasJourneyPlacements)
@@ -258,9 +281,8 @@ export function moveJourneyGroup(
         )
         .run()
     }
+    return getGroupPlacement(scoped, input.canvasId, input.journeyId)
   })
-
-  return getGroupPlacement(db, input.canvasId, input.journeyId)
 }
 
 /**
@@ -281,9 +303,11 @@ export function moveJourneyEvent(
     positionY: number
     now: number
     manual: boolean
+    /** 省略时保持旧行为；传入时在 SQL UPDATE 的 WHERE 内原子比对。 */
+    expected?: JourneyPlacementCas
   }
 ): JourneyPlacement | null {
-  const result = db.transaction((tx) => {
+  return db.transaction((tx) => {
     const scoped = tx as unknown as Db
     const row = scoped
       .select()
@@ -299,7 +323,7 @@ export function moveJourneyEvent(
     if (!input.manual && row.isPositionManual) {
       throw new Error('journey event is pinned; automatic move is not allowed')
     }
-    scoped
+    const result = scoped
       .update(canvasJourneyPlacements)
       .set({
         positionX: input.positionX,
@@ -307,8 +331,11 @@ export function moveJourneyEvent(
         isPositionManual: input.manual,
         updatedAt: input.now
       })
-      .where(eq(canvasJourneyPlacements.id, row.id))
+      .where(and(...withCasConditions([eq(canvasJourneyPlacements.id, row.id)], input.expected)))
       .run()
+    if (result.changes !== 1) {
+      throw new Error('STALE_RECORD: journey event placement state changed')
+    }
     const updated = scoped
       .select()
       .from(canvasJourneyPlacements)
@@ -316,7 +343,6 @@ export function moveJourneyEvent(
       .get()
     return updated ? toPlacement(updated) : null
   })
-  return result
 }
 
 /** 折叠 / 展开整组：只改分组行，事件行位置不动。 */
