@@ -28,6 +28,10 @@ const RECORD_A_ID = 'b5600000-3333-4333-8333-000000000001'
 const RECORD_B_ID = 'b5600000-3333-4333-8333-000000000002'
 const NOTE_ID = 'b5600000-4444-4444-8444-000000000001'
 const EDGE_ID = 'b5600000-5555-4555-8555-000000000001'
+const NODE_C_ID = 'b5600000-2222-4222-8222-000000000003'
+const NODE_D_ID = 'b5600000-2222-4222-8222-000000000004'
+const RECORD_C_ID = 'b5600000-3333-4333-8333-000000000003'
+const RECORD_D_ID = 'b5600000-3333-4333-8333-000000000004'
 
 const NODE_MOVE = 'canvas:node:move'
 const NODE_RESIZE = 'canvas:node:resize'
@@ -69,6 +73,24 @@ const NODE_B: SeedNode = {
   width: 240,
   height: 180
 }
+const NODE_C: SeedNode = {
+  nodeId: NODE_C_ID,
+  recordId: RECORD_C_ID,
+  title: '节点丙',
+  x: 100,
+  y: 120,
+  width: 240,
+  height: 180
+}
+const NODE_D: SeedNode = {
+  nodeId: NODE_D_ID,
+  recordId: RECORD_D_ID,
+  title: '节点丁',
+  x: 500,
+  y: 120,
+  width: 240,
+  height: 180
+}
 
 function makeFixture(name: string): Fixture {
   const userData = mkdtempSync(join(tmpdir(), `${name}-`))
@@ -78,7 +100,7 @@ function makeFixture(name: string): Fixture {
 function seedFixture(
   name: string,
   nodes: SeedNode[],
-  options?: { withNoteAndEdge?: boolean; withSecondCanvas?: boolean }
+  options?: { withNoteAndEdge?: boolean; withSecondCanvas?: boolean; secondNodes?: SeedNode[] }
 ): Fixture {
   const fixture = makeFixture(name)
   mkdirSync(fixture.userData, { recursive: true })
@@ -111,20 +133,24 @@ function seedFixture(
        z_index, annotation, is_position_manual, created_at, updated_at)
      values (?, ?, ?, ?, ?, ?, ?, 0, '', 0, ?, ?)`
   )
-  nodes.forEach((node, index) => {
-    insertRecord.run(node.recordId, node.title, now, now)
-    insertNode.run(
-      node.nodeId,
-      CANVAS_ID,
-      node.recordId,
-      node.x,
-      node.y,
-      node.width,
-      node.height,
-      now + index,
-      now + index
-    )
-  })
+  const insertNodes = (canvasId: string, list: SeedNode[], baseIndex: number) => {
+    list.forEach((node, index) => {
+      insertRecord.run(node.recordId, node.title, now, now)
+      insertNode.run(
+        node.nodeId,
+        canvasId,
+        node.recordId,
+        node.x,
+        node.y,
+        node.width,
+        node.height,
+        now + baseIndex + index,
+        now + baseIndex + index
+      )
+    })
+  }
+  insertNodes(CANVAS_ID, nodes, 0)
+  insertNodes(CANVAS2_ID, options?.secondNodes ?? [], 100)
   if (options?.withNoteAndEdge && nodes.length >= 2) {
     db.prepare(
       `insert into canvas_notes (id, canvas_id, title, body, position_x, position_y, width, height, created_at, updated_at)
@@ -665,6 +691,122 @@ test('G：拖缩放手柄只改尺寸、不改位置、不发 node:move', async 
       position_y: NODE_B.y,
       width: NODE_B.width,
       height: NODE_B.height,
+      is_position_manual: 0
+    })
+  } finally {
+    await app.close()
+    rmSync(fixture.userData, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 场景 H（Batch 5.6.1）：切换画布期间的迟到 dragend 隔离
+// ---------------------------------------------------------------------------
+test('H：切换画布期间的迟到 dragend 不持久化旧画布、不污染新画布会话', async () => {
+  test.setTimeout(150_000)
+  const fixture = seedFixture('bp-snap-h', [NODE_A, NODE_B], {
+    withSecondCanvas: true,
+    secondNodes: [NODE_C, NODE_D]
+  })
+  const { app, page } = await launch(fixture)
+  try {
+    await enterCanvas(page)
+    await setZoom(page, 1, { x: 380, y: 210 })
+    const move = await patchChannelCount(app, NODE_MOVE)
+    const beforeAll = nodeRows(fixture.dbPath)
+
+    // 1) 在旧画布拖动 A 进入吸附区（参考线出现、保持按住鼠标）
+    const rawX = NODE_B.x + 6
+    const rawY = NODE_A.y + 40
+    const targetScreen = await worldToScreen(page, {
+      x: rawX + NODE_A.width / 2,
+      y: rawY + NODE_A.height / 2
+    })
+    await beginWorldDrag(
+      page,
+      { x: NODE_A.x + NODE_A.width / 2, y: NODE_A.y + NODE_A.height / 2 },
+      { x: rawX + NODE_A.width / 2, y: rawY + NODE_A.height / 2 }
+    )
+    await expect.poll(async () => (await readSnapGuides(page))?.length ?? 0).toBeGreaterThan(0)
+    expect(await move.count()).toBe(0)
+
+    // 2) 打开第二画布入口
+    await page.evaluate(() => {
+      ;(document.querySelector('.switcher-trigger') as HTMLElement | null)?.click()
+    })
+    await page.waitForTimeout(150)
+
+    // 3) 同一任务内切换画布 + 派发 window mouseup：模拟「切画布后旧 Konva 拖动收到迟到 dragend」。
+    //    微任务后切换已渲染、activeId effect 已清掉 snapSession / 参考线，但旧节点尚未随下一帧
+    //    渲染卸载、Konva 拖动仍存活。旧实现会在 snapSession 缺失时用本地 nodes 重建候选并提交
+    //    旧节点；修复后必须在会话缺失 / 画布不符时整段丢弃，且不触碰新画布状态。
+    const probe = await page.evaluate(
+      async ({ x, y }) => {
+        const items = Array.from(document.querySelectorAll('.switcher-item'))
+        const target = items.find((item) => item.textContent?.includes('第二画布'))
+        ;(target?.querySelector('.switcher-item__main') as HTMLElement | null)?.click()
+        // 让 React 提交切换画布的渲染与 effect（activeIdRef 更新、snapSession 清理），
+        // 但下一帧尚未渲染卸载旧节点。
+        await Promise.resolve()
+        const state = {
+          popupClosed: document.querySelector('.switcher-pop') === null,
+          switcherName: document.querySelector('.switcher-trigger__name')?.textContent ?? null
+        }
+        window.dispatchEvent(
+          new MouseEvent('mouseup', {
+            bubbles: true,
+            cancelable: true,
+            button: 0,
+            clientX: x,
+            clientY: y
+          })
+        )
+        return state
+      },
+      { x: targetScreen.x, y: targetScreen.y }
+    )
+    expect(probe.popupClosed).toBe(true)
+    expect(probe.switcherName).toContain('第二画布')
+    await expect(page.locator('.switcher-trigger__name')).toContainText('第二画布')
+    await expect.poll(async () => await readSnapGuides(page)).toBeNull()
+    await page.waitForTimeout(400)
+
+    // 不经任何持久化：旧画布两节点、新画布两节点数据全部不变
+    expect(await move.count()).toBe(0)
+    expect(nodeRows(fixture.dbPath)).toEqual(beforeAll)
+    await page.mouse.up()
+    await page.waitForTimeout(300)
+    expect(await move.count()).toBe(0)
+    expect(nodeRows(fixture.dbPath)).toEqual(beforeAll)
+    await expect(page.getAttribute('.canvas-wrap', 'data-snap-guides')).resolves.toBeNull()
+
+    // 4) 新画布会话/参考线未被旧事件污染：正常拖动 C 到 D 左边缘仍吸附并落库一次
+    await setZoom(page, 1, { x: 420, y: 210 })
+    const cToD = NODE_D.x + 6
+    await beginWorldDrag(
+      page,
+      { x: NODE_C.x + NODE_C.width / 2, y: NODE_C.y + NODE_C.height / 2 },
+      { x: cToD + NODE_C.width / 2, y: NODE_C.y + 40 + NODE_C.height / 2 }
+    )
+    await expect.poll(async () => (await readSnapGuides(page))?.length ?? 0).toBeGreaterThan(0)
+    const guides = (await readSnapGuides(page))!
+    // C 与 D 等宽，start/center/end 三组锚点在等距时同时成立（数学上同一 delta）；
+    // 浮点舍入可能让任一锚点胜出，故只断言吸附对象与结果，不把锚点标签写死。
+    expect(guides[0].axis).toBe('x')
+    expect(guides[0].candidateId).toBe(NODE_D_ID)
+    expect(guides[0].delta).toBeLessThan(0)
+    expect(await move.count()).toBe(0)
+    await endDrag(page)
+    await expect(page.getAttribute('.canvas-wrap', 'data-snap-guides')).resolves.toBeNull()
+    expect(await move.count()).toBe(1)
+    const rowC = nodeRow(fixture.dbPath, NODE_C_ID)
+    expect(Math.abs(rowC.position_x - NODE_D.x)).toBeLessThan(0.02)
+    expect(Math.abs(rowC.position_y - (NODE_C.y + 40))).toBeLessThan(1.5)
+    expect(rowC.is_position_manual).toBe(1)
+    // 旧画布节点仍保持原值（只有新画布 C 变化）
+    expect(nodeRow(fixture.dbPath, NODE_A_ID)).toMatchObject({
+      position_x: NODE_A.x,
+      position_y: NODE_A.y,
       is_position_manual: 0
     })
   } finally {

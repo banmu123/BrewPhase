@@ -361,14 +361,18 @@ export function CanvasPage() {
    */
   const nodeDragNodes = useRef(new Map<string, KonvaNode>())
   /**
-   * Batch 5.6：Record 节点软吸附会话与参考线。
-   * - snapSession：本次拖动开始时的候选快照（预览与 dragend 提交共用同一份）；
+   * Batch 5.6 / 5.6.1：Record 节点软吸附会话与参考线。
+   * - snapSession：本次拖动开始时的画布归属与候选快照（预览与 dragend 提交共用同一份）；
    * - snapSuppressed：Escape / Pointer Cancel / 失焦等中断后，本次拖动内不再显示参考线；
    * - snapGuideSignature：签名不变时不 setState，拖动中不重渲染整页；
    * - snapScaleRef：阈值按当前 Stage 缩放换算（10 屏幕像素 → 世界单位）。
    */
   const [snapGuides, setSnapGuides] = useState<readonly SnapGuide[]>(EMPTY_SNAP_GUIDES)
-  const snapSession = useRef<{ nodeId: string; candidates: SnapNodeBox[] } | null>(null)
+  const snapSession = useRef<{
+    nodeId: string
+    canvasId: string | null
+    candidates: SnapNodeBox[]
+  } | null>(null)
   const snapSuppressed = useRef(false)
   const snapGuideSignature = useRef('')
   const snapScaleRef = useRef(viewport.scale)
@@ -1635,10 +1639,11 @@ export function CanvasPage() {
                     onDragStart={(x, y, konvaNode) => {
                       activeDrags.current.add(node.id)
                       nodeDragNodes.current.set(node.id, konvaNode)
-                      // Batch 5.6：开始拖动时固定本次候选快照（排除自身、按 ID 排序），
-                      // 预览与 dragend 提交共用同一份，避免中途 state 变化导致结果漂移。
+                      // Batch 5.6 / 5.6.1：开始拖动时固定画布归属与本次候选快照（排除自身、按 ID 排序），
+                      // 预览与 dragend 提交共用同一份，避免中途 state / 画布变化导致结果漂移。
                       snapSession.current = {
                         nodeId: node.id,
+                        canvasId: activeIdRef.current,
                         candidates: snapCandidatesFor(node.id, nodes)
                       }
                       snapSuppressed.current = false
@@ -1651,8 +1656,16 @@ export function CanvasPage() {
                         snapSession.current && snapSession.current.nodeId === node.id
                           ? snapSession.current
                           : null
-                      if (!session || snapSuppressed.current) {
-                        // 拖动中只更新内存临时坐标（rAF 合并），不碰 IPC / 数据库
+                      if (!session) {
+                        // 无会话：只更新内存临时坐标，不吸附、不写参考线（不碰 IPC / 数据库）
+                        liveDrag.set(canvasLiveDragKey.node(node.id), x, y)
+                        return
+                      }
+                      if (session.canvasId !== activeIdRef.current) {
+                        // 画布已切换的迟到 dragmove：不吸附、不写参考线，也不动新画布状态
+                        return
+                      }
+                      if (snapSuppressed.current) {
                         liveDrag.set(canvasLiveDragKey.node(node.id), x, y)
                         return
                       }
@@ -1672,6 +1685,17 @@ export function CanvasPage() {
                         snapSession.current && snapSession.current.nodeId === node.id
                           ? snapSession.current
                           : null
+                      // Batch 5.6.1：dragend 必须携带 dragstart 建立的会话，且画布仍是当前活动画布。
+                      // 切画布 / 卸载后的迟到 dragend：不重算候选、不吸附、不写库、不改更新状态，
+                      // 也不清理新画布可能正在进行的 session / guides / LiveDrag；
+                      // 只清理可确认属于该旧节点的临时资源。
+                      if (!session || session.canvasId !== activeIdRef.current) {
+                        if (session && snapSession.current === session) snapSession.current = null
+                        nodeDragNodes.current.delete(node.id)
+                        activeDrags.current.delete(node.id)
+                        liveDrag.clear(canvasLiveDragKey.node(node.id))
+                        return
+                      }
                       const suppressed = snapSuppressed.current
                       snapSession.current = null
                       snapSuppressed.current = false
@@ -1690,7 +1714,7 @@ export function CanvasPage() {
                             width: node.width,
                             height: node.height
                           },
-                          candidates: session ? session.candidates : snapCandidatesFor(node.id, nodes),
+                          candidates: session.candidates,
                           thresholdX: threshold,
                           thresholdY: threshold
                         })
