@@ -11,6 +11,7 @@ import {
   pointOnQuadratic,
   type CanvasEdgeNodeBox
 } from '../../src/shared/domain/canvas-edge-geometry'
+import { CANVAS_SNAP_SCREEN_THRESHOLD_PX, computeCanvasSnap } from '../../src/shared/domain/canvas-snap'
 
 /**
  * Canvas 关联线实时跟随（Drag Synchronization Phase 1）：
@@ -236,6 +237,31 @@ function boxAt(node: SeededNode, x: number, y: number): CanvasEdgeNodeBox {
   return { positionX: x, positionY: y, width: NODE_W, height: NODE_H }
 }
 
+/**
+ * Batch 5.6 起节点拖动带软吸附：用生产同一纯函数算出拖动目标的实际落点，
+ * 供边跟随的像素采样与 SQLite 断言使用（不改变本文件「连线实时跟随」的验证目标）。
+ */
+function snappedTarget(
+  scale: number,
+  moving: { nodeId: string; x: number; y: number },
+  others: Array<{ nodeId: string; x: number; y: number }>
+): { x: number; y: number } {
+  const threshold = CANVAS_SNAP_SCREEN_THRESHOLD_PX / scale
+  const result = computeCanvasSnap({
+    moving: { id: moving.nodeId, x: moving.x, y: moving.y, width: NODE_W, height: NODE_H },
+    candidates: others.map((node) => ({
+      id: node.nodeId,
+      x: node.x,
+      y: node.y,
+      width: NODE_W,
+      height: NODE_H
+    })),
+    thresholdX: threshold,
+    thresholdY: threshold
+  })
+  return { x: result.x, y: result.y }
+}
+
 /** 卡片内的角点（关联线不会画到这里）：edges canvas 内容识别的「透明」参照。 */
 function cardCorner(node: SeededNode): { x: number; y: number } {
   return { x: node.x + 30, y: node.y + 30 }
@@ -448,11 +474,16 @@ test('多边（20 条）：中心节点拖动全部同步，无关边不动', as
 
   const patch = await patchMoveNode(app, 'count')
   const targetWorld = { x: center.x + 140, y: center.y + 90 }
+  const expectedWorld = snappedTarget(
+    (await readViewport(page)).scale,
+    { nodeId: center.nodeId, x: targetWorld.x, y: targetWorld.y },
+    seeded.filter((node) => node.nodeId !== center.nodeId)
+  )
   const fromScreen = await worldToScreen(page, { x: center.x + NODE_W / 2, y: center.y + NODE_H / 2 })
   const toScreen = await worldToScreen(page, { x: targetWorld.x + NODE_W / 2, y: targetWorld.y + NODE_H / 2 })
 
   await beginDrag(page, fromScreen, toScreen, 18)
-  const liveCenter = boxAt(center, targetWorld.x, targetWorld.y)
+  const liveCenter = boxAt(center, expectedWorld.x, expectedWorld.y)
   for (const index of [0, 5, 10, 15]) {
     await expectPainted(page, edges, curvePoint(liveCenter, boxOf(seeded[index + 1]), NEAR_T))
   }
@@ -464,8 +495,8 @@ test('多边（20 条）：中心节点拖动全部同步，无关边不动', as
   await expect(patch.count()).resolves.toBe(1)
   const row = nodeRow(fixture.dbPath, center.nodeId)
   expect(
-    Math.abs(row.position_x - targetWorld.x) <= 2 && Math.abs(row.position_y - targetWorld.y) <= 2,
-    `center node row=${JSON.stringify(row)} target=${JSON.stringify(targetWorld)} moveError=${await patch.lastError()}`
+    Math.abs(row.position_x - expectedWorld.x) <= 2 && Math.abs(row.position_y - expectedWorld.y) <= 2,
+    `center node row=${JSON.stringify(row)} target=${JSON.stringify(expectedWorld)} moveError=${await patch.lastError()}`
   ).toBe(true)
 
   await app.close()
@@ -560,6 +591,10 @@ async function zoomFollowTest(targetScale: number): Promise<void> {
   // 高倍缩放用小拖距，保证目标点留在视口内
   const delta = scale > 1.5 ? { x: 30, y: 20 } : { x: 260, y: 160 }
   const targetWorld = { x: na.x + delta.x, y: na.y + delta.y }
+  // Batch 5.6：拖动预览与落库都经软吸附，用同一纯函数算出实际落点再采样连线。
+  const expectedWorld = snappedTarget(scale, { nodeId: na.nodeId, x: targetWorld.x, y: targetWorld.y }, [
+    { nodeId: nb.nodeId, x: nb.x, y: nb.y }
+  ])
   const fromScreen = await worldToScreen(page, { x: na.x + NODE_W / 2, y: na.y + NODE_H / 2 })
   const toScreen = await worldToScreen(page, { x: targetWorld.x + NODE_W / 2, y: targetWorld.y + NODE_H / 2 })
   const wrapBox = (await page.locator('.canvas-wrap').boundingBox())!
@@ -576,7 +611,7 @@ async function zoomFollowTest(targetScale: number): Promise<void> {
 
   await beginDrag(page, fromScreen, toScreen)
   try {
-    await expectPainted(page, edges, curvePoint(boxAt(na, targetWorld.x, targetWorld.y), to0, NEAR_T))
+    await expectPainted(page, edges, curvePoint(boxAt(na, expectedWorld.x, expectedWorld.y), to0, NEAR_T))
     await expectCleared(page, edges, curvePoint(boxOf(na), to0, NEAR_T))
   } catch (error) {
     await shot(page, `zoom-fail-${scale.toFixed(2)}.png`)
@@ -584,11 +619,11 @@ async function zoomFollowTest(targetScale: number): Promise<void> {
     throw error
   }
   await endDrag(page)
-  await expectPainted(page, edges, curvePoint(boxAt(na, targetWorld.x, targetWorld.y), to0, NEAR_T))
+  await expectPainted(page, edges, curvePoint(boxAt(na, expectedWorld.x, expectedWorld.y), to0, NEAR_T))
 
   const row = nodeRow(fixture.dbPath, na.nodeId)
-  expect(Math.abs(row.position_x - targetWorld.x)).toBeLessThanOrEqual(2)
-  expect(Math.abs(row.position_y - targetWorld.y)).toBeLessThanOrEqual(2)
+  expect(Math.abs(row.position_x - expectedWorld.x)).toBeLessThanOrEqual(2)
+  expect(Math.abs(row.position_y - expectedWorld.y)).toBeLessThanOrEqual(2)
 
   await app.close()
   rmSync(fixture.userData, { recursive: true, force: true })
@@ -631,24 +666,35 @@ test('连续拖动：无旧帧残留，最终位置与数据库一致', async ()
   const screenOf = (world: { x: number; y: number }) =>
     worldToScreen(page, { x: world.x + NODE_W / 2, y: world.y + NODE_H / 2 })
 
-  // 第一次拖动
+  // 第一次拖动（Batch 5.6 起 Y 方向会吸附到 B 顶边，X 保留指针落点）
   await beginDrag(page, await screenOf({ x: na.x, y: na.y }), await screenOf(target1))
   await endDrag(page)
   await expect(patch.count()).resolves.toBe(1)
+  const firstRow = nodeRow(fixture.dbPath, na.nodeId)
+  expect(Math.abs(firstRow.position_x - target1.x)).toBeLessThanOrEqual(1.5)
+  expect(Math.abs(firstRow.position_y - target1.y)).toBeLessThanOrEqual(1.5)
 
-  // 紧接着第二次拖动（两次 dragend 各一次 IPC；第二次保存不能被第一次的迟到结果覆盖）
-  await beginDrag(page, await screenOf(target1), await screenOf(target2))
-  await expectPainted(page, edges, curvePoint(boxAt(na, target2.x, target2.y), to0, NEAR_T))
+  // 紧接着第二次拖动（从数据库实际落点起拖；两次 dragend 各一次 IPC，第二次保存不能被第一次的迟到结果覆盖）
+  const expected2 = {
+    x: firstRow.position_x + (target2.x - target1.x),
+    y: firstRow.position_y + (target2.y - target1.y)
+  }
+  await beginDrag(
+    page,
+    await screenOf({ x: firstRow.position_x, y: firstRow.position_y }),
+    await screenOf(target2)
+  )
+  await expectPainted(page, edges, curvePoint(boxAt(na, expected2.x, expected2.y), to0, NEAR_T))
   await endDrag(page)
   await expect(patch.count()).resolves.toBe(2)
 
   // RAF 清理：若干帧后旧目标位置的曲线已消失，只剩最终几何
   await page.waitForTimeout(400)
   await expectCleared(page, edges, curvePoint(boxAt(na, target1.x, target1.y), to0, NEAR_T))
-  await expectPainted(page, edges, curvePoint(boxAt(na, target2.x, target2.y), to0, NEAR_T))
+  await expectPainted(page, edges, curvePoint(boxAt(na, expected2.x, expected2.y), to0, NEAR_T))
   const row = nodeRow(fixture.dbPath, na.nodeId)
-  expect(row.position_x).toBeCloseTo(target2.x, 0)
-  expect(row.position_y).toBeCloseTo(target2.y, 0)
+  expect(Math.abs(row.position_x - expected2.x)).toBeLessThanOrEqual(1.5)
+  expect(Math.abs(row.position_y - expected2.y)).toBeLessThanOrEqual(1.5)
 
   await app.close()
   rmSync(fixture.userData, { recursive: true, force: true })

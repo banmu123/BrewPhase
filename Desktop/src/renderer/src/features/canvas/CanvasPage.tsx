@@ -40,6 +40,13 @@ import { edgePulses, prefersReducedMotion } from './canvas-edge-pulse'
 import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { CanvasLayoutHud } from './CanvasLayoutHud'
+import { CanvasSnapGuidesLayer } from './CanvasSnapGuidesLayer'
+import {
+  CANVAS_SNAP_SCREEN_THRESHOLD_PX,
+  computeCanvasSnap,
+  type SnapGuide,
+  type SnapNodeBox
+} from '@shared/domain/canvas-snap'
 import { computeCanvasJourneyGeometry } from '@shared/domain/journey-placement-geometry'
 import { pickerCoverURL, previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
@@ -184,6 +191,33 @@ function contentRects(
   return rects
 }
 
+const EMPTY_SNAP_GUIDES: readonly SnapGuide[] = []
+
+/** 参考线状态签名：只由参考线几何/对齐关系决定，用于避免拖动中每帧 setState。 */
+function snapGuideSignatureOf(guides: readonly SnapGuide[]): string {
+  if (guides.length === 0) return ''
+  return guides
+    .map(
+      (guide) =>
+        `${guide.axis}:${guide.position}:${guide.movingAnchor}:${guide.candidateAnchor}:${guide.candidateId}`
+    )
+    .join('|')
+}
+
+/** Batch 5.6：拖动开始时的 Record 候选快照（排除自身、世界坐标、按 ID 稳定排序）。 */
+function snapCandidatesFor(nodeId: string, nodes: readonly CanvasNodeWithRecord[]): SnapNodeBox[] {
+  return nodes
+    .filter((item) => item.id !== nodeId)
+    .map((item) => ({
+      id: item.id,
+      x: item.positionX,
+      y: item.positionY,
+      width: item.width,
+      height: item.height
+    }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+}
+
 export function CanvasPage() {
   const { t, formatDate, formatNumber } = useI18n()
 
@@ -191,6 +225,8 @@ export function CanvasPage() {
   // 会发现 `data-theme` 变了并重读（见 shared/tokens.ts）。画布是唯一读不到
   // CSS 的地方，所以也只有这里需要显式订阅——其余界面由 CSS 变量自己换。
   useTheme()
+  /** 参考线颜色跟随当前主题（themeColors 带主题缓存与自动失效）。 */
+  const snapGuideColor = themeColors().espresso
 
   // ===== 视图层级 =====
   const [view, setView] = useState<'gallery' | 'workspace'>('gallery')
@@ -318,6 +354,25 @@ export function CanvasPage() {
    */
   const activeDrags = useRef(new Set<string>())
   const dragSeq = useRef(new Map<string, number>())
+  /**
+   * 正在拖动的节点对应的 Konva 节点：吸附预览让 React 受控 x/y 停在吸附线，
+   * 但 Konva 自身拖拽位置仍是原始指针坐标；dragend 必须把 Konva 节点显式
+   * 对回最终提交坐标，否则松手后会停在未吸附位置（而数据库是吸附后坐标）。
+   */
+  const nodeDragNodes = useRef(new Map<string, KonvaNode>())
+  /**
+   * Batch 5.6：Record 节点软吸附会话与参考线。
+   * - snapSession：本次拖动开始时的候选快照（预览与 dragend 提交共用同一份）；
+   * - snapSuppressed：Escape / Pointer Cancel / 失焦等中断后，本次拖动内不再显示参考线；
+   * - snapGuideSignature：签名不变时不 setState，拖动中不重渲染整页；
+   * - snapScaleRef：阈值按当前 Stage 缩放换算（10 屏幕像素 → 世界单位）。
+   */
+  const [snapGuides, setSnapGuides] = useState<readonly SnapGuide[]>(EMPTY_SNAP_GUIDES)
+  const snapSession = useRef<{ nodeId: string; candidates: SnapNodeBox[] } | null>(null)
+  const snapSuppressed = useRef(false)
+  const snapGuideSignature = useRef('')
+  const snapScaleRef = useRef(viewport.scale)
+  snapScaleRef.current = viewport.scale
   /** Batch 5.4：Journey 实体级取消 / 序列 / 提交队列（按 LiveDragKey 隔离）。 */
   const journeyGuard = useRef(new JourneyDragGuard())
   const journeyDragNodes = useRef(new Map<LiveDragKey, KonvaNode>())
@@ -325,6 +380,41 @@ export function CanvasPage() {
   const journeyConfirmed = useRef(new Map<LiveDragKey, JourneyPlacementCasBaseline>())
   const activeIdRef = useRef<string | null>(null)
   activeIdRef.current = activeId
+
+  /** 参考线状态写入：签名不变不触发 setState（拖动中每帧调用也不重渲染整页）。 */
+  const applySnapGuides = useCallback((guides: readonly SnapGuide[]) => {
+    const signature = snapGuideSignatureOf(guides)
+    if (signature === snapGuideSignature.current) return
+    snapGuideSignature.current = signature
+    setSnapGuides(guides.length === 0 ? EMPTY_SNAP_GUIDES : guides)
+  }, [])
+
+  const clearSnapGuides = useCallback(() => {
+    if (snapGuideSignature.current === '') return
+    snapGuideSignature.current = ''
+    setSnapGuides(EMPTY_SNAP_GUIDES)
+  }, [])
+
+  /** Escape / Pointer Cancel / 失焦 / 页面隐藏：清参考线，并在本次拖动内抑制其重新出现。 */
+  const interruptNodeSnap = useCallback(() => {
+    snapSuppressed.current = true
+    clearSnapGuides()
+  }, [clearSnapGuides])
+
+  // E2E / 调试观测点：仅参考线存在时写入，清空 / 切换 / 卸载立即移除（与 data-journey-preview 同约定）。
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const wrap = document.querySelector('.canvas-wrap')
+    if (!wrap) return
+    if (snapGuides.length === 0) {
+      wrap.removeAttribute('data-snap-guides')
+    } else {
+      wrap.setAttribute('data-snap-guides', JSON.stringify(snapGuides))
+    }
+    return () => {
+      wrap.removeAttribute('data-snap-guides')
+    }
+  }, [snapGuides])
 
   /**
    * 统一取消入口：抑制 stopDrag() 引发的 dragend → 停 Konva 拖动 → 清对应 LiveDrag key。
@@ -381,6 +471,10 @@ export function CanvasPage() {
       journeyDragNodes.current.clear()
       liveDrag.clearAll()
       edgePulses.clearAll()
+      snapSession.current = null
+      snapSuppressed.current = false
+      snapGuideSignature.current = ''
+      nodeDragNodes.current.clear()
       if (arrangeTween.current) {
         cancelAnimationFrame(arrangeTween.current.frame)
         arrangeTween.current = null
@@ -389,11 +483,17 @@ export function CanvasPage() {
     [cancelJourneyDrag]
   )
 
-  // Batch 5.4：Escape / Pointer Cancel / 窗口失焦 / 页面隐藏统一取消 Journey 拖动。
+  // Batch 5.4 / 5.6：Escape / Pointer Cancel / 窗口失焦 / 页面隐藏统一取消 Journey 拖动并清理节点参考线。
   useEffect(() => {
-    const onBlurOrCancel = () => cancelJourneyDrag()
+    const onBlurOrCancel = () => {
+      cancelJourneyDrag()
+      interruptNodeSnap()
+    }
     const onVisibility = () => {
-      if (document.hidden) cancelJourneyDrag()
+      if (document.hidden) {
+        cancelJourneyDrag()
+        interruptNodeSnap()
+      }
     }
     window.addEventListener('blur', onBlurOrCancel)
     window.addEventListener('pointercancel', onBlurOrCancel)
@@ -405,7 +505,18 @@ export function CanvasPage() {
       window.removeEventListener('touchcancel', onBlurOrCancel)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [cancelJourneyDrag])
+  }, [cancelJourneyDrag, interruptNodeSnap])
+
+  // 返回 Gallery / 离开工作区：不在画布上留下参考线、残留拖动预览或拖动会话。
+  useEffect(() => {
+    if (view === 'workspace') return
+    snapSession.current = null
+    snapSuppressed.current = false
+    snapGuideSignature.current = ''
+    setSnapGuides(EMPTY_SNAP_GUIDES)
+    nodeDragNodes.current.clear()
+    liveDrag.clearAll()
+  }, [view])
 
   /**
    * AI 自动布局过渡（nodes_arranged）：事件里的 from/to 都是数据库真实坐标。
@@ -694,6 +805,11 @@ export function CanvasPage() {
     journeyGuard.current.clearAll()
     journeyDragNodes.current.clear()
     liveDrag.clearAll()
+    snapSession.current = null
+    snapSuppressed.current = false
+    snapGuideSignature.current = ''
+    setSnapGuides(EMPTY_SNAP_GUIDES)
+    nodeDragNodes.current.clear()
     if (!activeId) {
       setNodes([])
       setEdges([])
@@ -867,6 +983,7 @@ export function CanvasPage() {
         case '0': fitAll(); break
         case '1': markUserAdjusted(); setViewport((current) => zoomAt(current, 1, { x: size.width / 2, y: size.height / 2 })); break
         case 'escape':
+          interruptNodeSnap()
           if (journeyDragNodes.current.size > 0) {
             cancelJourneyDrag()
             break
@@ -893,7 +1010,7 @@ export function CanvasPage() {
       window.removeEventListener('keyup', onKeyUp)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitAll, size, sidePanel, editingNoteId, dialog, switcherOpen, contextMenu, playingNodeId, linkLabelDraft, linkDrag, selectedEdgeId, removeEdgeById, cancelJourneyDrag])
+  }, [fitAll, size, sidePanel, editingNoteId, dialog, switcherOpen, contextMenu, playingNodeId, linkLabelDraft, linkDrag, selectedEdgeId, removeEdgeById, cancelJourneyDrag, interruptNodeSnap])
 
   // MARK: - 写操作
 
@@ -1474,6 +1591,15 @@ export function CanvasPage() {
                 onRemove={(edge) => void removeEdgeById(edge.id)}
               />
               <Layer>
+                {/* Batch 5.6：对齐参考线画在节点层内、节点卡片之前——位于连线层之上、
+                    卡片之下，不覆盖节点内容、不拦截命中；无参考线时组件返回 null。 */}
+                <CanvasSnapGuidesLayer
+                  guides={snapGuides}
+                  viewport={viewport}
+                  width={size.width}
+                  height={size.height}
+                  color={snapGuideColor}
+                />
                 {nodes.map((node) => (
                   <CanvasNodeShape
                     key={node.id}
@@ -1506,16 +1632,77 @@ export function CanvasPage() {
                       setSelectedNodeId(node.id)
                       setContextMenu({ nodeId: node.id, x, y })
                     }}
-                    onDragStart={(x, y) => {
+                    onDragStart={(x, y, konvaNode) => {
                       activeDrags.current.add(node.id)
+                      nodeDragNodes.current.set(node.id, konvaNode)
+                      // Batch 5.6：开始拖动时固定本次候选快照（排除自身、按 ID 排序），
+                      // 预览与 dragend 提交共用同一份，避免中途 state 变化导致结果漂移。
+                      snapSession.current = {
+                        nodeId: node.id,
+                        candidates: snapCandidatesFor(node.id, nodes)
+                      }
+                      snapSuppressed.current = false
+                      applySnapGuides(EMPTY_SNAP_GUIDES)
                       // dragstart 即写实时坐标：零移动的拖拽也让关联线对齐真实起点
                       liveDrag.set(canvasLiveDragKey.node(node.id), x, y)
                     }}
                     onLiveMove={(x, y) => {
-                      // 拖动中只更新内存临时坐标（rAF 合并），不碰 IPC / 数据库
-                      liveDrag.set(canvasLiveDragKey.node(node.id), x, y)
+                      const session =
+                        snapSession.current && snapSession.current.nodeId === node.id
+                          ? snapSession.current
+                          : null
+                      if (!session || snapSuppressed.current) {
+                        // 拖动中只更新内存临时坐标（rAF 合并），不碰 IPC / 数据库
+                        liveDrag.set(canvasLiveDragKey.node(node.id), x, y)
+                        return
+                      }
+                      const threshold =
+                        CANVAS_SNAP_SCREEN_THRESHOLD_PX / Math.max(0.0001, snapScaleRef.current)
+                      const snapped = computeCanvasSnap({
+                        moving: { id: node.id, x, y, width: node.width, height: node.height },
+                        candidates: session.candidates,
+                        thresholdX: threshold,
+                        thresholdY: threshold
+                      })
+                      liveDrag.set(canvasLiveDragKey.node(node.id), snapped.x, snapped.y)
+                      applySnapGuides(snapped.guides)
                     }}
                     onMoved={async (positionX, positionY) => {
+                      const session =
+                        snapSession.current && snapSession.current.nodeId === node.id
+                          ? snapSession.current
+                          : null
+                      const suppressed = snapSuppressed.current
+                      snapSession.current = null
+                      snapSuppressed.current = false
+                      let finalX = positionX
+                      let finalY = positionY
+                      if (!suppressed) {
+                        // dragend 必须使用同一个纯函数与同一候选快照，得到与最后一帧预览一致的吸附结果；
+                        // 纯函数幂等，即使 Konva 上报的已是吸附后坐标也不会二次偏移。
+                        const threshold =
+                          CANVAS_SNAP_SCREEN_THRESHOLD_PX / Math.max(0.0001, snapScaleRef.current)
+                        const snapped = computeCanvasSnap({
+                          moving: {
+                            id: node.id,
+                            x: positionX,
+                            y: positionY,
+                            width: node.width,
+                            height: node.height
+                          },
+                          candidates: session ? session.candidates : snapCandidatesFor(node.id, nodes),
+                          thresholdX: threshold,
+                          thresholdY: threshold
+                        })
+                        finalX = snapped.x
+                        finalY = snapped.y
+                      }
+                      clearSnapGuides()
+                      const konvaNode = nodeDragNodes.current.get(node.id)
+                      nodeDragNodes.current.delete(node.id)
+                      // 预览坐标是吸附后的受控值，Konva 拖拽自身仍停在原始指针坐标；
+                      // 把 Konva 节点显式对齐到最终提交坐标，避免松手后画面停在未吸附位置。
+                      if (konvaNode) konvaNode.position({ x: finalX, y: finalY })
                       const previous = {
                         x: node.positionX,
                         y: node.positionY,
@@ -1530,12 +1717,12 @@ export function CanvasPage() {
                       setNodes((current) =>
                         current.map((item) =>
                           item.id === node.id
-                            ? { ...item, positionX, positionY, isPositionManual: true }
+                            ? { ...item, positionX: finalX, positionY: finalY, isPositionManual: true }
                             : item
                         )
                       )
                       try {
-                        await withSave(() => api.canvas.moveNode(node.id, positionX, positionY))
+                        await withSave(() => api.canvas.moveNode(node.id, finalX, finalY))
                       } catch {
                         // 失败回滚（数据库是事实来源）：仅当本次 dragend 仍是该节点
                         // 最新一次、且用户没有开始下一次拖拽时执行——迟到的失败
@@ -2948,7 +3135,7 @@ function CanvasNodeShape(props: {
   onHoverChange?: (hovered: boolean) => void
   onMoved: (x: number, y: number) => void | Promise<void>
   /** 拖拽开始（dragstart，世界坐标）：父级登记拖拽态并初始化实时坐标。 */
-  onDragStart?: (x: number, y: number) => void
+  onDragStart?: (x: number, y: number, node: KonvaNode) => void
   /** 拖拽进行中（dragmove，世界坐标）：父级写入实时坐标 store，连线每帧跟随。 */
   onLiveMove?: (x: number, y: number) => void
   onLiveResize?: (width: number, height: number) => void
@@ -2999,12 +3186,17 @@ function CanvasNodeShape(props: {
       onMouseEnter={() => props.onHoverChange?.(true)}
       onMouseLeave={() => props.onHoverChange?.(false)}
       onDragStart={(event) => {
-        props.onDragStart?.(event.target.x(), event.target.y())
+        // Batch 5.6 P1：缩放手柄等子节点拖拽的 drag 事件会冒泡到本 Group；
+        // 只有拖 Group 自身（target === currentTarget）才写节点移动预览。
+        if (event.target !== event.currentTarget) return
+        props.onDragStart?.(event.target.x(), event.target.y(), event.target)
       }}
       onDragMove={(event) => {
+        if (event.target !== event.currentTarget) return
         props.onLiveMove?.(event.target.x(), event.target.y())
       }}
       onDragEnd={(event) => {
+        if (event.target !== event.currentTarget) return
         void props.onMoved(event.target.x(), event.target.y())
       }}
     >
@@ -3079,13 +3271,19 @@ function CanvasNodeShape(props: {
             cornerRadius={3.5}
             opacity={0.9}
             draggable
+            onDragStart={(event) => {
+              // Batch 5.6 P1：手柄拖拽只负责缩放，不得冒泡触发节点移动/提交。
+              event.cancelBubble = true
+            }}
             onDragMove={(event) => {
+              event.cancelBubble = true
               const nextW = Math.max(120, event.target.x() + 8)
               const nextH = Math.max(90, event.target.y() + 8)
               event.target.position({ x: nextW - 8, y: nextH - 8 })
               props.onLiveResize?.(nextW, nextH)
             }}
             onDragEnd={(event) => {
+              event.cancelBubble = true
               void props.onResized?.(event.target.x() + 8, event.target.y() + 8)
             }}
           />
