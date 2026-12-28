@@ -2,7 +2,8 @@ import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { Canvas, CanvasNode, CanvasNodeWithRecord, CanvasNote, CanvasStroke, RecordCarrier } from '../../../shared/contracts'
 import { nextNodeOrigin } from '../../../shared/domain/placement'
 import type { Db } from '../client'
-import { canvasJourneyPlacements, canvasNodes, canvasNotes, canvasStrokes, canvases, records } from '../schema'
+import { canvasNodes, canvasNotes, canvasStrokes, canvases, records } from '../schema'
+import { readJourneyGeometryBundle } from './canvas-journey'
 import { recordChange } from './sync-log'
 
 /**
@@ -197,11 +198,13 @@ export type CanvasNodeMove = {
 }
 
 /**
- * 静态占用快照指纹（Phase 3 Batch 3 / C4）：布局规划前与 `moveNodes` 写锁内共用同一算法。
+ * 静态占用快照指纹（Phase 3 Batch 3 / C4，Batch 5.2 扩展）：
+ * 布局规划前与 `moveNodes` 写锁内共用同一算法。
  *
- * 覆盖画布内所有不在 `movedIds` 中的普通节点（含手动固定节点的坐标、矩形与 manual 状态），
- * 以及便签与 Journey 分组盒。规划完成到提交之间，静态障碍发生移动、缩放、删除、解除/新增
- * 固定或新增节点，指纹都会变化并导致整批拒绝。
+ * 覆盖画布内所有不在 `movedIds` 中的普通节点（含手动固定节点的坐标、矩形与 manual 状态）、
+ * 便签，以及 Journey 全部几何输入与派生占用（分组/事件摆位行、collapsed、manual、
+ * 事件 sequence、业务边、跨记录关系、托盘 ∪ 超出托盘的 Event 矩形）。
+ * 规划完成到提交之间，任何会影响静态空间的变化都会改变指纹并导致整批拒绝。
  */
 export function canvasArrangeOccupiedFingerprint(
   db: Db,
@@ -234,29 +237,13 @@ export function canvasArrangeOccupiedFingerprint(
     .where(eq(canvasNotes.canvasId, canvasId))
     .orderBy(asc(canvasNotes.id))
     .all()
-  const placementRows = db
-    .select({
-      id: canvasJourneyPlacements.id,
-      x: canvasJourneyPlacements.positionX,
-      y: canvasJourneyPlacements.positionY,
-      width: canvasJourneyPlacements.width,
-      height: canvasJourneyPlacements.height
-    })
-    .from(canvasJourneyPlacements)
-    .where(
-      and(
-        eq(canvasJourneyPlacements.canvasId, canvasId),
-        isNull(canvasJourneyPlacements.eventId)
-      )
-    )
-    .orderBy(asc(canvasJourneyPlacements.id))
-    .all()
+  const journey = readJourneyGeometryBundle(db, canvasId)
   const parts = [
     ...nodeRows
       .filter((row) => !moved.has(row.id))
       .map((row) => `n:${row.id}:${row.x},${row.y},${row.width},${row.height},${row.manual ? 1 : 0}`),
     ...noteRows.map((row) => `t:${row.id}:${row.x},${row.y},${row.width},${row.height}`),
-    ...placementRows.map((row) => `j:${row.id}:${row.x},${row.y},${row.width},${row.height}`)
+    ...journey.records.map((record) => record.fingerprint)
   ]
   return parts.join('|')
 }

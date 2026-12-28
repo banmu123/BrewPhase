@@ -32,7 +32,7 @@ import { edgePulses, prefersReducedMotion } from './canvas-edge-pulse'
 import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { CanvasLayoutHud } from './CanvasLayoutHud'
-import { JOURNEY_GROUP_INSET } from '@shared/domain/journey-layout'
+import { computeCanvasJourneyGeometry } from '@shared/domain/journey-placement-geometry'
 import { pickerCoverURL, previewFileFor } from './canvas-thumbnail-model'
 import { api } from '../../shared/api'
 import { useEmbedHostOrigin } from '../../shared/use-embed-host-origin'
@@ -155,16 +155,17 @@ function contentRects(
   /*
    * Journey 分组也要进包围盒，否则「适配全部内容」会把整组推出视口。
    *
-   * 摆位存的是**内容原点**，而盒子从它左上方延伸 JOURNEY_GROUP_INSET
-   * （左 18 / 上 70，标题条在里面）。直接用 position 当盒子左上角会把
-   * 标题条切出视口——inset 从 journey-layout 读，与渲染层同一份定义。
+   * 与布局占用共用同一份 Geometry Domain：托盘（含标题条 + 底部通道）与
+   * 超出托盘的 Event 卡片都纳入，折叠态只计实际可见托盘。不再直接拿
+   * SQLite 中的旧 width/height 当最终视觉边界。
    */
   for (const journey of journeys) {
+    const bounds = computeCanvasJourneyGeometry(journey).visualBounds
     rects.push({
-      x: journey.placement.position_x - JOURNEY_GROUP_INSET.x - 6,
-      y: journey.placement.position_y - JOURNEY_GROUP_INSET.y - 6,
-      width: journey.placement.width + 12,
-      height: journey.placement.height + 12
+      x: bounds.x - 6,
+      y: bounds.y - 6,
+      width: bounds.width + 12,
+      height: bounds.height + 12
     })
   }
   for (const stroke of strokes) {

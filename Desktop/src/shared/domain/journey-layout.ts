@@ -42,12 +42,40 @@ const FORK_RELATIONSHIPS = new Set(['branch_from', 'revises', 'retries'])
 export const JOURNEY_NODE_SIZE = { width: 264, height: 160 } as const
 
 /**
+ * Journey 分组视觉几何的**唯一常量来源**。
+ *
+ * 渲染（JourneyGroupShape）、布局占用（canvas-layout / canvas-arrange）、
+ * 视口适配（CanvasPage.contentRects）与静态障碍指纹（canvas.ts）都从
+ * `journey-placement-geometry.ts` 读取同一套公式，禁止各自手写偏移与包围盒。
+ */
+/** 标题条高度：只放得下「标题 + 元信息」两行，不做成大横幅。 */
+export const JOURNEY_GROUP_HEADER = 58
+/** 标题条与首个事件之间的呼吸位。 */
+export const JOURNEY_GROUP_HEAD_GAP = 12
+/** 分组四周留白。 */
+export const JOURNEY_GROUP_PAD = 18
+/** 分组最小宽度（事件很少时也不至于缩成一条）。 */
+export const JOURNEY_GROUP_MIN_BOX_WIDTH = 320
+/** 底部业务边 / 跨记录关系通道尺寸（与 JourneyGroupShape 原公式一致）。 */
+export const JOURNEY_GROUP_LANE_BASE_OFFSET = 30
+export const JOURNEY_GROUP_LANE_SLOT_HEIGHT = 11
+export const JOURNEY_GROUP_LANE_RESERVE_BASE = 30
+export const JOURNEY_GROUP_LANE_RESERVE_TAIL = 30
+/** 折叠态在标题条 + 呼吸位之下的预览带高度。 */
+export const JOURNEY_GROUP_COLLAPSED_EXTRA = 34
+
+/**
  * 分组盒的内缩：左/右 18、上 70（标题条 58 + 呼吸位 12）、下 18。
  * **这是唯一的一份几何定义**——渲染（JourneyGroupShape）、放置避让
  * （canvas-service）、装窗包围盒（CanvasPage.contentRects）都读它，
  * 三处各写一份迟早会漂移成「装窗把标题条切掉」。
  */
-export const JOURNEY_GROUP_PADDING = { top: 70, right: 18, bottom: 18, left: 18 } as const
+export const JOURNEY_GROUP_PADDING = {
+  top: JOURNEY_GROUP_HEADER + JOURNEY_GROUP_HEAD_GAP,
+  right: JOURNEY_GROUP_PAD,
+  bottom: JOURNEY_GROUP_PAD,
+  left: JOURNEY_GROUP_PAD
+} as const
 
 /** 内容原点在分组盒内的偏移：盒左上角 + 这个量 = 第一个事件节点的原点。 */
 export const JOURNEY_GROUP_INSET = {
@@ -56,7 +84,12 @@ export const JOURNEY_GROUP_INSET = {
 } as const
 
 /** 列间距要塞得下关系标签（~50px），行间距要够分叉视觉分层。 */
-export const JOURNEY_GAP = { x: 76, y: 56 } as const
+export const JOURNEY_GROUP_GAP_X = 76
+export const JOURNEY_GROUP_GAP_Y = 56
+export const JOURNEY_GAP = {
+  x: JOURNEY_GROUP_GAP_X,
+  y: JOURNEY_GROUP_GAP_Y
+} as const
 
 export type JourneyNodeRect = {
   eventId: string

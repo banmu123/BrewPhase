@@ -4,7 +4,16 @@ import type { KonvaEventObject } from 'konva/lib/Node'
 import type { Context } from 'konva/lib/Context'
 import type { CanvasJourney, CanvasJourneyPlacement, CanvasNodeWithRecord } from '@shared/contracts'
 import { themeColors, type ThemeColors } from '../../shared/tokens'
-import { JOURNEY_MAX_COLUMNS } from '@shared/domain/journey-layout'
+import {
+  JOURNEY_GROUP_GAP_X,
+  JOURNEY_GROUP_GAP_Y,
+  JOURNEY_GROUP_PAD,
+  JOURNEY_GROUP_PADDING
+} from '@shared/domain/journey-layout'
+import {
+  computeCanvasJourneyGeometry,
+  isAdjacentJourneyEvent
+} from '@shared/domain/journey-placement-geometry'
 import {
   eventCanvasToLocal,
   eventLocalToCanvasAbsolute
@@ -33,20 +42,7 @@ import { useI18n } from '../../i18n'
  * 本文件不持有任何色值。
  */
 
-// MARK: - 几何常量
-
-/** 标题条高度：只放得下「标题 + 元信息」两行，不做成大横幅。 */
-const HEADER = 58
-/** 标题条与首个事件之间的呼吸位。 */
-const HEAD_GAP = 12
-/** 分组四周留白。 */
-const PAD = 18
-/** 行与行之间的空隙（换行走线用）。 */
-const JOURNEY_GAP_Y = 56
-/** 列与列之间的空隙：竖直走线只允许落在这里。 */
-const JOURNEY_GAP_X = 76
-/** 分组最小宽度（事件很少时也不至于缩成一条）。 */
-const MIN_BOX_WIDTH = 320
+// MARK: - 几何常量（唯一来源：@shared/domain/journey-layout + journey-placement-geometry）
 
 // MARK: - 事件类型
 
@@ -220,24 +216,6 @@ function chevronPath(c: Context, collapsed: boolean) {
 // MARK: - 连接线工具
 
 /**
- * 「可以走最短直连」的判定：下标差 1 **且**落在同一行带。
- *
- * 布局会换行，下标相邻的两个事件可能被拆到上下两带——它们在画布上
- * 横跨整行，只按列号判相邻会画出一条穿过别人的直线。
- */
-function isAdjacentLocal(
-  aId: string,
-  bId: string,
-  indexOf: Map<string, number>
-): boolean {
-  const a = indexOf.get(aId)
-  const b = indexOf.get(bId)
-  if (a === undefined || b === undefined) return false
-  if (Math.abs(a - b) !== 1) return false
-  return Math.floor(a / JOURNEY_MAX_COLUMNS) === Math.floor(b / JOURNEY_MAX_COLUMNS)
-}
-
-/**
  * 箭头三角（三点，闭合）。方向是**语义方向**，不由视觉便利决定：
  * 时间线向右（旧→新），业务边指向 `to`（新→旧），跨记录指向 Record。
  */
@@ -393,55 +371,32 @@ export function JourneyGroupShape(props: Props) {
   const originX = origin.position_x
   const originY = origin.position_y
 
-  /** 组内相对坐标 = 绝对摆位 − 分组原点（DB 存绝对坐标，渲染按分组平移）。 */
-  const localOf = (eventId: string) => {
-    const placement = placements.get(eventId)
-    if (!placement) return null
-    const local = eventCanvasToLocal({
-      originX,
-      originY,
-      canvasX: placement.position_x,
-      canvasY: placement.position_y
-    })
-    return {
-      x: local.x,
-      y: local.y,
-      w: placement.width,
-      h: placement.height
-    }
-  }
-
-  const locals = journey.events
-    .map((event) => ({ event, rect: localOf(event.id) }))
-    .filter((item): item is { event: CanvasJourney['events'][number]; rect: NonNullable<ReturnType<typeof localOf>> } =>
-      Boolean(item.rect)
-    )
-
-  const indexOf = new Map<string, number>()
-  locals.forEach((item, index) => indexOf.set(item.event.id, index))
-
-  const contentW = locals.reduce((max, item) => Math.max(max, item.rect.x + item.rect.w), 0)
-  const contentH = locals.reduce((max, item) => Math.max(max, item.rect.y + item.rect.h), 0)
-
-  const boxW = Math.max(contentW + PAD * 2, MIN_BOX_WIDTH)
-  const boxY = -(HEADER + HEAD_GAP)
-
-  /*
-   * 底部通道（lane）：跨列的业务边与跨记录关系都从这里绕行——
-   * 竖直段只走列间隙、横平段只走通道，两者都不会从节点身上穿过去。
-   * 通道要占高度，所以分组盒要跟着长高，否则标签会掉到托盘外面。
+  /**
+   * 托盘、通道与事件局部矩形统一由 Geometry Domain 计算：
+   * 与视口适配、静态占用、指纹共用同一套公式（Batch 5.2）。
    */
-  const nonAdjacentEdges = journey.edges.filter(
-    (edge) => !isAdjacentLocal(edge.from_event_id, edge.to_event_id, indexOf)
-  ).length
-  const laneBase = contentH + 30
-  const laneReserve = (nonAdjacentEdges + props.links.length) > 0
-    ? 30 + Math.max(nonAdjacentEdges - 1, 0) * 11 + 30
-    : 0
-
-  const boxH = collapsed
-    ? HEADER + HEAD_GAP + 34
-    : HEADER + HEAD_GAP + contentH + laneReserve + PAD
+  const geometry = computeCanvasJourneyGeometry({
+    ...journey,
+    links: props.links.map((link) => ({
+      id: link.id,
+      event_id: link.eventId,
+      record_id: link.recordId
+    }))
+  })
+  const eventById = new Map(journey.events.map((event) => [event.id, event]))
+  const locals = geometry.events.flatMap((item) => {
+    const event = eventById.get(item.eventId)
+    if (!event) return []
+    return [{
+      event,
+      rect: { x: item.local.x, y: item.local.y, w: item.local.width, h: item.local.height }
+    }]
+  })
+  const indexOf = new Map<string, number>()
+  geometry.events.forEach((item, index) => indexOf.set(item.eventId, index))
+  const { boxWidth: boxW, boxHeight: boxH, laneBase, trayLocal } = geometry
+  const boxX = trayLocal.x
+  const boxY = trayLocal.y
 
   const statusLabel =
     t.canvas.journey.status[journey.journey?.status as keyof typeof t.canvas.journey.status] ??
@@ -454,7 +409,7 @@ export function JourneyGroupShape(props: Props) {
    * 布局会换行（JOURNEY_MAX_COLUMNS），两个下标相邻的事件可能被拆到两带，
    * 它们在画布上横跨整行——只按列号判相邻会画出一条穿过别人的直线。
    */
-  const isAdjacent = (aId: string, bId: string) => isAdjacentLocal(aId, bId, indexOf)
+  const isAdjacent = (aId: string, bId: string) => isAdjacentJourneyEvent(aId, bId, indexOf)
 
   /** 业务关系 → 本地化标签；未知类型退回原值，不吞掉信息。 */
   const edgeLabelOf = (type: string) =>
@@ -476,7 +431,7 @@ export function JourneyGroupShape(props: Props) {
     >
       {/* ── 分组托盘：比台面深一档的凹陷区，卡片才浮得起来 ── */}
       <Rect
-        x={-PAD}
+        x={boxX}
         y={boxY}
         width={boxW}
         height={boxH}
@@ -489,7 +444,7 @@ export function JourneyGroupShape(props: Props) {
 
       <GroupHeader
         journey={journey}
-        boxX={-PAD}
+        boxX={boxX}
         boxY={boxY}
         boxW={boxW}
         colors={colors}
@@ -503,14 +458,14 @@ export function JourneyGroupShape(props: Props) {
 
       {/* 折叠态：用一排类型色点 + 标题串给出「整组在说什么」的预览 */}
       {collapsed && (
-        <CollapsedPreview journey={journey} boxX={-PAD} boxY={boxY} colors={colors} />
+        <CollapsedPreview journey={journey} boxX={boxX} boxY={boxY} colors={colors} />
       )}
 
       {!collapsed && (
         <>
           {/* 标题条与内容之间的分隔：一条发丝线，不做色块 */}
           <Rect
-            x={-PAD + 12}
+            x={boxX + 12}
             y={-6}
             width={boxW - 24}
             height={1}
@@ -717,7 +672,7 @@ function CollapsedPreview(props: {
   colors: ThemeColors
 }) {
   const { journey, colors, boxX, boxY } = props
-  const y = boxY + HEADER + HEAD_GAP
+  const y = boxY + JOURNEY_GROUP_PADDING.top
   const titles = journey.events
     .map((event) => event.title)
     .filter(Boolean)
@@ -1015,8 +970,8 @@ function renderSequenceFlow(
     // 改走「本行下方空隙 → 左侧留白 → 进入下一个事件的左边」，
     // 两段都在节点之外，永远不会压住内容。
     if (x2 <= x1) {
-      const laneY = from.y + from.h + JOURNEY_GAP_Y / 2
-      const marginX = -PAD + 8
+      const laneY = from.y + from.h + JOURNEY_GROUP_GAP_Y / 2
+      const marginX = -JOURNEY_GROUP_PAD + 8
       nodes.push(
         <Connector
           key={`seq-${journey.placement.id}-${i}`}
@@ -1101,11 +1056,11 @@ function renderBusinessEdges(
        */
       const fromRight = to.rect.x > from.rect.x
       const exitX = fromRight
-        ? from.rect.x + from.rect.w + JOURNEY_GAP_X / 2
-        : from.rect.x - JOURNEY_GAP_X / 2
+        ? from.rect.x + from.rect.w + JOURNEY_GROUP_GAP_X / 2
+        : from.rect.x - JOURNEY_GROUP_GAP_X / 2
       const enterX = fromRight
-        ? to.rect.x - JOURNEY_GAP_X / 2
-        : to.rect.x + to.rect.w + JOURNEY_GAP_X / 2
+        ? to.rect.x - JOURNEY_GROUP_GAP_X / 2
+        : to.rect.x + to.rect.w + JOURNEY_GROUP_GAP_X / 2
       const laneY = laneBase + index * 11
       points = [
         fromRight ? from.rect.x + from.rect.w : from.rect.x,
@@ -1211,8 +1166,8 @@ function renderRecordLinks(
      * 水平段在通道里、竖直段在组外，组内事件一个都不会被切到。
      * 组外竖道固定在托盘右侧外，多条连线各偏移几像素避免叠在一起。
      */
-    const exitX = x1 + JOURNEY_GAP_X / 2
-    const outsideX = ctx.boxW - PAD + 26 + index * 6
+    const exitX = x1 + JOURNEY_GROUP_GAP_X / 2
+    const outsideX = ctx.boxW - JOURNEY_GROUP_PAD + 26 + index * 6
     const laneY = ctx.laneBase + 16 + index * 11
     const points = [x1, y1, exitX, y1, exitX, laneY, outsideX, laneY, outsideX, targetCenterY, targetX, targetCenterY]
 

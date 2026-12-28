@@ -24,11 +24,8 @@ import {
   type CanvasUndoEntry,
   type CanvasUndoRecord
 } from './canvas-layout'
-import {
-  JOURNEY_GROUP_INSET,
-  journeyGroupRect,
-  layoutJourneyEvents
-} from '../../../shared/domain/journey-layout'
+import { layoutJourneyEvents } from '../../../shared/domain/journey-layout'
+import { baseJourneyGroupBox } from '../../../shared/domain/journey-placement-geometry'
 import type { Db } from '../../database/client'
 import {
   addNode,
@@ -51,6 +48,7 @@ import {
   moveJourneyEvent,
   moveJourneyGroup,
   placeJourney,
+  readJourneyGeometryBundle,
   removeJourneyFromCanvas as removeJourneyFromCanvasRow,
   setJourneyCollapsed,
   type JourneyPlacement
@@ -392,22 +390,8 @@ export class CanvasService {
         }
       ])
     )
-    const occupied: Rect[] = [
-      ...listNotes(this.db, input.canvasId).map((note) => ({
-        x: note.positionX,
-        y: note.positionY,
-        width: note.width,
-        height: note.height
-      })),
-      ...listPlacements(this.db, input.canvasId)
-        .filter((item) => item.eventId === null)
-        .map((item) => ({
-          x: item.positionX,
-          y: item.positionY,
-          width: item.width,
-          height: item.height
-        }))
-    ]
+    // MCP 与 Desktop LayoutPlan 共用同一份 occupied 口径（含真实 Journey 视觉占用）。
+    const occupied: Rect[] = readCanvasArrangeSnapshot(this.db, input.canvasId).occupied
     const plan = arrangeGroupsWithPinned({
       nodes: nodes.map((node) => ({
         id: node.id,
@@ -825,9 +809,23 @@ export class CanvasService {
     const events = selectEvents(this.db, journey.id)
     const edges = selectEdges(this.db, journey.id)
     const relative = layoutJourneyEvents(events, edges)
-    const rect = journeyGroupRect(relative)
+    // 基础尺寸由统一 Geometry Domain 推导（创建时的布局快照，不含 links / 手动偏移）。
+    const box = baseJourneyGroupBox({
+      events: relative.map((node) => ({
+        eventId: node.eventId,
+        sequence: events.find((event) => event.id === node.eventId)?.sequence ?? 0,
+        positionX: node.x,
+        positionY: node.y,
+        width: node.width,
+        height: node.height
+      })),
+      edges: edges.map((edge) => ({
+        fromEventId: edge.fromEventId,
+        toEventId: edge.toEventId
+      }))
+    })
 
-    // 已占用：普通节点 + 便签 + 其他 Journey 分组（同尺寸矩形）。
+    // 已占用：普通节点 + 便签 + 其他 Journey 的真实视觉占用（含超出托盘的 Event）。
     const occupied: Rect[] = [
       ...listNodes(this.db, input.canvasId).map((node) => ({
         x: node.positionX,
@@ -841,20 +839,13 @@ export class CanvasService {
         width: note.width,
         height: note.height
       })),
-      ...listPlacements(this.db, input.canvasId)
-        .filter((item) => item.eventId === null)
-        .map((item) => ({
-          x: item.positionX,
-          y: item.positionY,
-          width: item.width,
-          height: item.height
-        }))
+      ...readJourneyGeometryBundle(this.db, input.canvasId).occupied
     ]
     // 避让算的是**整个分组盒**（含标题条），落位写的是**内容原点**——
     // 两者相差 JOURNEY_GROUP_INSET。不减这个量，新分组的标题条会压到上方节点。
-    const boxOrigin = nextNodeOrigin({ occupied, width: rect.width, height: rect.height })
-    const originX = boxOrigin.x + JOURNEY_GROUP_INSET.x
-    const originY = boxOrigin.y + JOURNEY_GROUP_INSET.y
+    const boxOrigin = nextNodeOrigin({ occupied, width: box.width, height: box.height })
+    const originX = boxOrigin.x + box.originInset.x
+    const originY = boxOrigin.y + box.originInset.y
     const now = Date.now()
 
     placeJourney(this.db, {
@@ -863,8 +854,8 @@ export class CanvasService {
       group: {
         positionX: originX,
         positionY: originY,
-        width: rect.width,
-        height: rect.height
+        width: box.width,
+        height: box.height
       },
       nodes: relative.map((node) => ({
         eventId: node.eventId,

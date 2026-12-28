@@ -13,7 +13,7 @@ import {
   listNodes
 } from '../../database/repositories/canvas'
 import { listNotes } from '../../database/repositories/canvas'
-import { listPlacements } from '../../database/repositories/canvas-journey'
+import { readJourneyGeometryBundle } from '../../database/repositories/canvas-journey'
 import { listEdges } from '../../database/repositories/canvas-edge'
 
 /**
@@ -138,14 +138,9 @@ export function readCanvasArrangeSnapshot(db: Db, canvasId: string): CanvasArran
       width: note.width,
       height: note.height
     })),
-    ...listPlacements(db, canvasId)
-      .filter((item) => item.eventId === null)
-      .map((item) => ({
-        x: item.positionX,
-        y: item.positionY,
-        width: item.width,
-        height: item.height
-      }))
+    // Journey 实际视觉占用：托盘 ∪ 超出托盘的可见 Event，折叠态仅托盘；
+    // 与视口适配、canvasArrangeOccupiedFingerprint 共用同一 Geometry Domain。
+    ...readJourneyGeometryBundle(db, canvasId).occupied
   ]
   return {
     nodes,

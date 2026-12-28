@@ -1,6 +1,13 @@
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../client'
-import { canvasJourneyPlacements } from '../schema'
+import {
+  agentJourneyEdges,
+  agentJourneyEvents,
+  canvasJourneyPlacements,
+  journeyRecordLinks
+} from '../schema'
+import { computeJourneyGeometry, type JourneyGeometry } from '../../../shared/domain/journey-placement-geometry'
+import type { Rect } from '../../../shared/domain/placement'
 
 /**
  * Journey 在画布上的摆位（`canvas_journey_placements`）。
@@ -362,4 +369,110 @@ export function readPlacementBundle(
     group: getGroupPlacement(db, canvasId, journeyId),
     events: listEventPlacements(db, canvasId, journeyId)
   }
+}
+
+export type JourneyGeometryRecord = {
+  journeyId: string
+  geometry: JourneyGeometry
+  /** 该 Journey 全部几何输入 + 派生占用的确定性指纹片段。 */
+  fingerprint: string
+}
+
+export type JourneyGeometryBundle = {
+  records: readonly JourneyGeometryRecord[]
+  /** 全部 Journey 的静态占用矩形（托盘 ∪ 超出托盘的可见 Event 部分）。 */
+  occupied: Rect[]
+}
+
+/**
+ * 从真实数据库读取一块画布所有 Journey 的几何输入，并用统一 Geometry Domain
+ * 计算实际视觉占用与确定性指纹。
+ *
+ * 指纹纳入：分组行（ID/位置/基础尺寸/collapsed/manual）、事件摆位行
+ * （ID/eventId/位置/尺寸/manual）、事件 sequence、业务边（ID/两端/类型）、
+ * 跨记录关系（ID/event/record/类型）以及派生 occupied 矩形。
+ * 任何会影响空间的输入变化都会改变指纹，从而使基于旧快照的 LayoutPlan 失效。
+ */
+export function readJourneyGeometryBundle(db: Db, canvasId: string): JourneyGeometryBundle {
+  const placements = listPlacements(db, canvasId)
+  const groups = placements
+    .filter((item) => item.eventId === null)
+    .sort((a, b) => a.journeyId.localeCompare(b.journeyId) || a.id.localeCompare(b.id))
+  if (groups.length === 0) return { records: [], occupied: [] }
+
+  const journeyIds = groups.map((group) => group.journeyId)
+  const eventRows = db
+    .select({
+      id: agentJourneyEvents.id,
+      journeyId: agentJourneyEvents.journeyId,
+      sequence: agentJourneyEvents.sequence
+    })
+    .from(agentJourneyEvents)
+    .where(inArray(agentJourneyEvents.journeyId, journeyIds))
+    .orderBy(asc(agentJourneyEvents.id))
+    .all()
+  const edgeRows = db
+    .select({
+      id: agentJourneyEdges.id,
+      journeyId: agentJourneyEdges.journeyId,
+      fromEventId: agentJourneyEdges.fromEventId,
+      toEventId: agentJourneyEdges.toEventId,
+      relationshipType: agentJourneyEdges.relationshipType
+    })
+    .from(agentJourneyEdges)
+    .where(inArray(agentJourneyEdges.journeyId, journeyIds))
+    .orderBy(asc(agentJourneyEdges.id))
+    .all()
+  const linkRows = db
+    .select({
+      id: journeyRecordLinks.id,
+      journeyId: journeyRecordLinks.journeyId,
+      eventId: journeyRecordLinks.eventId,
+      recordId: journeyRecordLinks.recordId,
+      relationshipType: journeyRecordLinks.relationshipType
+    })
+    .from(journeyRecordLinks)
+    .where(inArray(journeyRecordLinks.journeyId, journeyIds))
+    .orderBy(asc(journeyRecordLinks.id))
+    .all()
+
+  const sequenceByEvent = new Map(eventRows.map((row) => [row.id, row.sequence]))
+  const records: JourneyGeometryRecord[] = []
+  const occupied: Rect[] = []
+
+  for (const group of groups) {
+    const groupEvents = placements
+      .filter((item) => item.eventId !== null && item.journeyId === group.journeyId)
+      .sort((a, b) => a.id.localeCompare(b.id))
+    const edges = edgeRows.filter((row) => row.journeyId === group.journeyId)
+    const links = linkRows.filter((row) => row.journeyId === group.journeyId)
+    const geometry = computeJourneyGeometry({
+      originX: group.positionX,
+      originY: group.positionY,
+      events: groupEvents.map((item) => ({
+        eventId: item.eventId!,
+        sequence: sequenceByEvent.get(item.eventId!) ?? 0,
+        positionX: item.positionX,
+        positionY: item.positionY,
+        width: item.width,
+        height: item.height
+      })),
+      edges,
+      links,
+      collapsed: group.collapsed
+    })
+    const rect = (r: Rect): string => `${r.x},${r.y},${r.width},${r.height}`
+    const fingerprint = [
+      `jg:${group.id}:${group.journeyId}:${group.positionX},${group.positionY},${group.width},${group.height},${group.collapsed ? 1 : 0},${group.isPositionManual ? 1 : 0}`,
+      ...groupEvents.map((item) =>
+        `je:${item.id}:${item.eventId}:${item.positionX},${item.positionY},${item.width},${item.height},${item.isPositionManual ? 1 : 0},s:${sequenceByEvent.get(item.eventId!) ?? 0}`
+      ),
+      ...edges.map((row) => `ee:${row.id}:${row.fromEventId}->${row.toEventId}:${row.relationshipType}`),
+      ...links.map((row) => `rl:${row.id}:${row.eventId}->${row.recordId}:${row.relationshipType}`),
+      ...geometry.occupiedRects.map((r, index) => `jo:${index}:${rect(r)}`)
+    ].join('|')
+    records.push({ journeyId: group.journeyId, geometry, fingerprint })
+    occupied.push(...geometry.occupiedRects)
+  }
+  return { records, occupied }
 }
