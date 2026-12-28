@@ -482,6 +482,9 @@ export function registerIpc(params: {
   handle(IPC.canvasLayoutApply, (input) =>
     services.canvas.applyCanvasLayout(input as { canvasId: string; planId: string })
   )
+  handle(IPC.canvasLayoutCancel, (input) =>
+    services.canvas.cancelCanvasLayoutPlan(input as { canvasId: string; planId: string })
+  )
   handle(IPC.canvasLayoutUndo, (input) =>
     services.canvas.undoCanvasLayout(input as { canvasId: string; undoToken: string })
   )

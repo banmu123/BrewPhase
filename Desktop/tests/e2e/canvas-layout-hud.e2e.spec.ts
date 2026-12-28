@@ -136,6 +136,15 @@ test('HUD 预览 / 取消 / 确认 / 撤销 / 解除固定与状态反馈', asyn
     const checkbox = page.locator('.canvas-layout-dialog__option input[type="checkbox"]')
     await expect(checkbox).not.toBeChecked()
     await checkbox.check()
+    await expect(checkbox).toBeEnabled()
+    await expect(page.locator('.canvas-layout-dialog')).toContainText('将解除 1 个节点的手动固定状态')
+    // 勾选后仍可取消勾选并重新生成 overridePinned=false 的计划，全程零数据库写入。
+    await checkbox.uncheck()
+    await expect(checkbox).not.toBeChecked()
+    await expect(checkbox).toBeEnabled()
+    await expect(page.locator('.canvas-layout-dialog')).toContainText('本次跳过固定节点 1 个')
+    expect(rows(fixture.dbPath)).toEqual(initial)
+    await checkbox.check()
     await expect(page.locator('.canvas-layout-dialog')).toContainText('将解除 1 个节点的手动固定状态')
     await page.locator('.canvas-layout-dialog').getByRole('button', { name: '确认执行' }).click()
     await expect(page.locator('.canvas-layout-toast')).toContainText('解除固定 1 个')
@@ -143,6 +152,78 @@ test('HUD 预览 / 取消 / 确认 / 撤销 / 解除固定与状态反馈', asyn
 
     await page.locator('.canvas-layout-toast').getByRole('button', { name: '撤销上次整理' }).click()
     await expect(page.locator('.canvas-layout-toast')).toContainText('已撤销上次自动整理')
+    expect(rows(fixture.dbPath)).toEqual(initial)
+  } finally {
+    await app.close()
+    rmSync(fixture.userData, { recursive: true, force: true })
+  }
+})
+
+test('HUD 卸载重挂载恢复 Undo Token、无变化计划保留撤销、取消计划不可提交', async () => {
+  test.setTimeout(180_000)
+  const fixture: Fixture = {
+    userData: mkdtempSync(join(tmpdir(), 'bp-b41-hud-')),
+    dbPath: ''
+  }
+  fixture.dbPath = join(fixture.userData, 'brewphase.db')
+  seed(fixture)
+  const initial = rows(fixture.dbPath)
+  const { app, page } = await launch(fixture)
+  try {
+    await page.getByRole('button', { name: '画布', exact: true }).click()
+    await page.locator('.gallery-card__open').first().click()
+    await expect(page.locator('.canvas-hud')).toBeVisible()
+
+    // 1) 完成一次真实自动整理。
+    await openPreview(page, '自动整理')
+    await page.locator('.canvas-layout-dialog').getByRole('button', { name: '确认执行' }).click()
+    await expect(page.locator('.canvas-layout-toast')).toContainText('已整理')
+    const afterArrange = rows(fixture.dbPath)
+    expect(afterArrange[MOVABLE_A].position_x).not.toBe(initial[MOVABLE_A].position_x)
+
+    // 2) 返回 Gallery 再进入同一 Canvas：HUD 重新挂载并从 layoutStatus 恢复 Undo Token。
+    await page.getByRole('button', { name: '返回画布集合' }).click()
+    await expect(page.locator('.gallery-card__open').first()).toBeVisible()
+    await page.locator('.gallery-card__open').first().click()
+    await expect(page.locator('.canvas-hud')).toBeVisible()
+    await openLayoutMenu(page)
+    await expect(
+      page.locator('.canvas-hud__menu').getByRole('menuitem', { name: '撤销上次整理' })
+    ).toBeVisible()
+
+    // 3) 执行无变化计划：之前的有效 Undo 必须保留。
+    await page.locator('.canvas-hud__menu').getByRole('menuitem', { name: '自动整理' }).click()
+    await expect(page.locator('.canvas-layout-dialog')).toContainText('准备移动 0 个节点')
+    await page.locator('.canvas-layout-dialog').getByRole('button', { name: '确认执行' }).click()
+    await expect(page.locator('.canvas-layout-toast')).toContainText('布局已无需移动')
+    expect(rows(fixture.dbPath)).toEqual(afterArrange)
+
+    await openLayoutMenu(page)
+    await page.locator('.canvas-hud__menu').getByRole('menuitem', { name: '撤销上次整理' }).click()
+    await expect(page.locator('.canvas-layout-toast')).toContainText('已撤销上次自动整理')
+    expect(rows(fixture.dbPath)).toEqual(initial)
+
+    // 4) 通过真实 IPC 取消待确认计划，旧 planId 立即无法提交且零数据库写入。
+    const cancelCheck = await page.evaluate(async ({ canvasId }) => {
+      type LayoutBridge = {
+        layoutPreview: (input: { canvasId: string; mode: 'tidy' }) => Promise<{ planId: string | null }>
+        layoutCancel: (input: { canvasId: string; planId: string }) => Promise<{ cancelled: boolean }>
+        layoutApply: (input: { canvasId: string; planId: string }) => Promise<unknown>
+      }
+      const bridge = (window as unknown as { brewphase: { canvas: LayoutBridge } }).brewphase.canvas
+      const preview = await bridge.layoutPreview({ canvasId, mode: 'tidy' })
+      const planId = preview.planId!
+      const cancel = await bridge.layoutCancel({ canvasId, planId })
+      let error = ''
+      try {
+        await bridge.layoutApply({ canvasId, planId })
+      } catch (cause) {
+        error = String((cause as Error).message ?? cause)
+      }
+      return { cancelled: cancel.cancelled, error }
+    }, { canvasId: CANVAS_ID })
+    expect(cancelCheck.cancelled).toBe(true)
+    expect(cancelCheck.error).toContain('PLAN_EXPIRED')
     expect(rows(fixture.dbPath)).toEqual(initial)
   } finally {
     await app.close()

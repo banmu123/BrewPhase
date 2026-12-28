@@ -377,9 +377,15 @@ export interface RendererApi {
     }) => Promise<CanvasLayoutSummary>
     /** 确认执行已登记的 planId；CAS 或静态障碍变更时整批拒绝。 */
     layoutApply: (input: { canvasId: string; planId: string }) => Promise<CanvasLayoutApplyResult>
+    /** 取消未确认计划；不写库、不影响已有 Undo，重复调用幂等。 */
+    layoutCancel: (input: { canvasId: string; planId: string }) => Promise<{
+      cancelled: boolean
+      canUndo: boolean
+      undoToken: string | null
+    }>
     /** 会话内一步撤销；按 after 状态 CAS 恢复坐标与 manual。 */
     layoutUndo: (input: { canvasId: string; undoToken: string }) => Promise<CanvasLayoutUndoResult>
-    /** HUD 轻量状态（是否可撤销 / 是否有待确认计划）。 */
+    /** HUD 轻量状态（是否可撤销 / 可恢复的撤销 token / 是否有待确认计划）。 */
     layoutStatus: (canvasId: string) => Promise<CanvasLayoutStatusResult>
   }
   /**

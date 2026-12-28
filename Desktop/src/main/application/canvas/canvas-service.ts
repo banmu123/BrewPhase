@@ -14,6 +14,7 @@ import {
   validateCanvasLayoutPlan,
   type CanvasLayoutMode,
   type CanvasLayoutPlan,
+  type CanvasLayoutStatusResult,
   type CanvasLayoutSummary
 } from '../../../shared/domain/canvas-layout-plan'
 import {
@@ -87,14 +88,17 @@ const NOTE_HEIGHT = 180
 
 export class CanvasService {
   /** 主进程会话内登记：单画布单待确认计划 + 单步撤销，不持久化、无 Migration 28。 */
-  private readonly layoutRegistry = new CanvasLayoutRegistry()
+  private readonly layoutRegistry: CanvasLayoutRegistry
 
   constructor(
     private readonly db: Db,
     private readonly deviceId: string,
     private readonly events: ApplicationEvents,
-    private readonly activity?: CanvasActivityPublisher
-  ) {}
+    private readonly activity?: CanvasActivityPublisher,
+    now: () => number = Date.now
+  ) {
+    this.layoutRegistry = new CanvasLayoutRegistry(now)
+  }
 
   /** 数据库提交成功后发布事件；未注入 publisher（旧构造 / 测试）时静默跳过。 */
   private publishActivity(
@@ -490,11 +494,13 @@ export class CanvasService {
   // `arrangeGroupsWithPinned` + `canvasArrangeOccupiedFingerprint` + `moveNodes`。
   // ================================================================
 
-  /** HUD 轻量状态查询：是否可撤销、是否有待确认计划。 */
-  getCanvasLayoutStatus(canvasId: string): { canUndo: boolean; pendingPlan: boolean } {
+  /** HUD 轻量状态查询：是否可撤销、可恢复的撤销 token、是否有待确认计划。 */
+  getCanvasLayoutStatus(canvasId: string): CanvasLayoutStatusResult {
     requireCanvas(this.db, canvasId)
+    const undo = this.layoutRegistry.getUndo(canvasId)
     return {
-      canUndo: this.layoutRegistry.getUndo(canvasId) !== null,
+      canUndo: undo !== null,
+      undoToken: undo?.undoToken ?? null,
       pendingPlan: this.layoutRegistry.hasPendingPlan(canvasId)
     }
   }
@@ -502,6 +508,18 @@ export class CanvasService {
   /** 删除画布 / 数据清空时清理会话内计划与撤销槽。 */
   forgetCanvasLayout(canvasId: string): void {
     this.layoutRegistry.clearCanvas(canvasId)
+  }
+
+  /** 取消确认弹窗：只清除主进程对应 planId，不改数据库、不影响已有 Undo。 */
+  cancelCanvasLayoutPlan(input: { canvasId: string; planId: string }): {
+    cancelled: boolean
+    canUndo: boolean
+    undoToken: string | null
+  } {
+    requireCanvas(this.db, input.canvasId)
+    const cancelled = this.layoutRegistry.cancelPlan(input.canvasId, input.planId)
+    const undo = this.layoutRegistry.getUndo(input.canvasId)
+    return { cancelled, canUndo: undo !== null, undoToken: undo?.undoToken ?? null }
   }
 
   /**
@@ -622,6 +640,8 @@ export class CanvasService {
       }
     }
     if (updates.length === 0) {
+      // 无变化计划不写库，也不得覆盖此前已存在的有效 Undo 记录。
+      const undo = this.layoutRegistry.getUndo(input.canvasId)
       return {
         planId: plan.planId,
         applied: 0,
@@ -629,8 +649,8 @@ export class CanvasService {
         changedIds: [],
         unpinnedNodeIds: [],
         moves: [],
-        undoToken: null,
-        canUndo: this.layoutRegistry.getUndo(input.canvasId) !== null
+        undoToken: undo?.undoToken ?? null,
+        canUndo: undo !== null
       }
     }
     // 撤销快照覆盖全部计划节点（含坐标未变的节点），保证 Undo 的 CAS 与
@@ -701,8 +721,9 @@ export class CanvasService {
         expectedPositionX: entry.after.positionX,
         expectedPositionY: entry.after.positionY,
         expectedIsPositionManual: entry.after.isPositionManual,
-        expectedWidth: row.width,
-        expectedHeight: row.height,
+        // 必须使用提交时快照的历史宽高，不能读取当前值；否则无法检测后续尺寸变更。
+        expectedWidth: entry.expectedWidth,
+        expectedHeight: entry.expectedHeight,
         targetIsPositionManual: entry.before.isPositionManual
       })
     }

@@ -43,13 +43,25 @@ export type CanvasUndoRecord = {
 type StoredPlan = { canvasId: string; plan: CanvasLayoutPlan; createdAt: number }
 
 export class CanvasLayoutRegistry {
+  /** 计划有效期：严格小于 120000ms 有效，达到 120000ms 即过期。 */
   static readonly PLAN_TTL_MS = 120_000
 
   private readonly plans = new Map<string, StoredPlan>()
   private readonly planIdByCanvas = new Map<string, string>()
   private readonly undoByCanvas = new Map<string, CanvasUndoRecord>()
 
-  savePlan(plan: CanvasLayoutPlan, now = Date.now()): void {
+  constructor(private readonly now: () => number = Date.now) {}
+
+  private static isExpired(stored: StoredPlan, now: number): boolean {
+    return now - stored.createdAt >= CanvasLayoutRegistry.PLAN_TTL_MS
+  }
+
+  private removePlan(canvasId: string, planId: string): void {
+    this.plans.delete(planId)
+    if (this.planIdByCanvas.get(canvasId) === planId) this.planIdByCanvas.delete(canvasId)
+  }
+
+  savePlan(plan: CanvasLayoutPlan, now = this.now()): void {
     // 单画布单槽：重新预览即作废旧 token，避免用户依据旧摘要确认新计划。
     const previous = this.planIdByCanvas.get(plan.canvasId)
     if (previous) this.plans.delete(previous)
@@ -57,27 +69,35 @@ export class CanvasLayoutRegistry {
     this.planIdByCanvas.set(plan.canvasId, plan.planId)
   }
 
-  getPlan(canvasId: string, planId: string, now = Date.now()): CanvasLayoutPlan | null {
+  getPlan(canvasId: string, planId: string, now = this.now()): CanvasLayoutPlan | null {
+    return this.consumePlan(canvasId, planId, now, false)
+  }
+
+  /**
+   * 消费计划：强制校验 TTL 与 Canvas 归属；过期计划被清理并返回 null，
+   * 绝不进入 Repository 写入。`consume` 为 true 时同步删除有效计划。
+   */
+  consumePlan(canvasId: string, planId: string, now = this.now(), consume = true): CanvasLayoutPlan | null {
     const stored = this.plans.get(planId)
     if (!stored || stored.canvasId !== canvasId) return null
-    if (now - stored.createdAt > CanvasLayoutRegistry.PLAN_TTL_MS) {
-      this.consumePlan(canvasId, planId)
+    if (CanvasLayoutRegistry.isExpired(stored, now)) {
+      this.removePlan(canvasId, planId)
       return null
     }
+    if (consume) this.removePlan(canvasId, planId)
     return stored.plan
   }
 
-  consumePlan(canvasId: string, planId: string): CanvasLayoutPlan | null {
+  hasPendingPlan(canvasId: string, now = this.now()): boolean {
+    return this.getPlan(canvasId, this.planIdByCanvas.get(canvasId) ?? '', now) !== null
+  }
+
+  /** 取消指定待确认计划：只删对应 planId，不改数据库、不影响已有 Undo；重复调用幂等。 */
+  cancelPlan(canvasId: string, planId: string): boolean {
     const stored = this.plans.get(planId)
-    if (!stored || stored.canvasId !== canvasId) return null
-    this.plans.delete(planId)
-    if (this.planIdByCanvas.get(canvasId) === planId) this.planIdByCanvas.delete(canvasId)
-    return stored.plan
-  }
-
-  hasPendingPlan(canvasId: string): boolean {
-    const planId = this.planIdByCanvas.get(canvasId)
-    return planId !== undefined && this.plans.has(planId)
+    if (!stored || stored.canvasId !== canvasId) return false
+    this.removePlan(canvasId, planId)
+    return true
   }
 
   setUndo(record: CanvasUndoRecord): void {

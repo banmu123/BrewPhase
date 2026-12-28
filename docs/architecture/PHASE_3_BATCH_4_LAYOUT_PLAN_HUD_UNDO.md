@@ -127,6 +127,21 @@ type CanvasUndoRecord = {
 - `moveNodes` 扩展 `options.verifyMoves` 与 `targetIsPositionManual`：所有计划节点都在同一 SQLite 事务内做归属/CAS/指纹校验，仅真正变化的执行 UPDATE；Undo 显式传 `targetIsPositionManual: before.isPositionManual` 恢复 manual。
 - 任一冲突或 SQL 失败 → 整事务回滚、清槽、返回 `STALE_UNDO`，不覆盖用户后续操作（含手动拖动与静态障碍变化）。
 - Undo 不发布新的 MCP activity；提交后 `events.emit('canvas')` 驱动 Renderer 刷新。
+- **Batch 4.1 历史宽高 CAS**：`undoCanvasLayout` 的 `verifyMoves`（覆盖全部计划节点）使用 `entry.expectedWidth` / `entry.expectedHeight` 作为历史快照预期值，不再读取当前行宽高；提交后用户调整宽度、高度、坐标、manual、删除节点或改变静态障碍时，均整批 `STALE_UNDO` 拒绝、零部分写入、零 ChangeLog。
+
+### 10.1 Undo Token 恢复机制（Batch 4.1）
+
+- `CanvasLayoutStatusResult` 扩展为 `{ canUndo: boolean; undoToken: string | null; pendingPlan: boolean }`；仅返回当前 `canvasId` 对应的有效 token，不含坐标/manual 明细，跨画布 token 无法获取。
+- `CanvasLayoutHud` 在 `canvasId` 变化（首次打开、Gallery 往返、Canvas A/B 切换、组件重挂载）时通过 `layoutStatus()` 恢复 `canUndo` 与 `undoToken`，以请求序号丢弃迟到响应。
+- 无变化布局分支继续返回主进程当前有效 `undoToken`（存在时），不再产生 `canUndo=true` 与 `undoToken=null` 的长期不一致；HUD 在返回状态不一致时回查 `layoutStatus()` 校准。
+- Undo 成功或失败后再次查询状态，清除已消费 token；生命周期仍为会话内一步、按画布单槽，不跨应用重启、不支持多步 Undo / Redo。
+
+### 10.2 LayoutPlan 120 秒 TTL 与计划取消（Batch 4.1）
+
+- `CanvasLayoutRegistry` 统一有效期定义：`now - createdAt >= 120_000ms` 即过期（119999ms 有效）；`getPlan()`、`consumePlan()`、`hasPendingPlan()` 使用同一判定，过期计划被清理并返回 null，绝不进入 Repository 写入。
+- 主进程支持可注入时钟（`CanvasService` 第 5 个可选参数），TTL 测试无需真实等待 120 秒。
+- 新增 `canvasLayoutCancel` IPC / preload / Service / `cancelPlan()`：校验 Canvas 归属与 planId，只删除对应计划，不改数据库、不影响已有 Undo，重复取消幂等；HUD 取消弹窗时立即调用，旧 planId 随即无法提交。
+- 解除固定复选框在 `overridePinned=true` 时以 `summary.unpinnedNodeIds.length` 判断可用性，勾选后仍可取消勾选并重新生成 `overridePinned=false` 的新计划；两次切换均零数据库写入，最终只有明确确认执行才改变 manual。
 
 ## 11. MCP / UI 一致性
 
@@ -143,12 +158,15 @@ UI 与 MCP 入口流程不同（UI 有预览/二次确认/撤销，MCP 直接执
 
 | 类别 | 覆盖 | 文件 | 结果 |
 |---|---|---|---|
-| 纯函数 | 确定性、pinned 跳过与避让、无重叠、非法坐标、过期/跨画布/摘要/政策校验 | `tests/unit/canvas-layout-plan.test.ts`（10 项） | PASS |
-| 集成 | 空画布、全 pinned、部分 pinned、无变化、取消、确认期间拖动、静态障碍变化、重复确认、写入中途失败回滚 | `tests/integration/canvas-layout-plan.test.ts` | PASS |
-| 集成 | Undo 坐标/manual 恢复、override 后撤销、重复点击、目标被后续修改、静态障碍变化、中途失败、撤销后重新整理 | 同上 | PASS |
-| 集成 | MCP/UI 一致性、解除固定跨入口可见、撤销恢复 manual 后 MCP 跳过、重载不丢 manual | 同上（共 19 项） | PASS |
-| E2E | 真实 Electron HUD 显示、预览/取消、确认与 DB 断言、撤销、显式解除固定、缩放不受影响 | `tests/e2e/canvas-layout-hud.e2e.spec.ts`（1 项） | PASS |
-| 全量回归 | typecheck / mcp:build / build / vitest 全量（151 files / 2482 tests） | — | PASS |
+| 纯函数 | 确定性、pinned 跳过与避让、无重叠、非法坐标、过期/跨画布/摘要/政策校验（10 项） | `tests/unit/canvas-layout-plan.test.ts` | PASS |
+| 纯函数（4.1） | Registry TTL 边界 119999/120000/120001ms、取消幂等、跨画布隔离（3 项） | 同上（共 13 项） | PASS |
+| 集成 | 空画布、全 pinned、部分 pinned、无变化、取消、确认期间拖动、静态障碍变化、重复确认、写入中途失败回滚（9 项） | `tests/integration/canvas-layout-plan.test.ts` | PASS |
+| 集成 | Undo 坐标/manual 恢复、override 后撤销、重复点击、目标被后续修改、静态障碍变化、中途失败、撤销后重新整理（7 项） | 同上 | PASS |
+| 集成（4.1） | Token 恢复、Canvas A/B 隔离、无变化计划保留 Undo、宽高 CAS、确定性 TTL、主进程取消（7 项） | 同上（共 26 项） | PASS |
+| 集成 | MCP/UI 一致性、解除固定跨入口可见、撤销恢复 manual 后 MCP 跳过、重载不丢 manual（3 项） | 同上 | PASS |
+| E2E | 真实 Electron HUD 显示、预览/取消、确认与 DB 断言、撤销、解除固定勾选后可取消、缩放不受影响 | `tests/e2e/canvas-layout-hud.e2e.spec.ts`（第 1 项） | PASS |
+| E2E（4.1） | Gallery 往返恢复 Undo Token、无变化计划保留撤销、IPC 取消后旧 planId 不可提交 | 同上（共 2 项） | PASS |
+| 全量回归 | typecheck / mcp:build / build / vitest 全量、Migration Guard 回归 | — | 见最终报告 |
 
 ### 12.1 性能与回归检查（Batch J）
 
@@ -168,6 +186,6 @@ UI 与 MCP 入口流程不同（UI 有预览/二次确认/撤销，MCP 直接执
 - `canvas-snap.ts`（拖拽软吸附）与 Batch 5 Journey 实时拖拽不在本批次范围，未实现。
 - 恢复自动布局的 `includeJourney` 选项未实现：本批次只处理 `canvas_nodes`，Journey 摆位作为静态占用保持不变。
 - 撤销为会话内一步、按画布单槽；不跨重启、不提供多步栈/redo，也不撤销 MCP 发起的布局（MCP 自身无撤销工具）。
-- LayoutPlan token TTL 120s，过期或重新预览后需重新生成；多窗口同画布时新预览会使旧 token 失效。
+- LayoutPlan 有效期严格小于 120000ms，过期、取消或重新预览后需重新生成；多窗口同画布时新预览会使旧 token 失效。撤销仍为会话内一步、按画布单槽，不跨重启、不支持多步 Undo / Redo；不是持久化撤销系统。
 - 布局策略为确定性分组网格（tidy 按阅读顺序、restore 按真实边连通分量排序），采用有界 `nextNodeOrigin` 避让；`arrangeGroupsWithPinned` 内部按 `recordId` 线性查找，极小规模桌面画布可控，Phase 5 的 150/1300 节点性能压测不在本批次范围。
 - 既有 Phase 1 E2E `tests/e2e/canvas-activity.e2e.spec.ts` 在 Batch 3 基线（`5cb09ac2` 精确快照）即已失败：它先手动拖动第一个节点（写 `manual=1`），随后仍断言 MCP 默认整理返回 3 个节点；Batch 3 的 pinned 默认跳过语义使该断言过期。该用例的更新不属于 Batch 4 范围，已在精确提交快照对照中确认为前置失败。

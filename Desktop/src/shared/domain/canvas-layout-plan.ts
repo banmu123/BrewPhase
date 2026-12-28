@@ -135,6 +135,8 @@ export type CanvasLayoutUndoResult = {
 
 export type CanvasLayoutStatusResult = {
   canUndo: boolean
+  /** 当前画布有效撤销 token；无记录时为 null，仅含 token 不含坐标/manual 明细。 */
+  undoToken: string | null
   pendingPlan: boolean
 }
 

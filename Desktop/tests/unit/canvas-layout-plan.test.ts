@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { CanvasLayoutRegistry } from '../../src/main/application/canvas/canvas-layout'
 import { buildCanvasGraphLayout, type CanvasGraphNode } from '../../src/shared/domain/canvas-graph-layout'
 import {
   computeCanvasLayoutDigest,
@@ -199,5 +200,79 @@ describe('canvas layout plan validator (Batch 4)', () => {
     expect(
       validateCanvasLayoutPlan(withDigest(makePlan({ unpinnedNodeIds: ['node-1'] })), snapshot())
     ).toContain('unpinned node set mismatch')
+  })
+})
+
+describe('CanvasLayoutRegistry 计划有效期与取消', () => {
+  const T0 = 1_700_000_000_000
+
+  function registry(now = T0): CanvasLayoutRegistry {
+    return new CanvasLayoutRegistry(() => now)
+  }
+
+  it('TTL 边界一致：119999ms 有效，120000ms 与 120001ms 过期并清理', () => {
+    const reg = registry()
+    const plan = makePlan()
+    reg.savePlan(plan, T0)
+    expect(reg.getPlan(CANVAS_ID, plan.planId, T0 + 119_999)).toBeTruthy()
+    expect(reg.hasPendingPlan(CANVAS_ID, T0 + 119_999)).toBe(true)
+    expect(reg.consumePlan(CANVAS_ID, plan.planId, T0 + 119_999)).toBeTruthy()
+
+    reg.savePlan(plan, T0)
+    expect(reg.getPlan(CANVAS_ID, plan.planId, T0 + 120_000)).toBeNull()
+    expect(reg.hasPendingPlan(CANVAS_ID, T0 + 120_000)).toBe(false)
+    expect(reg.consumePlan(CANVAS_ID, plan.planId, T0 + 120_000)).toBeNull()
+
+    reg.savePlan(plan, T0)
+    expect(reg.getPlan(CANVAS_ID, plan.planId, T0 + 120_001)).toBeNull()
+    expect(reg.hasPendingPlan(CANVAS_ID, T0 + 120_001)).toBe(false)
+    expect(reg.consumePlan(CANVAS_ID, plan.planId, T0 + 120_001)).toBeNull()
+  })
+
+  it('取消计划后无法消费；重复取消幂等且不影响 Undo', () => {
+    const reg = registry()
+    const plan = makePlan()
+    reg.savePlan(plan, T0)
+    reg.setUndo({
+      undoToken: 'undo-1',
+      canvasId: CANVAS_ID,
+      sourcePlanId: plan.planId,
+      occupiedFingerprint: 'fp-a',
+      entries: []
+    })
+    expect(reg.cancelPlan(CANVAS_ID, plan.planId)).toBe(true)
+    expect(reg.cancelPlan(CANVAS_ID, plan.planId)).toBe(false)
+    expect(reg.hasPendingPlan(CANVAS_ID)).toBe(false)
+    expect(reg.consumePlan(CANVAS_ID, plan.planId)).toBeNull()
+    expect(reg.getUndo(CANVAS_ID)?.undoToken).toBe('undo-1')
+    expect(reg.cancelPlan(OTHER_CANVAS, plan.planId)).toBe(false)
+  })
+
+  it('不同 Canvas 的计划与 Undo 互不干扰', () => {
+    const reg = registry()
+    const planA = makePlan({ planId: 'plan-a', canvasId: CANVAS_ID })
+    const planB = makePlan({ planId: 'plan-b', canvasId: OTHER_CANVAS })
+    reg.savePlan(planA, T0)
+    reg.savePlan(planB, T0)
+    reg.setUndo({
+      undoToken: 'undo-a',
+      canvasId: CANVAS_ID,
+      sourcePlanId: planA.planId,
+      occupiedFingerprint: 'fp-a',
+      entries: []
+    })
+    reg.setUndo({
+      undoToken: 'undo-b',
+      canvasId: OTHER_CANVAS,
+      sourcePlanId: planB.planId,
+      occupiedFingerprint: 'fp-a',
+      entries: []
+    })
+    expect(reg.consumePlan(OTHER_CANVAS, planA.planId)).toBeNull()
+    expect(reg.getPlan(CANVAS_ID, planB.planId)).toBeNull()
+    expect(reg.getUndo(CANVAS_ID)?.undoToken).toBe('undo-a')
+    expect(reg.getUndo(OTHER_CANVAS)?.undoToken).toBe('undo-b')
+    expect(reg.consumePlan(CANVAS_ID, planA.planId)?.planId).toBe('plan-a')
+    expect(reg.hasPendingPlan(OTHER_CANVAS)).toBe(true)
   })
 })

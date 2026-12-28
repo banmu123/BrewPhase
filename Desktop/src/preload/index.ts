@@ -291,6 +291,7 @@ const api: RendererApi = {
     recentActivity: (canvasId: string) => invoke(IPC.canvasActivityRecent, { canvasId }),
     layoutPreview: (input) => invoke(IPC.canvasLayoutPreview, input),
     layoutApply: (input) => invoke(IPC.canvasLayoutApply, input),
+    layoutCancel: (input) => invoke(IPC.canvasLayoutCancel, input),
     layoutUndo: (input) => invoke(IPC.canvasLayoutUndo, input),
     layoutStatus: (canvasId) => invoke(IPC.canvasLayoutStatus, { canvasId }),
     onActivity: (listener: (event: CanvasActivityEvent) => void) => {

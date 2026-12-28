@@ -49,6 +49,18 @@ export function CanvasLayoutHud(props: {
   /** 请求序号：切换画布或重复操作时丢弃迟到响应。 */
   const seqRef = useRef(0)
 
+  const syncStatus = async (seq: number): Promise<void> => {
+    try {
+      const status = await api.canvas.layoutStatus(props.canvasId)
+      if (seq !== seqRef.current) return
+      setCanUndo(status.canUndo)
+      setUndoToken(status.undoToken)
+      setPendingPlan(status.pendingPlan)
+    } catch {
+      // 状态恢复失败时保持本地现状，不伪造可撤销状态。
+    }
+  }
+
   useEffect(() => {
     const seq = ++seqRef.current
     setMenuOpen(false)
@@ -59,14 +71,7 @@ export function CanvasLayoutHud(props: {
     setCanUndo(false)
     setPendingPlan(false)
     setOverridePinned(false)
-    api.canvas
-      .layoutStatus(props.canvasId)
-      .then((status) => {
-        if (seq !== seqRef.current) return
-        setCanUndo(status.canUndo)
-        setPendingPlan(status.pendingPlan)
-      })
-      .catch(() => undefined)
+    void syncStatus(seq)
     return () => {
       seqRef.current += 1
     }
@@ -121,6 +126,8 @@ export function CanvasLayoutHud(props: {
       setLastChangedCount(result.changed)
       setLastUnpinnedCount(result.unpinnedNodeIds.length)
       setPhase(result.applied === 0 ? 'nochange' : 'success')
+      // 无变化计划保留此前 Undo 记录；若主进程状态与返回不一致，以状态查询为准。
+      if (result.canUndo && !result.undoToken) void syncStatus(seq)
       if (result.moves.length > 0) props.onTransition(result.moves)
       props.onRefresh()
     } catch (cause) {
@@ -155,16 +162,27 @@ export function CanvasLayoutHud(props: {
       setCanUndo(false)
       setPhase('undo-error')
       setMessage((cause as Error).message)
+      void syncStatus(seq)
     }
   }
 
-  const cancel = (): void => {
-    // 丢弃本地计划引用；主进程 token 120s 后过期或被下一次预览覆盖。
-    seqRef.current += 1
+  const cancel = async (): Promise<void> => {
+    const planId = summary?.planId
+    const seq = ++seqRef.current
     setSummary(null)
     setPendingPlan(false)
     setPhase('idle')
     setMessage(null)
+    if (!planId) return
+    try {
+      // 同步清除主进程待确认计划，旧 planId 立即无法提交；不影响已有 Undo。
+      const status = await api.canvas.layoutCancel({ canvasId: props.canvasId, planId })
+      if (seq !== seqRef.current) return
+      setCanUndo(status.canUndo)
+      setUndoToken(status.undoToken)
+    } catch {
+      // 主进程仍受 120s TTL 与单画布单槽替换约束。
+    }
   }
 
   const showToast = phase !== 'idle' && phase !== 'confirming'
@@ -249,7 +267,7 @@ export function CanvasLayoutHud(props: {
 
       {phase === 'confirming' && summary && (
         <div className="dialog-backdrop" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) cancel()
+          if (event.target === event.currentTarget) void cancel()
         }}>
           <div
             className="dialog dialog--confirm canvas-layout-dialog"
@@ -269,7 +287,12 @@ export function CanvasLayoutHud(props: {
                   <input
                     type="checkbox"
                     checked={overridePinned}
-                    disabled={busy || summary.skippedPinned === 0}
+                    disabled={
+                      busy ||
+                      (overridePinned
+                        ? summary.unpinnedNodeIds.length === 0
+                        : summary.skippedPinned === 0)
+                    }
                     onChange={(event) => void startPreview('restore', event.target.checked)}
                   />
                   <span>
@@ -288,7 +311,7 @@ export function CanvasLayoutHud(props: {
               )}
             </div>
             <div className="dialog__foot">
-              <button type="button" className="button" onClick={cancel}>
+              <button type="button" className="button" onClick={() => void cancel()}>
                 {l.cancel}
               </button>
               <button
@@ -321,7 +344,7 @@ export function CanvasLayoutHud(props: {
               {l.regenerate}
             </button>
           )}
-          <button type="button" className="button button--ghost" aria-label={l.dismiss} onClick={cancel}>
+          <button type="button" className="button button--ghost" aria-label={l.dismiss} onClick={() => void cancel()}>
             ✕
           </button>
         </div>

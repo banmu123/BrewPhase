@@ -31,6 +31,8 @@ let service: CanvasService
 let ctx: RouterContext
 let token: string
 let canvasId: string
+/** 可注入时钟：TTL 测试确定性地推进时间，不依赖真实 sleep。 */
+let clock: { now: number }
 
 const ALL_SCOPES: McpScope[] = [
   'records:read', 'records:create', 'records:update', 'tags:read', 'tags:create',
@@ -108,7 +110,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'bp-b4-layout-'))
   handle = openDatabase(join(dir, 'test.db'))
   const events = new ApplicationEvents()
-  service = new CanvasService(handle.db, handle.deviceId, events)
+  clock = { now: 1_700_000_000_000 }
+  service = new CanvasService(handle.db, handle.deviceId, events, undefined, () => clock.now)
   ctx = {
     db: handle.db,
     clients: new McpClientService(handle.db),
@@ -446,5 +449,170 @@ describe('MCP / UI 一致性与跨入口状态', () => {
     expect(reloaded.find((node) => node.id === a.nodeId)?.isPositionManual).toBe(true)
     expect(nodeRow(a.nodeId).positionX).toBe(42)
     expect(nodeRow(a.nodeId).positionY).toBe(84)
+  })
+})
+
+describe('Batch 4.1：Undo Token 生命周期恢复与画布隔离', () => {
+  it('HUD 卸载重挂载后 layoutStatus 恢复相同有效 Undo Token 并可撤销', () => {
+    const a = addRecordNode('A')
+    const b = addRecordNode('B')
+    scatter(a.nodeId, b.nodeId)
+    const beforeA = rectOf(nodeRow(a.nodeId))
+    const beforeB = rectOf(nodeRow(b.nodeId))
+    const summary = service.previewCanvasLayout({ canvasId, mode: 'tidy' })
+    const applied = service.applyCanvasLayout({ canvasId, planId: summary.planId! })
+    expect(applied.undoToken).toBeTruthy()
+
+    // 模拟 CanvasLayoutHud 卸载：本地 token 清空，重新挂载只查询 layoutStatus。
+    const status = service.getCanvasLayoutStatus(canvasId)
+    expect(Object.keys(status).sort()).toEqual(['canUndo', 'pendingPlan', 'undoToken'])
+    expect(status.canUndo).toBe(true)
+    expect(status.undoToken).toBe(applied.undoToken)
+    expect(JSON.stringify(status)).not.toContain('expectedWidth')
+
+    const undone = service.undoCanvasLayout({ canvasId, undoToken: status.undoToken! })
+    expect(undone.undone).toBe(applied.applied)
+    expect(rectOf(nodeRow(a.nodeId))).toEqual(beforeA)
+    expect(rectOf(nodeRow(b.nodeId))).toEqual(beforeB)
+    expect(service.getCanvasLayoutStatus(canvasId).canUndo).toBe(false)
+  })
+
+  it('Canvas A / B 切换后 Undo 记录互不干扰且禁止跨画布 token', () => {
+    const canvasB = canvasRepo.createCanvas(handle.db, handle.deviceId, '画布 B').id
+    const addNodeOn = (targetCanvas: string, title: string): string => {
+      const record = recordsRepo.createRecord(handle.db, handle.deviceId, recordDraft(title))
+      return canvasRepo.addNode(handle.db, handle.deviceId, targetCanvas, record.id).id
+    }
+    const a = addRecordNode('A')
+    const b = addRecordNode('B')
+    const c = addNodeOn(canvasB, 'C')
+    const d = addNodeOn(canvasB, 'D')
+    scatter(a.nodeId, b.nodeId, c, d)
+    const initialA = rectOf(nodeRow(a.nodeId))
+    const initialC = rectOf(nodeRow(c))
+    const initialD = rectOf(nodeRow(d))
+
+    const summaryA = service.previewCanvasLayout({ canvasId, mode: 'tidy' })
+    const appliedA = service.applyCanvasLayout({ canvasId, planId: summaryA.planId! })
+    const statusA = service.getCanvasLayoutStatus(canvasId)
+    const summaryB = service.previewCanvasLayout({ canvasId: canvasB, mode: 'tidy' })
+    const appliedB = service.applyCanvasLayout({ canvasId: canvasB, planId: summaryB.planId! })
+    expect(appliedB.applied).toBeGreaterThan(0)
+    const afterB = rectOf(nodeRow(d))
+
+    expect(service.getCanvasLayoutStatus(canvasId).undoToken).toBe(appliedA.undoToken)
+    expect(service.getCanvasLayoutStatus(canvasB).undoToken).toBe(appliedB.undoToken)
+    expectStale(() => service.undoCanvasLayout({ canvasId, undoToken: appliedB.undoToken! }), 'STALE_UNDO')
+    expectStale(() => service.undoCanvasLayout({ canvasId: canvasB, undoToken: appliedA.undoToken! }), 'STALE_UNDO')
+
+    const undoneA = service.undoCanvasLayout({ canvasId, undoToken: statusA.undoToken! })
+    expect(undoneA.undone).toBe(appliedA.applied)
+    expect(rectOf(nodeRow(a.nodeId))).toEqual(initialA)
+    expect(rectOf(nodeRow(c))).toEqual(initialC)
+    expect(rectOf(nodeRow(d))).toEqual(afterB)
+    expect(service.getCanvasLayoutStatus(canvasB).canUndo).toBe(true)
+    service.undoCanvasLayout({ canvasId: canvasB, undoToken: appliedB.undoToken! })
+    expect(rectOf(nodeRow(c))).toEqual(initialC)
+    expect(rectOf(nodeRow(d))).toEqual(initialD)
+  })
+
+  it('无变化计划保留此前有效 Undo Token 且不写库', () => {
+    const a = addRecordNode('A')
+    const b = addRecordNode('B')
+    scatter(a.nodeId, b.nodeId)
+    const beforeA = rectOf(nodeRow(a.nodeId))
+    const first = service.previewCanvasLayout({ canvasId, mode: 'tidy' })
+    const applied = service.applyCanvasLayout({ canvasId, planId: first.planId! })
+    const snapshotAfterArrange = dbSnapshot()
+
+    const second = service.previewCanvasLayout({ canvasId, mode: 'tidy' })
+    expect(second.changedCount).toBe(0)
+    const noChange = service.applyCanvasLayout({ canvasId, planId: second.planId! })
+    expect(noChange.applied).toBe(0)
+    expect(noChange.canUndo).toBe(true)
+    expect(noChange.undoToken).toBe(applied.undoToken)
+    expect(service.getCanvasLayoutStatus(canvasId).undoToken).toBe(applied.undoToken)
+    expect(dbSnapshot()).toBe(snapshotAfterArrange)
+
+    service.undoCanvasLayout({ canvasId, undoToken: noChange.undoToken! })
+    expect(rectOf(nodeRow(a.nodeId))).toEqual(beforeA)
+  })
+})
+
+describe('Batch 4.1：Undo 历史宽高 CAS', () => {
+  it.each(['width', 'height'] as const)(
+    '整理后修改节点 %s：Undo 整批拒绝且零部分写入',
+    (field) => {
+      const a = addRecordNode('A')
+      const b = addRecordNode('B')
+      scatter(a.nodeId, b.nodeId)
+      const summary = service.previewCanvasLayout({ canvasId, mode: 'restore' })
+      const applied = service.applyCanvasLayout({ canvasId, planId: summary.planId! })
+      expect(applied.applied).toBeGreaterThan(0)
+      const originalSize = nodeRow(a.nodeId)[field]
+      handle.db
+        .update(canvasNodes)
+        .set({ [field]: originalSize + 10 })
+        .where(eq(canvasNodes.id, a.nodeId))
+        .run()
+      const afterUser = dbSnapshot()
+
+      expectStale(() => service.undoCanvasLayout({ canvasId, undoToken: applied.undoToken! }), 'STALE_UNDO')
+      expect(dbSnapshot()).toBe(afterUser)
+      expect(nodeRow(a.nodeId)[field]).toBe(originalSize + 10)
+      expect(service.getCanvasLayoutStatus(canvasId).canUndo).toBe(false)
+    }
+  )
+})
+
+describe('Batch 4.1：120 秒 TTL 与计划取消', () => {
+  it('TTL 内可执行；达到 120000ms / 120001ms 过期且不影响已有 Undo', () => {
+    const a = addRecordNode('A')
+    const b = addRecordNode('B')
+    scatter(a.nodeId, b.nodeId)
+    const within = service.previewCanvasLayout({ canvasId, mode: 'tidy' })
+    clock.now += 119_999
+    expect(service.getCanvasLayoutStatus(canvasId).pendingPlan).toBe(true)
+    const applied = service.applyCanvasLayout({ canvasId, planId: within.planId! })
+    expect(applied.applied).toBeGreaterThan(0)
+    const undoToken = service.getCanvasLayoutStatus(canvasId).undoToken
+    expect(undoToken).toBe(applied.undoToken)
+
+    for (const elapsed of [120_000, 120_001]) {
+      scatter(a.nodeId, b.nodeId)
+      const expired = service.previewCanvasLayout({ canvasId, mode: 'restore' })
+      clock.now += elapsed
+      expect(service.getCanvasLayoutStatus(canvasId).pendingPlan).toBe(false)
+      const before = dbSnapshot()
+      expectStale(() => service.applyCanvasLayout({ canvasId, planId: expired.planId! }), 'PLAN_EXPIRED')
+      expect(dbSnapshot()).toBe(before)
+      expect(service.getCanvasLayoutStatus(canvasId).undoToken).toBe(undoToken)
+    }
+  })
+
+  it('取消待确认计划后旧 planId 无法提交，重复取消幂等且不影响 Undo', () => {
+    const a = addRecordNode('A')
+    const b = addRecordNode('B')
+    scatter(a.nodeId, b.nodeId)
+    const first = service.previewCanvasLayout({ canvasId, mode: 'tidy' })
+    const applied = service.applyCanvasLayout({ canvasId, planId: first.planId! })
+    scatter(a.nodeId, b.nodeId)
+    const second = service.previewCanvasLayout({ canvasId, mode: 'restore' })
+    const before = dbSnapshot()
+
+    expect(service.cancelCanvasLayoutPlan({ canvasId, planId: second.planId! })).toEqual({
+      cancelled: true,
+      canUndo: true,
+      undoToken: applied.undoToken
+    })
+    expect(service.cancelCanvasLayoutPlan({ canvasId, planId: second.planId! })).toEqual({
+      cancelled: false,
+      canUndo: true,
+      undoToken: applied.undoToken
+    })
+    expect(service.getCanvasLayoutStatus(canvasId).pendingPlan).toBe(false)
+    expectStale(() => service.applyCanvasLayout({ canvasId, planId: second.planId! }), 'PLAN_EXPIRED')
+    expect(dbSnapshot()).toBe(before)
+    expect(service.getCanvasLayoutStatus(canvasId).undoToken).toBe(applied.undoToken)
   })
 })
