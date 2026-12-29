@@ -54,7 +54,16 @@ import type {
   StageGoalInput,
   StageGoalPatch
 } from './personal-direction'
-import type { Canvas, CanvasEdge, CanvasNode, CanvasNodeWithRecord, CanvasNote, CanvasStroke } from './entities/canvas'
+import type {
+  Canvas,
+  CanvasEdge,
+  CanvasNode,
+  CanvasNodeDropInput,
+  CanvasNodeDropResult,
+  CanvasNodeWithRecord,
+  CanvasNote,
+  CanvasStroke
+} from './entities/canvas'
 import type { CanvasActivityEvent } from './entities/canvas-activity'
 import type {
   CanvasJourney,
@@ -339,6 +348,8 @@ export interface RendererApi {
     removeEdge: (canvasId: string, fromNodeId: string, toNodeId: string) => Promise<{ removed: boolean }>
     addNode: (canvasId: string, recordId: string) => Promise<CanvasNode>
     moveNode: (id: string, positionX: number, positionY: number) => Promise<void>
+    /** Record Drop 唯一提交入口：Main 权威求解 + 单事务 CAS，返回整组前后快照。 */
+    dropCommit: (input: CanvasNodeDropInput) => Promise<CanvasNodeDropResult>
     /** 程序化落位（非用户拖动）：写入坐标但不标 manual。 */
     placeNode: (id: string, positionX: number, positionY: number) => Promise<void>
     resizeNode: (id: string, width: number, height: number) => Promise<void>

@@ -38,6 +38,57 @@ export const canvasNodeMoveSchema = z.object({
   positionY: z.number().finite()
 })
 
+/**
+ * Record 节点 Drop 唯一提交请求（Phase 3 Batch 5.7.2）：
+ * Renderer 只提交用户 Drop 意图与 DragStart 基线，邻居避让由 Main 权威求解。
+ * 坐标沿用既有 `canvasNodeMoveSchema` 的 finite 契约，不做新增画布坐标范围。
+ */
+export const canvasNodeDropSchema = z.object({
+  canvasId: z.string().uuid(),
+  nodeId: z.string().uuid(),
+  operationId: z.string().uuid(),
+  targetX: z.number().finite(),
+  targetY: z.number().finite(),
+  expectedPositionX: z.number().finite(),
+  expectedPositionY: z.number().finite(),
+  expectedIsPositionManual: z.boolean(),
+  expectedWidth: z.number().min(48).max(4_000),
+  expectedHeight: z.number().min(48).max(4_000)
+})
+export type CanvasNodeDropInput = z.infer<typeof canvasNodeDropSchema>
+
+export const CANVAS_NODE_DROP_STATUSES = [
+  'clear',
+  'resolved',
+  'degraded',
+  'stale_drop',
+  'drop_conflict',
+  'node_missing'
+] as const
+export type CanvasNodeDropStatus = (typeof CANVAS_NODE_DROP_STATUSES)[number]
+
+export type CanvasNodeDropSnapshot = {
+  x: number
+  y: number
+  isPositionManual: boolean
+  width: number
+  height: number
+}
+
+export type CanvasNodeDropApplied = {
+  id: string
+  before: CanvasNodeDropSnapshot
+  after: CanvasNodeDropSnapshot
+}
+
+export type CanvasNodeDropResult = {
+  status: CanvasNodeDropStatus
+  applied: CanvasNodeDropApplied[]
+  /** Main 求解器返回的 Drop 初始冲突数；degraded 时表示未解决的初始冲突数。 */
+  initialDropConflicts: number
+  operationId: string
+}
+
 /** 程序化落位（`addImage` / `addPicked` 搬入视口）：位置写入但 **不** 标为手动。 */
 export const canvasNodePlaceSchema = z.object({
   id: z.string().uuid(),

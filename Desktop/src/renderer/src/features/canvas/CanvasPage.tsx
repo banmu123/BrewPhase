@@ -372,6 +372,14 @@ export function CanvasPage() {
     nodeId: string
     canvasId: string | null
     candidates: SnapNodeBox[]
+    /** Batch 5.7.2：DragStart 权威基线，供 canvas:node:drop CAS 校验。 */
+    baseline: {
+      positionX: number
+      positionY: number
+      isPositionManual: boolean
+      width: number
+      height: number
+    }
   } | null>(null)
   const snapSuppressed = useRef(false)
   const snapGuideSignature = useRef('')
@@ -1644,7 +1652,14 @@ export function CanvasPage() {
                       snapSession.current = {
                         nodeId: node.id,
                         canvasId: activeIdRef.current,
-                        candidates: snapCandidatesFor(node.id, nodes)
+                        candidates: snapCandidatesFor(node.id, nodes),
+                        baseline: {
+                          positionX: node.positionX,
+                          positionY: node.positionY,
+                          isPositionManual: node.isPositionManual,
+                          width: node.width,
+                          height: node.height
+                        }
                       }
                       snapSuppressed.current = false
                       applySnapGuides(EMPTY_SNAP_GUIDES)
@@ -1727,14 +1742,13 @@ export function CanvasPage() {
                       // 预览坐标是吸附后的受控值，Konva 拖拽自身仍停在原始指针坐标；
                       // 把 Konva 节点显式对齐到最终提交坐标，避免松手后画面停在未吸附位置。
                       if (konvaNode) konvaNode.position({ x: finalX, y: finalY })
-                      const previous = {
-                        x: node.positionX,
-                        y: node.positionY,
-                        manual: node.isPositionManual
-                      }
                       const seq = (dragSeq.current.get(node.id) ?? 0) + 1
                       dragSeq.current.set(node.id, seq)
                       activeDrags.current.delete(node.id)
+                      const dropCanvasId = session.canvasId
+                      const baseline = session.baseline
+                      const operationId = crypto.randomUUID()
+                      const dropLoadSeq = loadSeq.current
                       // 先清临时坐标（连带取消 pending RAF）再提交最终位置：
                       // edges 层同一帧只渲染一次最终几何，不闪回旧值
                       liveDrag.clear(canvasLiveDragKey.node(node.id))
@@ -1745,28 +1759,63 @@ export function CanvasPage() {
                             : item
                         )
                       )
+                      if (!dropCanvasId) return
+                      // Batch 5.7.2：唯一 Drop 提交入口；响应必须仍属于同一画布且未被更新的加载/拖拽取代。
+                      const isStillCurrent = () =>
+                        activeIdRef.current === dropCanvasId &&
+                        loadSeq.current === dropLoadSeq &&
+                        dragSeq.current.get(node.id) === seq &&
+                        !activeDrags.current.has(node.id)
                       try {
-                        await withSave(() => api.canvas.moveNode(node.id, finalX, finalY))
-                      } catch {
-                        // 失败回滚（数据库是事实来源）：仅当本次 dragend 仍是该节点
-                        // 最新一次、且用户没有开始下一次拖拽时执行——迟到的失败
-                        // 静默放弃，不覆盖第二次拖拽，也不让拖拽中的节点跳位
-                        const isLatest = dragSeq.current.get(node.id) === seq
-                        const stillDragging = activeDrags.current.has(node.id)
-                        if (isLatest && !stillDragging) {
-                          setNodes((current) =>
-                            current.map((item) =>
-                              item.id === node.id
-                                ? {
-                                    ...item,
-                                    positionX: previous.x,
-                                    positionY: previous.y,
-                                    isPositionManual: previous.manual
-                                  }
-                                : item
-                            )
-                          )
+                        const result = await withSave(() =>
+                          api.canvas.dropCommit({
+                            canvasId: dropCanvasId,
+                            nodeId: node.id,
+                            operationId,
+                            targetX: finalX,
+                            targetY: finalY,
+                            expectedPositionX: baseline.positionX,
+                            expectedPositionY: baseline.positionY,
+                            expectedIsPositionManual: baseline.isPositionManual,
+                            expectedWidth: baseline.width,
+                            expectedHeight: baseline.height
+                          })
+                        )
+                        if (!isStillCurrent()) return
+                        if (
+                          result.status === 'stale_drop' ||
+                          result.status === 'node_missing' ||
+                          result.status === 'drop_conflict'
+                        ) {
+                          setError(`canvas drop conflict: ${result.status}`)
+                          void loadContent(dropCanvasId, true)
+                          return
                         }
+                        if (result.applied.length === 0) {
+                          void loadContent(dropCanvasId, true)
+                          return
+                        }
+                        // 整组应用权威结果：被拖节点 + 全部避让邻居，关联线随节点状态同步。
+                        const byId = new Map(result.applied.map((entry) => [entry.id, entry.after]))
+                        setNodes((current) =>
+                          current.map((item) => {
+                            const after = byId.get(item.id)
+                            return after
+                              ? {
+                                  ...item,
+                                  positionX: after.x,
+                                  positionY: after.y,
+                                  isPositionManual: after.isPositionManual,
+                                  width: after.width,
+                                  height: after.height
+                                }
+                              : item
+                          })
+                        )
+                      } catch {
+                        // 失败回滚（数据库是事实来源）：整组受保护的权威回读，
+                        // 只认同画布、同 loadSeq、同 dragend 序号且未开始下一次拖拽的结果。
+                        if (isStillCurrent()) void loadContent(dropCanvasId, true)
                       }
                     }}
                     onLiveResize={(width, height) => {

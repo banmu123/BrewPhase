@@ -371,10 +371,13 @@ export function registerIpc(params: {
   })
   handle(IPC.canvasNodeMove, (input) => {
     const value = input as { id: string; positionX: number; positionY: number }
-    // 用户拖拽结束：坐标与 manual=1 同事务写入。
+    // 兼容旧调用方；Record 节点 Drop 已统一走 canvas:node:drop。
     moveNode(db.db, db.deviceId, value.id, value.positionX, value.positionY, true)
     return null
   })
+  handle(IPC.canvasNodeDrop, (input) =>
+    services.canvas.commitNodeDrop(input as Parameters<CanvasService['commitNodeDrop']>[0])
+  )
   handle(IPC.canvasNodePlace, (input) => {
     const value = input as { id: string; positionX: number; positionY: number }
     // 程序化落位（addImage/addPicked）：写坐标但保持 manual=0。

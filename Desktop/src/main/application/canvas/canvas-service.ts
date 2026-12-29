@@ -1,5 +1,15 @@
 import { and, eq } from 'drizzle-orm'
-import type { Canvas, CanvasNode, CanvasNodeWithRecord, CanvasNote } from '../../../shared/contracts'
+import type {
+  Canvas,
+  CanvasNode,
+  CanvasNodeDropApplied,
+  CanvasNodeDropInput,
+  CanvasNodeDropResult,
+  CanvasNodeDropSnapshot,
+  CanvasNodeDropStatus,
+  CanvasNodeWithRecord,
+  CanvasNote
+} from '../../../shared/contracts'
 import type {
   CanvasActivityEvent,
   CanvasActivityMove,
@@ -8,6 +18,13 @@ import type {
 } from '../../../shared/contracts'
 import { affectedNodeIdsOf } from '../../../shared/contracts'
 import { nextNodeOrigin, type Rect } from '../../../shared/domain/placement'
+import {
+  canvasDropAvoidanceLocalBounds,
+  computeCanvasDropAvoidance,
+  MAX_MOVED_NODES,
+  MAX_SINGLE_NODE_SHIFT,
+  type CanvasDropAvoidanceMove
+} from '../../../shared/domain/canvas-drop-avoidance'
 import { arrangeGroupsWithPinned, type ArrangeGroup } from '../../../shared/domain/canvas-arrange'
 import {
   summaryOfCanvasLayoutPlan,
@@ -29,6 +46,7 @@ import { baseJourneyGroupBox } from '../../../shared/domain/journey-placement-ge
 import type { Db } from '../../database/client'
 import {
   addNode,
+  CanvasNodeMoveError,
   canvasArrangeOccupiedFingerprint,
   createCanvas,
   createNote,
@@ -84,17 +102,31 @@ import { ApplicationError } from '../errors'
 
 const NOTE_WIDTH = 220
 const NOTE_HEIGHT = 180
+/** Drop operationId 进程内去重：有界容量 + TTL，不跨进程重启持久化。 */
+const DROP_OPERATION_TTL_MS = 120_000
+const DROP_OPERATION_MAX = 256
+/**
+ * IEEE-754 安全整数边界：超过此量级 `rect.x + width + gap` 会丢失 gap 精度，
+ * 可能使 `placement.intersects` 误判为 clear。这不是新的画布坐标限制，
+ * 而是纯数值精度防护，与既有 `z.number().finite()` 契约叠加。
+ */
+const MAX_SAFE_DROP_COORD = Number.MAX_SAFE_INTEGER
 
 export class CanvasService {
   /** 主进程会话内登记：单画布单待确认计划 + 单步撤销，不持久化、无 Migration 28。 */
   private readonly layoutRegistry: CanvasLayoutRegistry
+  /** 进程内 Drop operationId 去重（有界 + 过期）：不宣称跨进程重启 exactly-once。 */
+  private readonly dropOperations = new Map<
+    string,
+    { fingerprint: string; result: CanvasNodeDropResult; at: number }
+  >()
 
   constructor(
     private readonly db: Db,
     private readonly deviceId: string,
     private readonly events: ApplicationEvents,
     private readonly activity?: CanvasActivityPublisher,
-    now: () => number = Date.now
+    private readonly now: () => number = Date.now
   ) {
     this.layoutRegistry = new CanvasLayoutRegistry(now)
   }
@@ -734,6 +766,300 @@ export class CanvasService {
       changedIds: restoreUpdates.map((update) => update.id),
       canUndo: false
     }
+  }
+
+  private static dropResult(
+    status: CanvasNodeDropStatus,
+    applied: CanvasNodeDropApplied[],
+    initialDropConflicts: number,
+    operationId: string
+  ): CanvasNodeDropResult {
+    return { status, applied, initialDropConflicts, operationId }
+  }
+
+  private static dropOperationFingerprint(input: CanvasNodeDropInput): string {
+    return [
+      input.canvasId,
+      input.nodeId,
+      input.targetX,
+      input.targetY,
+      input.expectedPositionX,
+      input.expectedPositionY,
+      input.expectedIsPositionManual ? 1 : 0,
+      input.expectedWidth,
+      input.expectedHeight
+    ].join('|')
+  }
+
+  private static dropSnapshotOf(node: {
+    positionX: number
+    positionY: number
+    isPositionManual: boolean
+    width: number
+    height: number
+  }): CanvasNodeDropSnapshot {
+    return {
+      x: node.positionX,
+      y: node.positionY,
+      isPositionManual: node.isPositionManual,
+      width: node.width,
+      height: node.height
+    }
+  }
+
+  /** 数值精度防护：任何坐标或尺寸越过安全整数范围即拒绝写库，不让 intersects 静默误判。 */
+  private static assertSafeDropGeometry(
+    rects: readonly { x: number; y: number; width?: number; height?: number }[]
+  ): void {
+    for (const rect of rects) {
+      if (
+        !Number.isFinite(rect.x) ||
+        !Number.isFinite(rect.y) ||
+        Math.abs(rect.x) > MAX_SAFE_DROP_COORD ||
+        Math.abs(rect.y) > MAX_SAFE_DROP_COORD ||
+        (rect.width !== undefined && (!Number.isFinite(rect.width) || rect.width <= 0)) ||
+        (rect.height !== undefined && (!Number.isFinite(rect.height) || rect.height <= 0))
+      ) {
+        throw new ApplicationError('VALIDATION_ERROR', 'unsafe canvas geometry')
+      }
+    }
+  }
+
+  /** 求解器输出的结构与数值复核：不可信邻居位置一律降级为空，绝不写入非法坐标。 */
+  private static validatedDropMoves(
+    plan: { status: string; moves: readonly CanvasDropAvoidanceMove[] },
+    nodes: ReadonlyMap<string, CanvasNodeWithRecord>,
+    dropId: string,
+    dropX: number,
+    dropY: number,
+    dropWidth: number,
+    dropHeight: number
+  ): CanvasDropAvoidanceMove[] {
+    if (plan.status !== 'resolved' || plan.moves.length === 0 || plan.moves.length > MAX_MOVED_NODES) {
+      return []
+    }
+    const bounds = canvasDropAvoidanceLocalBounds({
+      id: dropId,
+      x: dropX,
+      y: dropY,
+      width: dropWidth,
+      height: dropHeight
+    })
+    const seen = new Set<string>()
+    for (const move of plan.moves) {
+      if (seen.has(move.id) || move.id === dropId) return []
+      seen.add(move.id)
+      const node = nodes.get(move.id)
+      if (!node || node.isPositionManual) return []
+      if (!Number.isFinite(move.to.x) || !Number.isFinite(move.to.y)) return []
+      if (
+        Math.hypot(move.to.x - move.from.x, move.to.y - move.from.y) > MAX_SINGLE_NODE_SHIFT ||
+        move.to.x < bounds.x ||
+        move.to.y < bounds.y ||
+        move.to.x + node.width > bounds.x + bounds.width ||
+        move.to.y + node.height > bounds.y + bounds.height
+      ) {
+        return []
+      }
+    }
+    return [...plan.moves]
+  }
+
+  private cacheDropResult(
+    input: CanvasNodeDropInput,
+    fingerprint: string,
+    result: CanvasNodeDropResult,
+    now: number
+  ): CanvasNodeDropResult {
+    for (const [key, entry] of this.dropOperations) {
+      if (now - entry.at >= DROP_OPERATION_TTL_MS) this.dropOperations.delete(key)
+    }
+    if (!this.dropOperations.has(input.operationId) && this.dropOperations.size >= DROP_OPERATION_MAX) {
+      const oldest = this.dropOperations.keys().next().value
+      if (oldest !== undefined) this.dropOperations.delete(oldest)
+    }
+    this.dropOperations.set(input.operationId, { fingerprint, result, at: now })
+    return result
+  }
+
+  /**
+   * Record Drop 唯一提交入口（Batch 5.7.2）：
+   * Main 以 SQLite 权威快照校验 DragStart 基线、构造 Domain 输入、调用纯函数求解器，
+   * 再用 `moveNodes` 单事务 + 逐行 CAS + 静态占用指纹一次提交全部位置变化。
+   * 不发布 `app:changed`：用户拖拽结果由 IPC 返回值整组同步给 Renderer。
+   */
+  commitNodeDrop(input: CanvasNodeDropInput): CanvasNodeDropResult {
+    requireCanvas(this.db, input.canvasId)
+    const now = this.now()
+    const fingerprint = CanvasService.dropOperationFingerprint(input)
+    const cached = this.dropOperations.get(input.operationId)
+    if (cached) {
+      if (now - cached.at < DROP_OPERATION_TTL_MS) {
+        return cached.fingerprint === fingerprint
+          ? cached.result
+          : CanvasService.dropResult('stale_drop', [], 0, input.operationId)
+      }
+      this.dropOperations.delete(input.operationId)
+    }
+    CanvasService.assertSafeDropGeometry([
+      {
+        x: input.targetX,
+        y: input.targetY,
+        width: input.expectedWidth,
+        height: input.expectedHeight
+      },
+      {
+        x: input.expectedPositionX,
+        y: input.expectedPositionY,
+        width: input.expectedWidth,
+        height: input.expectedHeight
+      }
+    ])
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const snapshot = readCanvasArrangeSnapshot(this.db, input.canvasId)
+      CanvasService.assertSafeDropGeometry([
+        ...snapshot.nodes.map((node) => ({
+          x: node.positionX,
+          y: node.positionY,
+          width: node.width,
+          height: node.height
+        })),
+        ...snapshot.occupied
+      ])
+      const byId = new Map(snapshot.nodes.map((node) => [node.id, node]))
+      const dropped = byId.get(input.nodeId)
+      if (!dropped || dropped.canvasID !== input.canvasId) {
+        return this.cacheDropResult(
+          input,
+          fingerprint,
+          CanvasService.dropResult('node_missing', [], 0, input.operationId),
+          now
+        )
+      }
+      const before = CanvasService.dropSnapshotOf(dropped)
+      if (
+        before.x !== input.expectedPositionX ||
+        before.y !== input.expectedPositionY ||
+        before.isPositionManual !== input.expectedIsPositionManual ||
+        before.width !== input.expectedWidth ||
+        before.height !== input.expectedHeight
+      ) {
+        return this.cacheDropResult(
+          input,
+          fingerprint,
+          CanvasService.dropResult('stale_drop', [], 0, input.operationId),
+          now
+        )
+      }
+
+      const plan = computeCanvasDropAvoidance({
+        drop: {
+          id: input.nodeId,
+          x: input.targetX,
+          y: input.targetY,
+          width: dropped.width,
+          height: dropped.height
+        },
+        nodes: snapshot.nodes.map((node) => ({
+          id: node.id,
+          positionX: node.positionX,
+          positionY: node.positionY,
+          width: node.width,
+          height: node.height,
+          isPositionManual: node.isPositionManual
+        })),
+        staticObstacles: snapshot.occupied
+      })
+      const moves = CanvasService.validatedDropMoves(
+        plan,
+        byId,
+        input.nodeId,
+        input.targetX,
+        input.targetY,
+        dropped.width,
+        dropped.height
+      )
+      const status: CanvasNodeDropStatus = plan.status === 'resolved' && moves.length === 0 ? 'degraded' : plan.status
+      const updates: CanvasNodeMove[] = [
+        {
+          id: input.nodeId,
+          positionX: input.targetX,
+          positionY: input.targetY,
+          expectedPositionX: input.expectedPositionX,
+          expectedPositionY: input.expectedPositionY,
+          expectedIsPositionManual: input.expectedIsPositionManual,
+          expectedWidth: input.expectedWidth,
+          expectedHeight: input.expectedHeight,
+          targetIsPositionManual: true
+        },
+        ...moves.map((move) => {
+          const node = byId.get(move.id)!
+          return {
+            id: move.id,
+            positionX: move.to.x,
+            positionY: move.to.y,
+            expectedPositionX: node.positionX,
+            expectedPositionY: node.positionY,
+            expectedIsPositionManual: false,
+            expectedWidth: node.width,
+            expectedHeight: node.height,
+            targetIsPositionManual: false
+          }
+        })
+      ]
+      const applied: CanvasNodeDropApplied[] = updates.map((update) => ({
+        id: update.id,
+        before: CanvasService.dropSnapshotOf(byId.get(update.id)!),
+        after: {
+          x: update.positionX,
+          y: update.positionY,
+          isPositionManual: update.targetIsPositionManual ?? false,
+          width: byId.get(update.id)!.width,
+          height: byId.get(update.id)!.height
+        }
+      }))
+      const occupiedFingerprint = canvasArrangeOccupiedFingerprint(
+        this.db,
+        input.canvasId,
+        updates.map((update) => update.id)
+      )
+      try {
+        moveNodes(this.db, this.deviceId, input.canvasId, updates, occupiedFingerprint)
+        return this.cacheDropResult(
+          input,
+          fingerprint,
+          CanvasService.dropResult(status, applied, plan.unresolvedConflicts, input.operationId),
+          now
+        )
+      } catch (cause) {
+        if (!(cause instanceof CanvasNodeMoveError) || cause.code === 'INVALID_MOVE') throw cause
+        const retryable =
+          cause.code === 'CAS_CONFLICT' ||
+          cause.code === 'STATIC_OBSTACLES_CHANGED' ||
+          cause.code === 'NODE_MISSING'
+        if (!retryable || attempt === 1) {
+          return this.cacheDropResult(
+            input,
+            fingerprint,
+            CanvasService.dropResult(
+              cause.code === 'NODE_MISSING' ? 'node_missing' : 'drop_conflict',
+              [],
+              plan.unresolvedConflicts,
+              input.operationId
+            ),
+            now
+          )
+        }
+        // 有界重试仅重算邻居与静态障碍；被拖节点基线在下一轮仍强制复核。
+      }
+    }
+    return this.cacheDropResult(
+      input,
+      fingerprint,
+      CanvasService.dropResult('drop_conflict', [], 0, input.operationId),
+      now
+    )
   }
 
   /** 幂等重放用：只读单个实体（不存在时 NOT_FOUND）。 */

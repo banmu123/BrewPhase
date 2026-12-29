@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { beanDraftSchema, brewDraftSchema, coffeeLogDraftSchema } from '../entities/coffee'
 import { recordDraftSchema, recordQuerySchema } from '../entities/records'
 import {
+  canvasNodeDropSchema,
   canvasNodeMoveSchema,
   canvasNodePlaceSchema,
   canvasNodeResizeSchema,
@@ -132,6 +133,8 @@ export const IPC = {
   canvasNodeAdd: 'canvas:node:add',
   /** 用户拖拽提交（写 manual=1）。 */
   canvasNodeMove: 'canvas:node:move',
+  /** Record Drop 唯一提交入口（权威求解 + 局部避让 + 单事务 CAS）。 */
+  canvasNodeDrop: 'canvas:node:drop',
   /** 程序化落位（新建搬入视野，写 manual=0，不误标手动）。 */
   canvasNodePlace: 'canvas:node:place',
   canvasNodeResize: 'canvas:node:resize',
@@ -417,6 +420,7 @@ export const ipcRequestSchemas = {
   }),
   [IPC.canvasNodeAdd]: z.object({ canvasId: z.string().uuid(), recordId: z.string().uuid() }),
   [IPC.canvasNodeMove]: canvasNodeMoveSchema,
+  [IPC.canvasNodeDrop]: canvasNodeDropSchema,
   [IPC.canvasNodePlace]: canvasNodePlaceSchema,
   [IPC.canvasNodeResize]: canvasNodeResizeSchema,
   [IPC.canvasNodeAnnotate]: z.object({ id: z.string().uuid(), annotation: z.string().max(2_000) }),

@@ -272,10 +272,10 @@ const NEAR_T = 0.15
 
 type MovePatch = { count: () => Promise<number> }
 
-/** 在主进程包一层 `canvas:node:move`：计数；mode='fail' 时模拟保存失败。 */
+/** 在主进程包一层 `canvas:node:drop`：计数；mode='fail' 时模拟保存失败。 */
 async function patchMoveNode(app: ElectronApplication, mode: 'count' | 'fail'): Promise<MovePatch> {
   await app.evaluate(({ ipcMain }, patchMode) => {
-    const channel = 'canvas:node:move'
+    const channel = 'canvas:node:drop'
     const store = ipcMain as unknown as {
       __moveOrig?: (event: unknown, args: unknown) => unknown
       __moveCount?: number
@@ -291,7 +291,7 @@ async function patchMoveNode(app: ElectronApplication, mode: 'count' | 'fail'): 
         : ((registered as { callback?: (event: unknown, args: unknown) => unknown } | undefined)?.callback ??
           undefined)
     if (typeof originalFn !== 'function') {
-      throw new Error(`canvas:node:move handler not registered (value type: ${typeof registered})`)
+      throw new Error(`canvas:node:drop handler not registered (value type: ${typeof registered})`)
     }
     store.__moveOrig = originalFn
     store.__moveCount = 0
@@ -588,8 +588,10 @@ async function zoomFollowTest(targetScale: number): Promise<void> {
 
   const to0 = boxOf(nb)
   const edges = await resolveEdgesCanvas(page, curvePoint(boxOf(na), to0, NEAR_T), cardCorner(na))
-  // 高倍缩放用小拖距，保证目标点留在视口内
-  const delta = scale > 1.5 ? { x: 30, y: 20 } : { x: 260, y: 160 }
+  // 高倍缩放用小拖距，保证目标点留在视口内；
+  // Batch 5.7.2 起 Drop 触发局部避让，落点与 B 保持 > gap(16) 的净距，
+  // 使本用例专注验证连线实时跟随与落库一致性，不被邻居避让改写 B 的位置。
+  const delta = scale > 1.5 ? { x: -110, y: 0 } : { x: 260, y: -260 }
   const targetWorld = { x: na.x + delta.x, y: na.y + delta.y }
   // Batch 5.6：拖动预览与落库都经软吸附，用同一纯函数算出实际落点再采样连线。
   const expectedWorld = snappedTarget(scale, { nodeId: na.nodeId, x: targetWorld.x, y: targetWorld.y }, [
@@ -662,7 +664,8 @@ test('连续拖动：无旧帧残留，最终位置与数据库一致', async ()
   const patch = await patchMoveNode(app, 'count')
 
   const target1 = { x: na.x + 220, y: na.y + 40 }
-  const target2 = { x: na.x + 420, y: na.y + 180 }
+  // 第二次落点与 B 保持 100px 水平净距（> gap 16），避免局部避让移动邻居而改变最终连线几何
+  const target2 = { x: na.x + 220, y: na.y + 260 }
   const screenOf = (world: { x: number; y: number }) =>
     worldToScreen(page, { x: world.x + NODE_W / 2, y: world.y + NODE_H / 2 })
 

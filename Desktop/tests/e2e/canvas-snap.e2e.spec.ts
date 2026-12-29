@@ -15,7 +15,7 @@ import { pinLocale } from './locale'
  * - B 水平中心线吸附；
  * - C 超过阈值不吸附、不显示参考线；
  * - D 0.5x / 1x / 2x 下 10 屏幕像素阈值语义一致；
- * - E 持久化边界：拖动中 `canvas:node:move` = 0、松手 = 1，其他节点 / 便签 / 边 / Journey 表不变；
+ * - E 持久化边界：拖动中 `canvas:node:drop` = 0、松手 = 1，其他节点 / 便签 / 边 / Journey 表不变；
  * - F 参考线生命周期：松手 / Escape / pointercancel / 切换画布后无残留；
  * - G 缩放手柄回归（Step 0 P1）：拖手柄不改 position、不发 node:move、resize 恰好一次。
  */
@@ -33,7 +33,7 @@ const NODE_D_ID = 'b5600000-2222-4222-8222-000000000004'
 const RECORD_C_ID = 'b5600000-3333-4333-8333-000000000003'
 const RECORD_D_ID = 'b5600000-3333-4333-8333-000000000004'
 
-const NODE_MOVE = 'canvas:node:move'
+const NODE_MOVE = 'canvas:node:drop'
 const NODE_RESIZE = 'canvas:node:resize'
 
 type Fixture = { userData: string; dbPath: string }
@@ -357,9 +357,11 @@ test('A+E：左边缘吸附、参考线与单次持久化边界', async () => {
     const beforeUnrelated = snapshotUnrelatedTables(fixture.dbPath)
     const beforeRows = nodeRows(fixture.dbPath)
 
-    // 原始位置：A.x = B.x + 6（左边缘在阈值 10 内），A.y 与 B 各锚点相距 40 不触发 Y 吸附
+    // 原始位置：A.x = B.x + 6（左边缘在阈值 10 内）。
+    // Batch 5.7.2 起 Drop 会触发局部避让：将 A 落在 B 下方 40px（> gap 16），
+    // 使本次「吸附 + 单次持久化 + 其他节点/表不变」边界用例不被邻居避让干扰。
     const rawX = NODE_B.x + 6
-    const rawY = NODE_A.y + 40
+    const rawY = NODE_B.y + NODE_B.height + 40
     const fromWorld = { x: NODE_A.x + NODE_A.width / 2, y: NODE_A.y + NODE_A.height / 2 }
     const toWorld = { x: rawX + NODE_A.width / 2, y: rawY + NODE_A.height / 2 }
     await beginWorldDrag(page, fromWorld, toWorld)
@@ -483,7 +485,9 @@ test('C：超过阈值不吸附、不显示参考线', async () => {
 // ---------------------------------------------------------------------------
 async function zoomSnapCase(scale: number): Promise<void> {
   const zoomA: SeedNode = { ...NODE_A, x: -300, y: -90 }
-  const zoomB: SeedNode = { ...NODE_B, x: 20, y: -40 }
+  // Batch 5.7.2 起 Drop 会触发局部避让：B 与首次吸附后的 A 保持 50px 垂直间距（> gap 16），
+  // 使本用例专注验证缩放下的吸附阈值与屏幕像素语义，不被避让位移改写候选集合。
+  const zoomB: SeedNode = { ...NODE_B, x: 20, y: 140 }
   const fixture = seedFixture(`bp-snap-zoom-${String(scale).replace('.', '-')}`, [zoomA, zoomB])
   const { app, page } = await launch(fixture)
   try {
@@ -491,8 +495,9 @@ async function zoomSnapCase(scale: number): Promise<void> {
     await setZoom(page, scale, { x: -20, y: 25 })
     const move = await patchChannelCount(app, NODE_MOVE)
 
-    // 第一次：A 左边缘距 B 左边缘 7 屏幕像素（= 7/scale 世界坐标）→ 吸附到 B.x
-    const insideRawX = zoomB.x + 7 / scale
+    // 第一次：A 左边缘距 B 左边缘 6.5~6.75 屏幕像素（= 7/scale - 0.5 世界坐标）→ 吸附到 B.x。
+    // 减 0.5 世界单位用于打破等宽节点 start/center/end 完全并列时的浮点噪声。
+    const insideRawX = zoomB.x + 7 / scale - 0.5
     await beginWorldDrag(
       page,
       { x: zoomA.x + zoomA.width / 2, y: zoomA.y + zoomA.height / 2 },

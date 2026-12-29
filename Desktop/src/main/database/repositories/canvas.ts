@@ -176,6 +176,27 @@ export function moveNode(
   })
 }
 
+/**
+ * `moveNodes` 的类型化冲突错误（Phase 3 Batch 5.7.2）：
+ * 保留既有 message 文本兼容旧调用方，同时让上层按 `code` 做可靠分类，
+ * 不需要解析不稳定的错误字符串。
+ */
+export type CanvasNodeMoveErrorCode =
+  | 'NODE_MISSING'
+  | 'CAS_CONFLICT'
+  | 'STATIC_OBSTACLES_CHANGED'
+  | 'INVALID_MOVE'
+
+export class CanvasNodeMoveError extends Error {
+  constructor(
+    readonly code: CanvasNodeMoveErrorCode,
+    message: string
+  ) {
+    super(message)
+    this.name = 'CanvasNodeMoveError'
+  }
+}
+
 export type CanvasNodeMove = {
   id: string
   positionX: number
@@ -276,28 +297,32 @@ export function moveNodes(
   const verifySeen = new Set<string>()
   for (const update of updates) {
     if (!Number.isFinite(update.positionX) || !Number.isFinite(update.positionY)) {
-      throw new Error('invalid position')
+      throw new CanvasNodeMoveError('INVALID_MOVE', 'invalid position')
     }
     if (
       !Number.isFinite(update.expectedPositionX) ||
       !Number.isFinite(update.expectedPositionY)
     ) {
-      throw new Error('invalid expected position')
+      throw new CanvasNodeMoveError('INVALID_MOVE', 'invalid expected position')
     }
     if (update.expectedWidth !== undefined && !Number.isFinite(update.expectedWidth)) {
-      throw new Error('invalid expected width')
+      throw new CanvasNodeMoveError('INVALID_MOVE', 'invalid expected width')
     }
     if (update.expectedHeight !== undefined && !Number.isFinite(update.expectedHeight)) {
-      throw new Error('invalid expected height')
+      throw new CanvasNodeMoveError('INVALID_MOVE', 'invalid expected height')
     }
-    if (seen.has(update.id)) throw new Error(`duplicate canvas node: ${update.id}`)
+    if (seen.has(update.id)) {
+      throw new CanvasNodeMoveError('INVALID_MOVE', `duplicate canvas node: ${update.id}`)
+    }
     seen.add(update.id)
   }
   for (const move of verifyMoves) {
     if (!Number.isFinite(move.expectedPositionX) || !Number.isFinite(move.expectedPositionY)) {
-      throw new Error('invalid expected position')
+      throw new CanvasNodeMoveError('INVALID_MOVE', 'invalid expected position')
     }
-    if (verifySeen.has(move.id)) throw new Error(`duplicate canvas node: ${move.id}`)
+    if (verifySeen.has(move.id)) {
+      throw new CanvasNodeMoveError('INVALID_MOVE', `duplicate canvas node: ${move.id}`)
+    }
     verifySeen.add(move.id)
   }
   const at = Date.now()
@@ -321,28 +346,30 @@ export function moveNodes(
     )
     for (const move of verifyMoves) {
       const row = owned.get(move.id)
-      if (!row) throw new Error(`canvas node not found in canvas: ${move.id}`)
+      if (!row) {
+        throw new CanvasNodeMoveError('NODE_MISSING', `canvas node not found in canvas: ${move.id}`)
+      }
       if (row.positionX !== move.expectedPositionX || row.positionY !== move.expectedPositionY) {
-        throw new Error(`canvas node position changed: ${move.id}`)
+        throw new CanvasNodeMoveError('CAS_CONFLICT', `canvas node position changed: ${move.id}`)
       }
       if (
         move.expectedIsPositionManual !== undefined &&
         row.isPositionManual !== move.expectedIsPositionManual
       ) {
-        throw new Error(`canvas node manual state changed: ${move.id}`)
+        throw new CanvasNodeMoveError('CAS_CONFLICT', `canvas node manual state changed: ${move.id}`)
       }
       if (move.expectedWidth !== undefined && row.width !== move.expectedWidth) {
-        throw new Error(`canvas node width changed: ${move.id}`)
+        throw new CanvasNodeMoveError('CAS_CONFLICT', `canvas node width changed: ${move.id}`)
       }
       if (move.expectedHeight !== undefined && row.height !== move.expectedHeight) {
-        throw new Error(`canvas node height changed: ${move.id}`)
+        throw new CanvasNodeMoveError('CAS_CONFLICT', `canvas node height changed: ${move.id}`)
       }
     }
     if (
       expectedOccupiedFingerprint !== undefined &&
       canvasArrangeOccupiedFingerprint(scoped, canvasId, [...verifySeen]) !== expectedOccupiedFingerprint
     ) {
-      throw new Error('canvas arrange static obstacles changed')
+      throw new CanvasNodeMoveError('STATIC_OBSTACLES_CHANGED', 'canvas arrange static obstacles changed')
     }
     for (const update of updates) {
       const conditions = [
@@ -374,7 +401,7 @@ export function moveNodes(
         .where(and(...conditions))
         .run()
       if (result.changes !== 1) {
-        throw new Error(`canvas node state changed: ${update.id}`)
+        throw new CanvasNodeMoveError('CAS_CONFLICT', `canvas node state changed: ${update.id}`)
       }
       recordChange(scoped, { deviceId, entityType: 'canvasNode', entityId: update.id, operation: 'update' })
     }
