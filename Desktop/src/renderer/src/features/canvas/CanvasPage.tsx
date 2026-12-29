@@ -1791,6 +1791,9 @@ export function CanvasPage() {
                           void loadContent(dropCanvasId, true)
                           return
                         }
+                        // Batch 5.7.3.1：零有效变化 Drop（坐标与 manual 全等）零写库，
+                        // 本地状态已是最终状态，无需权威回读，也不算保存失败。
+                        if (!result.changed) return
                         if (result.applied.length === 0) {
                           void loadContent(dropCanvasId, true)
                           return

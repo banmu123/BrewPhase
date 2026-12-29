@@ -31,6 +31,8 @@ import type { RoundtableLayoutSnapshot } from '../roundtable'
 import type {
   CanvasLayoutApplyResult,
   CanvasLayoutMode,
+  CanvasLayoutRedoInput,
+  CanvasLayoutRedoResult,
   CanvasLayoutStatusResult,
   CanvasLayoutSummary,
   CanvasLayoutUndoResult
@@ -409,7 +411,9 @@ export interface RendererApi {
     }>
     /** 会话内一步撤销；按 after 状态 CAS 恢复坐标与 manual。 */
     layoutUndo: (input: { canvasId: string; undoToken: string }) => Promise<CanvasLayoutUndoResult>
-    /** HUD 轻量状态（是否可撤销 / 可恢复的撤销 token / 是否有待确认计划）。 */
+    /** Batch 5.7.3.2：一步重做；按 before 状态 CAS 重放原始 after 快照，不重算布局或避让。 */
+    layoutRedo: (input: CanvasLayoutRedoInput) => Promise<CanvasLayoutRedoResult>
+    /** HUD 轻量状态（是否可撤销 / 可重做 / 可恢复的 token / 是否有待确认计划）。 */
     layoutStatus: (canvasId: string) => Promise<CanvasLayoutStatusResult>
   }
   /**

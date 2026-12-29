@@ -133,10 +133,30 @@ export type CanvasLayoutUndoResult = {
   canUndo: boolean
 }
 
+/** Batch 5.7.3.2：Canvas Redo 请求——只携带画布与 Token，目标坐标只能来自 Registry 快照。 */
+export type CanvasLayoutRedoInput = {
+  canvasId: string
+  redoToken: string
+}
+
+export type CanvasLayoutRedoResult = {
+  /** applied = 重放成功；stale_redo = Token 不匹配或数据冲突；node_missing = 受影响节点缺失。 */
+  status: 'applied' | 'stale_redo' | 'node_missing'
+  canvasId: string
+  /** Redo 成功后新签发的 Undo Token；失败时为 null。 */
+  undoToken: string | null
+  redone: number
+  changedIds: string[]
+}
+
 export type CanvasLayoutStatusResult = {
   canUndo: boolean
   /** 当前画布有效撤销 token；无记录时为 null，仅含 token 不含坐标/manual 明细。 */
   undoToken: string | null
+  /** Batch 5.7.3.2：stage=undone 时可 Redo。 */
+  canRedo: boolean
+  /** 当前画布有效 Redo token；did/无记录时为 null。 */
+  redoToken: string | null
   pendingPlan: boolean
 }
 

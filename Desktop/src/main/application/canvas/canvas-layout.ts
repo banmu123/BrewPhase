@@ -17,10 +17,13 @@ import { readJourneyGeometryBundle } from '../../database/repositories/canvas-jo
 import { listEdges } from '../../database/repositories/canvas-edge'
 
 /**
- * Phase 3 Batch 4：主进程内的 LayoutPlan / Undo 登记表（会话内内存态，不持久化）。
+ * Phase 3 Batch 4 / 5.7.3.1：主进程内的 LayoutPlan / Drop 统一 Undo 登记表（会话内内存态，不持久化）。
  *
  * - 每块画布至多一个待确认计划（新预览使旧 token 失效），TTL 120s；
- * - 每块画布至多一步撤销记录（最近一次成功提交、且真实写入 ≥1 行的 Desktop 布局）；
+ * - 每块画布至多一条当前操作记录（layout-plan / drop-avoidance 共用单槽，
+ *   最近一次真实写入 ≥1 行的操作覆盖旧记录；零变化操作不覆盖）；
+ * - 记录带 stage 状态机：did（可撤销）⇄ undone（已撤销，保留快照；markUndone 签发
+ *   redoToken 供 Redo，markRedone 消费 redoToken 并签发新 undoToken）；
  * - 进程退出自然清空；Renderer 只持有 token，无法构造或修改坐标。
  */
 export type CanvasUndoEntry = {
@@ -31,11 +34,23 @@ export type CanvasUndoEntry = {
   expectedHeight: number
 }
 
+/** 操作来源：LayoutPlan 自动整理 / Record Drop 局部避让（Batch 5.7.3.1）。 */
+export type CanvasUndoSource = 'layout-plan' | 'drop-avoidance'
+/** 单步操作阶段：did = 已执行可撤销；undone = 已撤销待 Redo（Batch 5.7.3.2）。 */
+export type CanvasUndoStage = 'did' | 'undone'
+
 export type CanvasUndoRecord = {
   undoToken: string
+  /** 成功 Undo 后签发，供 Batch 5.7.3.2 Redo 消费；did 阶段恒为 null。 */
+  redoToken: string | null
   canvasId: string
-  sourcePlanId: string
-  /** 提交时的静态障碍指纹（排除全部计划节点）；Undo 必须复核这一快照而非重新生成。 */
+  source: CanvasUndoSource
+  stage: CanvasUndoStage
+  /** layout-plan 来源的溯源 planId；drop 来源为 null。 */
+  sourcePlanId: string | null
+  /** drop-avoidance 来源的溯源 operationId；layout-plan 来源为 null。 */
+  sourceOperationId: string | null
+  /** 提交时的静态障碍指纹（排除全部受影响节点）；Undo/Redo 必须复核这一快照而非重新生成。 */
   occupiedFingerprint: string
   entries: CanvasUndoEntry[]
 }
@@ -104,8 +119,87 @@ export class CanvasLayoutRegistry {
     this.undoByCanvas.set(record.canvasId, record)
   }
 
+  /**
+   * 读取方法统一返回深拷贝快照（Batch 5.7.3.2 补充约束 §3）：
+   * 不把 Registry 内部可变对象暴露给外部调用者，Service 构造 Undo/Redo 更新集合
+   * 时的任何意外修改都不会影响 entries / source / operationId / occupiedFingerprint。
+   * Token 状态只能经 markUndone / markRedone / setUndo / clearStaleRecord 转换。
+   */
+  private static snapshotRecord(record: CanvasUndoRecord): CanvasUndoRecord {
+    return {
+      ...record,
+      entries: record.entries.map((entry) => ({
+        ...entry,
+        before: { ...entry.before },
+        after: { ...entry.after }
+      }))
+    }
+  }
+
   getUndo(canvasId: string): CanvasUndoRecord | null {
-    return this.undoByCanvas.get(canvasId) ?? null
+    const record = this.undoByCanvas.get(canvasId)
+    return record ? CanvasLayoutRegistry.snapshotRecord(record) : null
+  }
+
+  /** 仅返回仍可撤销（stage = did）的记录快照；undone 记录保留在槽内等待 Redo。 */
+  getUndoable(canvasId: string): CanvasUndoRecord | null {
+    const record = this.undoByCanvas.get(canvasId)
+    return record && record.stage === 'did' ? CanvasLayoutRegistry.snapshotRecord(record) : null
+  }
+
+  /**
+   * Undo 成功后的阶段翻转：did → undone，并签发新的 Redo Token。
+   * 仅当记录存在、仍处于 did 且 token 精确匹配时生效；其余情况返回 null 且不改动记录，
+   * 保证迟到的旧 Undo 请求无法破坏较新的有效记录。
+   */
+  markUndone(canvasId: string, undoToken: string): CanvasUndoRecord | null {
+    const record = this.undoByCanvas.get(canvasId)
+    if (!record || record.stage !== 'did' || record.undoToken !== undoToken) return null
+    const updated: CanvasUndoRecord = {
+      ...record,
+      stage: 'undone',
+      redoToken: randomUUID()
+    }
+    this.undoByCanvas.set(canvasId, updated)
+    return updated
+  }
+
+  /** 仅返回可 Redo（stage = undone）的记录快照；did 阶段与其他 Canvas 的记录不可访问。 */
+  getRedoable(canvasId: string): CanvasUndoRecord | null {
+    const record = this.undoByCanvas.get(canvasId)
+    return record && record.stage === 'undone' ? CanvasLayoutRegistry.snapshotRecord(record) : null
+  }
+
+  /**
+   * Redo 成功后的阶段翻转：undone → did，签发新的 Undo Token 并清空 redoToken。
+   * 仅当记录存在、仍处于 undone 且 redoToken 精确匹配时生效；其余情况返回 null
+   * 且不改动记录，保证旧 Redo 请求无法操作或破坏较新的有效记录。
+   */
+  markRedone(canvasId: string, redoToken: string): CanvasUndoRecord | null {
+    const record = this.undoByCanvas.get(canvasId)
+    if (!record || record.stage !== 'undone' || record.redoToken !== redoToken) return null
+    const updated: CanvasUndoRecord = {
+      ...record,
+      undoToken: randomUUID(),
+      stage: 'did',
+      redoToken: null
+    }
+    this.undoByCanvas.set(canvasId, updated)
+    return updated
+  }
+
+  /**
+   * 失效记录的精确清理（Batch 5.7.3.2 补充约束 §4）：
+   * 仅当 canvasId + stage + token 三重匹配时才删除记录——防止任何迟到请求
+   * 在记录已被新操作覆盖后误清新历史。不匹配时返回 false 且不改动 Registry。
+   */
+  clearStaleRecord(canvasId: string, expected: { stage: CanvasUndoStage; token: string }): boolean {
+    const record = this.undoByCanvas.get(canvasId)
+    if (!record || record.stage !== expected.stage) return false
+    const token = expected.stage === 'did' ? record.undoToken : record.redoToken
+    if (token !== expected.token) return false
+    this.undoByCanvas.delete(canvasId)
+    return true
   }
 
   clearUndo(canvasId: string): void {

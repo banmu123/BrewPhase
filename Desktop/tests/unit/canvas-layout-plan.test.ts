@@ -235,8 +235,12 @@ describe('CanvasLayoutRegistry 计划有效期与取消', () => {
     reg.savePlan(plan, T0)
     reg.setUndo({
       undoToken: 'undo-1',
+      redoToken: null,
       canvasId: CANVAS_ID,
+      source: 'layout-plan',
+      stage: 'did',
       sourcePlanId: plan.planId,
+      sourceOperationId: null,
       occupiedFingerprint: 'fp-a',
       entries: []
     })
@@ -256,15 +260,23 @@ describe('CanvasLayoutRegistry 计划有效期与取消', () => {
     reg.savePlan(planB, T0)
     reg.setUndo({
       undoToken: 'undo-a',
+      redoToken: null,
       canvasId: CANVAS_ID,
+      source: 'layout-plan',
+      stage: 'did',
       sourcePlanId: planA.planId,
+      sourceOperationId: null,
       occupiedFingerprint: 'fp-a',
       entries: []
     })
     reg.setUndo({
       undoToken: 'undo-b',
+      redoToken: null,
       canvasId: OTHER_CANVAS,
+      source: 'layout-plan',
+      stage: 'did',
       sourcePlanId: planB.planId,
+      sourceOperationId: null,
       occupiedFingerprint: 'fp-a',
       entries: []
     })
@@ -274,5 +286,302 @@ describe('CanvasLayoutRegistry 计划有效期与取消', () => {
     expect(reg.getUndo(OTHER_CANVAS)?.undoToken).toBe('undo-b')
     expect(reg.consumePlan(CANVAS_ID, planA.planId)?.planId).toBe('plan-a')
     expect(reg.hasPendingPlan(OTHER_CANVAS)).toBe(true)
+  })
+})
+
+describe('CanvasLayoutRegistry 统一操作记录（Batch 5.7.3.1：source / stage）', () => {
+  function makeRecord(overrides?: Partial<Parameters<CanvasLayoutRegistry['setUndo']>[0]>) {
+    return {
+      undoToken: 'token-1',
+      redoToken: null,
+      canvasId: CANVAS_ID,
+      source: 'drop-avoidance' as const,
+      stage: 'did' as const,
+      sourcePlanId: null,
+      sourceOperationId: 'op-1',
+      occupiedFingerprint: 'fp-1',
+      entries: [
+        {
+          id: 'node-1',
+          before: { positionX: 0, positionY: 0, isPositionManual: false },
+          after: { positionX: 100, positionY: 50, isPositionManual: true },
+          expectedWidth: 240,
+          expectedHeight: 180
+        }
+      ],
+      ...overrides
+    }
+  }
+
+  it('接受 layout-plan 与 drop-avoidance 两种来源，新记录 stage=did 且 redoToken=null', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord({ source: 'layout-plan', sourcePlanId: 'plan-1', sourceOperationId: null }))
+    expect(reg.getUndoable(CANVAS_ID)?.source).toBe('layout-plan')
+    expect(reg.getUndoable(CANVAS_ID)?.stage).toBe('did')
+    expect(reg.getUndoable(CANVAS_ID)?.redoToken).toBeNull()
+    reg.setUndo(makeRecord({ undoToken: 'token-2', sourceOperationId: 'op-2' }))
+    expect(reg.getUndoable(CANVAS_ID)?.source).toBe('drop-avoidance')
+    expect(reg.getUndoable(CANVAS_ID)?.sourceOperationId).toBe('op-2')
+    expect(reg.getUndoable(CANVAS_ID)?.undoToken).toBe('token-2')
+  })
+
+  it('不同 source 共用单槽：Drop 新记录覆盖旧 LayoutPlan Undo，反之亦然', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord({ undoToken: 'plan-token', source: 'layout-plan', sourcePlanId: 'p-1' }))
+    reg.setUndo(makeRecord({ undoToken: 'drop-token', source: 'drop-avoidance', sourceOperationId: 'op-9' }))
+    expect(reg.getUndoable(CANVAS_ID)?.undoToken).toBe('drop-token')
+    expect(reg.getUndo(CANVAS_ID)?.sourcePlanId).toBeNull()
+    reg.setUndo(
+      makeRecord({ undoToken: 'plan-token-2', source: 'layout-plan', sourcePlanId: 'p-2', sourceOperationId: null })
+    )
+    expect(reg.getUndoable(CANVAS_ID)?.undoToken).toBe('plan-token-2')
+    expect(reg.getUndo(CANVAS_ID)?.sourceOperationId).toBeNull()
+  })
+
+  it('markUndone：did → undone，签发 redoToken，entries 与 fingerprint 原样保留', () => {
+    const reg = new CanvasLayoutRegistry()
+    const record = makeRecord()
+    reg.setUndo(record)
+    const undone = reg.markUndone(CANVAS_ID, 'token-1')
+    expect(undone).not.toBeNull()
+    expect(undone?.stage).toBe('undone')
+    expect(undone?.redoToken).toEqual(expect.any(String))
+    expect(undone?.redoToken).not.toBe('')
+    expect(undone?.entries).toEqual(record.entries)
+    expect(undone?.occupiedFingerprint).toBe('fp-1')
+    // undone 记录不再是可撤销记录
+    expect(reg.getUndoable(CANVAS_ID)).toBeNull()
+    expect(reg.getUndo(CANVAS_ID)?.stage).toBe('undone')
+  })
+
+  it('重复 markUndone 被拒绝；token 不匹配返回 null 且不清除记录', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    expect(reg.markUndone(CANVAS_ID, 'wrong-token')).toBeNull()
+    expect(reg.getUndo(CANVAS_ID)?.stage).toBe('did')
+    expect(reg.markUndone(CANVAS_ID, 'token-1')?.stage).toBe('undone')
+    // 已 undone：同一 token 不能再次翻转；记录保留（Redo 槽）
+    expect(reg.markUndone(CANVAS_ID, 'token-1')).toBeNull()
+    expect(reg.getUndo(CANVAS_ID)?.stage).toBe('undone')
+    expect(reg.getUndo(CANVAS_ID)?.redoToken).toEqual(expect.any(String))
+  })
+
+  it('其他 Canvas 的 markUndone 不影响本 Canvas 记录；clearCanvas 清理全部', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    expect(reg.markUndone(OTHER_CANVAS, 'token-1')).toBeNull()
+    expect(reg.getUndoable(CANVAS_ID)?.stage).toBe('did')
+    reg.setUndo(makeRecord({ undoToken: 'token-2', canvasId: OTHER_CANVAS }))
+    expect(reg.getUndo(OTHER_CANVAS)?.undoToken).toBe('token-2')
+    reg.clearCanvas(CANVAS_ID)
+    expect(reg.getUndo(CANVAS_ID)).toBeNull()
+    expect(reg.getUndoable(CANVAS_ID)).toBeNull()
+    expect(reg.getUndo(OTHER_CANVAS)?.undoToken).toBe('token-2')
+  })
+})
+
+describe('CanvasLayoutRegistry Redo（Batch 5.7.3.2）', () => {
+  function makeRecord(overrides?: Partial<Parameters<CanvasLayoutRegistry['setUndo']>[0]>) {
+    return {
+      undoToken: 'token-1',
+      redoToken: null,
+      canvasId: CANVAS_ID,
+      source: 'drop-avoidance' as const,
+      stage: 'did' as const,
+      sourcePlanId: null,
+      sourceOperationId: 'op-1',
+      occupiedFingerprint: 'fp-1',
+      entries: [
+        {
+          id: 'node-1',
+          before: { positionX: 0, positionY: 0, isPositionManual: false },
+          after: { positionX: 100, positionY: 50, isPositionManual: true },
+          expectedWidth: 240,
+          expectedHeight: 180
+        }
+      ],
+      ...overrides
+    }
+  }
+
+  it('getRedoable 只返回 stage=undone 的记录；did 与无记录返回 null', () => {
+    const reg = new CanvasLayoutRegistry()
+    expect(reg.getRedoable(CANVAS_ID)).toBeNull()
+    reg.setUndo(makeRecord())
+    expect(reg.getRedoable(CANVAS_ID)).toBeNull()
+    reg.markUndone(CANVAS_ID, 'token-1')
+    const redoable = reg.getRedoable(CANVAS_ID)
+    expect(redoable?.stage).toBe('undone')
+    expect(redoable?.redoToken).toEqual(expect.any(String))
+    expect(redoable?.entries).toEqual(makeRecord().entries)
+    expect(redoable?.occupiedFingerprint).toBe('fp-1')
+    expect(redoable?.source).toBe('drop-avoidance')
+  })
+
+  it('markRedone：undone → did，签发新 undoToken，redoToken 清空，快照保留', () => {
+    const reg = new CanvasLayoutRegistry()
+    const record = makeRecord()
+    reg.setUndo(record)
+    reg.markUndone(CANVAS_ID, 'token-1')
+    const redoToken = reg.getRedoable(CANVAS_ID)!.redoToken!
+    const redone = reg.markRedone(CANVAS_ID, redoToken)
+    expect(redone).not.toBeNull()
+    expect(redone?.stage).toBe('did')
+    expect(redone?.undoToken).toEqual(expect.any(String))
+    expect(redone?.undoToken).not.toBe('token-1')
+    expect(redone?.redoToken).toBeNull()
+    expect(redone?.entries).toEqual(record.entries)
+    expect(redone?.occupiedFingerprint).toBe('fp-1')
+    expect(reg.getUndoable(CANVAS_ID)?.undoToken).toBe(redone?.undoToken)
+    expect(reg.getRedoable(CANVAS_ID)).toBeNull()
+  })
+
+  it('错误 redoToken：返回 null 且不修改记录', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    reg.markUndone(CANVAS_ID, 'token-1')
+    expect(reg.markRedone(CANVAS_ID, 'wrong-token')).toBeNull()
+    expect(reg.getRedoable(CANVAS_ID)?.stage).toBe('undone')
+    expect(reg.getRedoable(CANVAS_ID)?.undoToken).toBe('token-1')
+  })
+
+  it('同一 redoToken 二次 markRedone 被拒绝（did 阶段不可 Redo）', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    reg.markUndone(CANVAS_ID, 'token-1')
+    const redoToken = reg.getRedoable(CANVAS_ID)!.redoToken!
+    expect(reg.markRedone(CANVAS_ID, redoToken)?.stage).toBe('did')
+    expect(reg.markRedone(CANVAS_ID, redoToken)).toBeNull()
+    expect(reg.getUndoable(CANVAS_ID)?.redoToken).toBeNull()
+  })
+
+  it('其他 Canvas 的 redoToken 不可操作本 Canvas 记录', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    reg.markUndone(CANVAS_ID, 'token-1')
+    const otherRedoToken = reg.getRedoable(CANVAS_ID)!.redoToken!
+    reg.setUndo(makeRecord({ undoToken: 'token-2', canvasId: OTHER_CANVAS }))
+    reg.markUndone(OTHER_CANVAS, 'token-2')
+    // 拿 B 的 token 操作 A：被拒绝且 A 记录不变
+    expect(reg.markRedone(CANVAS_ID, reg.getRedoable(OTHER_CANVAS)!.redoToken!)).toBeNull()
+    expect(reg.getRedoable(CANVAS_ID)?.redoToken).toBe(otherRedoToken)
+  })
+
+  it('layout-plan 与 drop 来源共用同一 markRedone 状态机', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord({ source: 'layout-plan', sourcePlanId: 'p-1', sourceOperationId: null }))
+    reg.markUndone(CANVAS_ID, 'token-1')
+    expect(reg.markRedone(CANVAS_ID, reg.getRedoable(CANVAS_ID)!.redoToken!)?.source).toBe('layout-plan')
+    reg.setUndo(makeRecord({ undoToken: 'token-2', sourceOperationId: 'op-2' }))
+    reg.markUndone(CANVAS_ID, 'token-2')
+    expect(reg.markRedone(CANVAS_ID, reg.getRedoable(CANVAS_ID)!.redoToken!)?.source).toBe('drop-avoidance')
+  })
+
+  it('新 setUndo 覆盖 undone 记录：旧 redoToken 失效且不翻转新记录', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord({ undoToken: 'token-1' }))
+    reg.markUndone(CANVAS_ID, 'token-1')
+    const oldRedoToken = reg.getRedoable(CANVAS_ID)!.redoToken!
+    reg.setUndo(makeRecord({ undoToken: 'token-2', sourceOperationId: 'op-3' }))
+    expect(reg.getRedoable(CANVAS_ID)).toBeNull()
+    expect(reg.markRedone(CANVAS_ID, oldRedoToken)).toBeNull()
+    expect(reg.getUndoable(CANVAS_ID)?.undoToken).toBe('token-2')
+  })
+
+  it('clearCanvas 清理 undone 记录；失效记录清理只影响匹配 Canvas', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    reg.markUndone(CANVAS_ID, 'token-1')
+    reg.setUndo(makeRecord({ undoToken: 'token-2', canvasId: OTHER_CANVAS }))
+    reg.markUndone(OTHER_CANVAS, 'token-2')
+    reg.clearUndo(CANVAS_ID)
+    expect(reg.getUndo(CANVAS_ID)).toBeNull()
+    expect(reg.getRedoable(OTHER_CANVAS)?.stage).toBe('undone')
+  })
+})
+
+describe('CanvasLayoutRegistry 快照不可变性与精确清理（5.7.3.2 补充约束 §3/§4）', () => {
+  function makeRecord(overrides?: Partial<Parameters<CanvasLayoutRegistry['setUndo']>[0]>) {
+    return {
+      undoToken: 'token-1',
+      redoToken: null,
+      canvasId: CANVAS_ID,
+      source: 'drop-avoidance' as const,
+      stage: 'did' as const,
+      sourcePlanId: null,
+      sourceOperationId: 'op-1',
+      occupiedFingerprint: 'fp-1',
+      entries: [
+        {
+          id: 'node-1',
+          before: { positionX: 0, positionY: 0, isPositionManual: false },
+          after: { positionX: 100, positionY: 50, isPositionManual: true },
+          expectedWidth: 240,
+          expectedHeight: 180
+        }
+      ],
+      ...overrides
+    }
+  }
+
+  it('读取方法返回深拷贝快照：外部修改不影响 Registry 内部记录', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    const snapshot = reg.getUndoable(CANVAS_ID)!
+    // 模拟调用者意外修改返回对象
+    snapshot.undoToken = 'hacked'
+    snapshot.source = 'layout-plan'
+    snapshot.sourceOperationId = 'hacked-op'
+    snapshot.occupiedFingerprint = 'hacked-fp'
+    snapshot.entries[0]!.after.positionX = 99999
+    snapshot.entries[0]!.before.isPositionManual = true
+
+    const internal = reg.getUndoable(CANVAS_ID)!
+    expect(internal).not.toBe(snapshot)
+    expect(internal.undoToken).toBe('token-1')
+    expect(internal.source).toBe('drop-avoidance')
+    expect(internal.sourceOperationId).toBe('op-1')
+    expect(internal.occupiedFingerprint).toBe('fp-1')
+    expect(internal.entries[0]!.after).toEqual({ positionX: 100, positionY: 50, isPositionManual: true })
+    expect(internal.entries[0]!.before).toEqual({ positionX: 0, positionY: 0, isPositionManual: false })
+    // Token 转换仍按原值工作
+    expect(reg.markUndone(CANVAS_ID, 'token-1')?.stage).toBe('undone')
+  })
+
+  it('getUndo / getRedoable 同样返回独立快照', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    reg.markUndone(CANVAS_ID, 'token-1')
+    const viaUndo = reg.getUndo(CANVAS_ID)!
+    const viaRedo = reg.getRedoable(CANVAS_ID)!
+    expect(viaUndo).not.toBe(viaRedo)
+    viaUndo.entries[0]!.after.positionX = -1
+    viaRedo.occupiedFingerprint = 'hacked'
+    expect(reg.getUndo(CANVAS_ID)!.entries[0]!.after.positionX).toBe(100)
+    expect(reg.getRedoable(CANVAS_ID)!.occupiedFingerprint).toBe('fp-1')
+  })
+
+  it('clearStaleRecord：canvasId + stage + token 三重全匹配才删除', () => {
+    const reg = new CanvasLayoutRegistry()
+    reg.setUndo(makeRecord())
+    reg.markUndone(CANVAS_ID, 'token-1')
+    const redoToken = reg.getRedoable(CANVAS_ID)!.redoToken!
+
+    // stage 不匹配（当前 undone，请求 did）→ 保留
+    expect(reg.clearStaleRecord(CANVAS_ID, { stage: 'did', token: redoToken })).toBe(false)
+    expect(reg.getRedoable(CANVAS_ID)?.stage).toBe('undone')
+    // token 不匹配 → 保留
+    expect(reg.clearStaleRecord(CANVAS_ID, { stage: 'undone', token: 'wrong' })).toBe(false)
+    expect(reg.getRedoable(CANVAS_ID)?.stage).toBe('undone')
+    // 其他 canvas → 保留
+    expect(reg.clearStaleRecord(OTHER_CANVAS, { stage: 'undone', token: redoToken })).toBe(false)
+    // 全匹配 → 删除
+    expect(reg.clearStaleRecord(CANVAS_ID, { stage: 'undone', token: redoToken })).toBe(true)
+    expect(reg.getUndo(CANVAS_ID)).toBeNull()
+
+    // did 记录按 undoToken 清理
+    reg.setUndo(makeRecord({ undoToken: 'token-9', sourceOperationId: 'op-9' }))
+    expect(reg.clearStaleRecord(CANVAS_ID, { stage: 'did', token: 'token-9' })).toBe(true)
+    expect(reg.getUndo(CANVAS_ID)).toBeNull()
   })
 })

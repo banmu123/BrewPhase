@@ -87,6 +87,13 @@ export type CanvasNodeDropResult = {
   /** Main 求解器返回的 Drop 初始冲突数；degraded 时表示未解决的初始冲突数。 */
   initialDropConflicts: number
   operationId: string
+  /**
+   * Batch 5.7.3.1：是否发生了真实数据库写入。
+   * false = 零有效变化 Drop（零写库、零历史）或未应用的业务结果（stale_drop 等）。
+   */
+  changed: boolean
+  /** Batch 5.7.3.1：成功登记的 Drop Undo Token；unchanged / 失败结果为 null。 */
+  undoToken: string | null
 }
 
 /** 程序化落位（`addImage` / `addPicked` 搬入视口）：位置写入但 **不** 标为手动。 */

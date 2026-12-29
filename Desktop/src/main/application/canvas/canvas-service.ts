@@ -17,8 +17,9 @@ import type {
   CanvasActivityTrigger
 } from '../../../shared/contracts'
 import { affectedNodeIdsOf } from '../../../shared/contracts'
-import { nextNodeOrigin, type Rect } from '../../../shared/domain/placement'
+import { intersects, nextNodeOrigin, type Rect } from '../../../shared/domain/placement'
 import {
+  CANVAS_DROP_AVOIDANCE_GAP,
   canvasDropAvoidanceLocalBounds,
   computeCanvasDropAvoidance,
   MAX_MOVED_NODES,
@@ -31,6 +32,8 @@ import {
   validateCanvasLayoutPlan,
   type CanvasLayoutMode,
   type CanvasLayoutPlan,
+  type CanvasLayoutRedoInput,
+  type CanvasLayoutRedoResult,
   type CanvasLayoutStatusResult,
   type CanvasLayoutSummary
 } from '../../../shared/domain/canvas-layout-plan'
@@ -39,7 +42,9 @@ import {
   CanvasLayoutRegistry,
   readCanvasArrangeSnapshot,
   type CanvasUndoEntry,
-  type CanvasUndoRecord
+  type CanvasUndoRecord,
+  type CanvasUndoSource,
+  type CanvasUndoStage
 } from './canvas-layout'
 import { layoutJourneyEvents } from '../../../shared/domain/journey-layout'
 import { baseJourneyGroupBox } from '../../../shared/domain/journey-placement-geometry'
@@ -511,13 +516,16 @@ export class CanvasService {
   // `arrangeGroupsWithPinned` + `canvasArrangeOccupiedFingerprint` + `moveNodes`。
   // ================================================================
 
-  /** HUD 轻量状态查询：是否可撤销、可恢复的撤销 token、是否有待确认计划。 */
+  /** HUD 轻量状态查询：是否可撤销/可重做、可恢复的 token、是否有待确认计划。 */
   getCanvasLayoutStatus(canvasId: string): CanvasLayoutStatusResult {
     requireCanvas(this.db, canvasId)
-    const undo = this.layoutRegistry.getUndo(canvasId)
+    const undoable = this.layoutRegistry.getUndoable(canvasId)
+    const redoable = this.layoutRegistry.getRedoable(canvasId)
     return {
-      canUndo: undo !== null,
-      undoToken: undo?.undoToken ?? null,
+      canUndo: undoable !== null,
+      undoToken: undoable?.undoToken ?? null,
+      canRedo: redoable !== null,
+      redoToken: redoable?.redoToken ?? null,
       pendingPlan: this.layoutRegistry.hasPendingPlan(canvasId)
     }
   }
@@ -535,7 +543,7 @@ export class CanvasService {
   } {
     requireCanvas(this.db, input.canvasId)
     const cancelled = this.layoutRegistry.cancelPlan(input.canvasId, input.planId)
-    const undo = this.layoutRegistry.getUndo(input.canvasId)
+    const undo = this.layoutRegistry.getUndoable(input.canvasId)
     return { cancelled, canUndo: undo !== null, undoToken: undo?.undoToken ?? null }
   }
 
@@ -561,7 +569,7 @@ export class CanvasService {
     if (!plan.layoutError) this.layoutRegistry.savePlan(plan)
     return summaryOfCanvasLayoutPlan({
       ...plan,
-      canUndo: this.layoutRegistry.getUndo(input.canvasId) !== null
+      canUndo: this.layoutRegistry.getUndoable(input.canvasId) !== null
     })
   }
 
@@ -658,7 +666,7 @@ export class CanvasService {
     }
     if (updates.length === 0) {
       // 无变化计划不写库，也不得覆盖此前已存在的有效 Undo 记录。
-      const undo = this.layoutRegistry.getUndo(input.canvasId)
+      const undo = this.layoutRegistry.getUndoable(input.canvasId)
       return {
         planId: plan.planId,
         applied: 0,
@@ -689,8 +697,12 @@ export class CanvasService {
     }))
     const undoRecord: CanvasUndoRecord = {
       undoToken: crypto.randomUUID(),
+      redoToken: null,
       canvasId: input.canvasId,
+      source: 'layout-plan' satisfies CanvasUndoSource,
+      stage: 'did' satisfies CanvasUndoStage,
       sourcePlanId: plan.planId,
+      sourceOperationId: null,
       occupiedFingerprint: plan.occupiedFingerprint,
       entries
     }
@@ -709,8 +721,10 @@ export class CanvasService {
   }
 
   /**
-   * 一步会话撤销：按本次成功提交的 after 状态 CAS 恢复 before 坐标与 manual。
-   * 任一受影响行或静态障碍已变化 → 整批回滚、清空撤销槽、不覆盖后续用户操作。
+   * 一步会话撤销（layout-plan / drop-avoidance 共用）：按本次成功提交的 after 状态
+   * CAS 恢复 before 坐标与 manual。任一受影响行或静态障碍已变化 → 整批回滚、
+   * 清除这条失效记录、不产生部分结果；成功后记录翻转为 undone 并签发 Redo Token
+   * （Batch 5.7.3.2 消费），旧 Undo Token 随 stage 翻转自然失效。
    */
   undoCanvasLayout(input: { canvasId: string; undoToken: string }): {
     undone: number
@@ -719,7 +733,13 @@ export class CanvasService {
   } {
     requireCanvas(this.db, input.canvasId)
     const record = this.layoutRegistry.getUndo(input.canvasId)
-    if (!record || record.undoToken !== input.undoToken || record.entries.length === 0) {
+    if (
+      !record ||
+      record.stage !== 'did' ||
+      record.undoToken !== input.undoToken ||
+      record.entries.length === 0
+    ) {
+      // token 不匹配 / 已撤销的记录：不清除——保护可能存在的更新有效记录（含 undone Redo 槽）。
       throw new ApplicationError('STALE_RECORD', 'STALE_UNDO: no active undo record')
     }
     const nodes = listNodes(this.db, input.canvasId)
@@ -728,7 +748,8 @@ export class CanvasService {
     for (const entry of record.entries) {
       const row = byId.get(entry.id)
       if (!row || row.canvasID !== input.canvasId) {
-        this.layoutRegistry.clearUndo(input.canvasId)
+        // 三重精确匹配（canvasId + stage + token）：只清除当前已验证的失效记录。
+        this.layoutRegistry.clearStaleRecord(input.canvasId, { stage: 'did', token: record.undoToken })
         throw new ApplicationError('STALE_RECORD', 'STALE_UNDO: canvas node missing')
       }
       verifyMoves.push({
@@ -756,10 +777,11 @@ export class CanvasService {
         verifyMoves
       })
     } catch (cause) {
-      this.layoutRegistry.clearUndo(input.canvasId)
+      this.layoutRegistry.clearStaleRecord(input.canvasId, { stage: 'did', token: record.undoToken })
       throw new ApplicationError('STALE_RECORD', `STALE_UNDO: ${(cause as Error).message}`)
     }
-    this.layoutRegistry.clearUndo(input.canvasId)
+    // did → undone：保留 entries / fingerprint，签发 Redo Token；本批次不暴露 Redo IPC。
+    this.layoutRegistry.markUndone(input.canvasId, record.undoToken)
     this.events.emit('canvas')
     return {
       undone: restoreUpdates.length,
@@ -768,13 +790,145 @@ export class CanvasService {
     }
   }
 
+  /**
+   * 一步会话重做（Batch 5.7.3.2，layout-plan / drop-avoidance 共用）：
+   * 以 Registry 保存的原始 `after` 快照为唯一目标（expected = before / target = after），
+   * 绝不重新运行布局或避让算法。全部 entries 参与 verifyMoves（CAS + 指纹排除集），
+   * 仅真实差异行提交写库。事务成功后 markRedone 翻转 stage 并签发新 Undo Token。
+   *
+   * 同步性说明：requireCanvas / Registry 读取 / moveNodes / markRedone 全部为同步
+   * better-sqlite3 调用，无任何 await 交错窗口；getRedoable 与 markRedone 之间
+   * 不可能插入其他 handler 回合，Token 精确匹配从结构上排除「库已写、Registry
+   * 未翻转」的不一致。
+   */
+  redoCanvasOperation(input: CanvasLayoutRedoInput): CanvasLayoutRedoResult {
+    requireCanvas(this.db, input.canvasId)
+    const record = this.layoutRegistry.getRedoable(input.canvasId)
+    if (!record || record.redoToken !== input.redoToken || record.entries.length === 0) {
+      // Token 不匹配 / 无可重做记录：不清除——保护可能存在的更新有效记录。
+      return {
+        status: 'stale_redo',
+        canvasId: input.canvasId,
+        undoToken: null,
+        redone: 0,
+        changedIds: []
+      }
+    }
+    const nodes = listNodes(this.db, input.canvasId)
+    const byId = new Map(nodes.map((node) => [node.id, node]))
+    const verifyMoves: CanvasNodeMove[] = []
+    for (const entry of record.entries) {
+      const row = byId.get(entry.id)
+      if (!row || row.canvasID !== input.canvasId) {
+        // 受影响节点缺失：三重精确匹配清理，整组零写入。
+        this.layoutRegistry.clearStaleRecord(input.canvasId, { stage: 'undone', token: record.redoToken })
+        return {
+          status: 'node_missing',
+          canvasId: input.canvasId,
+          undoToken: null,
+          redone: 0,
+          changedIds: []
+        }
+      }
+      verifyMoves.push({
+        id: entry.id,
+        positionX: entry.after.positionX,
+        positionY: entry.after.positionY,
+        expectedPositionX: entry.before.positionX,
+        expectedPositionY: entry.before.positionY,
+        expectedIsPositionManual: entry.before.isPositionManual,
+        // 历史宽高仅作 CAS 基线，Redo 不恢复 width / height。
+        expectedWidth: entry.expectedWidth,
+        expectedHeight: entry.expectedHeight,
+        targetIsPositionManual: entry.after.isPositionManual
+      })
+    }
+    // 仅提交 before → after 存在真实差异的行，避免为无变化行重复写 change_log。
+    const redoUpdates = verifyMoves.filter(
+      (move) =>
+        move.expectedPositionX !== move.positionX ||
+        move.expectedPositionY !== move.positionY ||
+        (move.targetIsPositionManual ?? false) !== (move.expectedIsPositionManual ?? false)
+    )
+    try {
+      moveNodes(this.db, this.deviceId, input.canvasId, redoUpdates, record.occupiedFingerprint, {
+        verifyMoves
+      })
+    } catch (cause) {
+      if (cause instanceof CanvasNodeMoveError && cause.code !== 'INVALID_MOVE') {
+        // 确定的数据冲突（CAS / 指纹 / 缺失）：整组已回滚，三重精确匹配清除失效记录。
+        this.layoutRegistry.clearStaleRecord(input.canvasId, { stage: 'undone', token: record.redoToken })
+        return {
+          status: cause.code === 'NODE_MISSING' ? 'node_missing' : 'stale_redo',
+          canvasId: input.canvasId,
+          undoToken: null,
+          redone: 0,
+          changedIds: []
+        }
+      }
+      // INVALID_MOVE（编程性错误）与其他数据库异常：事务已回滚、stage 未变、
+      // 不生成 Token、不清除可能仍有效的记录——不把一切异常都伪装成 stale_redo。
+      throw cause
+    }
+    const redone = this.layoutRegistry.markRedone(input.canvasId, input.redoToken)
+    if (!redone) {
+      // 结构上不可达（同步执行 + 入口已验证 Token）；一旦发生必须显式暴露，
+      // 不得静默返回成功或 stale_redo 掩盖「库已写、Registry 未翻转」。
+      throw new ApplicationError(
+        'STALE_RECORD',
+        'REDO_REGISTRY_MISMATCH: database committed but registry transition failed'
+      )
+    }
+    this.events.emit('canvas')
+    return {
+      status: 'applied',
+      canvasId: input.canvasId,
+      undoToken: redone.undoToken,
+      redone: redoUpdates.length,
+      changedIds: redoUpdates.map((update) => update.id)
+    }
+  }
+
   private static dropResult(
     status: CanvasNodeDropStatus,
     applied: CanvasNodeDropApplied[],
     initialDropConflicts: number,
-    operationId: string
+    operationId: string,
+    changed: boolean,
+    undoToken: string | null
   ): CanvasNodeDropResult {
-    return { status, applied, initialDropConflicts, operationId }
+    return { status, applied, initialDropConflicts, operationId, changed, undoToken }
+  }
+
+  /**
+   * Batch 5.7.3.1（P3-2）：基于 Main 权威快照精确统计 Drop 初始冲突数——
+   * Drop 目标矩形与「自身以外全部 Record 节点 + 全部 Notes / Journey occupied」
+   * 按 `placement.intersects`（gap 语义）的配对数量，每个配对只计一次。
+   * 不复用 `plan.unresolvedConflicts`（其口径含求解器内部冲突，degraded 时含义不同）。
+   */
+  private static countInitialDropConflicts(
+    nodes: readonly CanvasNodeWithRecord[],
+    occupied: readonly Rect[],
+    drop: { id: string; x: number; y: number; width: number; height: number }
+  ): number {
+    const dropRect: Rect = { x: drop.x, y: drop.y, width: drop.width, height: drop.height }
+    let count = 0
+    for (const node of nodes) {
+      if (node.id === drop.id) continue
+      if (
+        intersects(
+          dropRect,
+          { x: node.positionX, y: node.positionY, width: node.width, height: node.height },
+          CANVAS_DROP_AVOIDANCE_GAP
+        )
+      ) {
+        count += 1
+      }
+    }
+    for (const rect of occupied) {
+      if (intersects(dropRect, rect, CANVAS_DROP_AVOIDANCE_GAP)) count += 1
+    }
+    return count
   }
 
   private static dropOperationFingerprint(input: CanvasNodeDropInput): string {
@@ -883,9 +1037,11 @@ export class CanvasService {
   }
 
   /**
-   * Record Drop 唯一提交入口（Batch 5.7.2）：
+   * Record Drop 唯一提交入口（Batch 5.7.2 / 5.7.3.1）：
    * Main 以 SQLite 权威快照校验 DragStart 基线、构造 Domain 输入、调用纯函数求解器，
    * 再用 `moveNodes` 单事务 + 逐行 CAS + 静态占用指纹一次提交全部位置变化。
+   * 零有效变化 Drop 走快速路径（零写库、零历史）；有实际变化的整组 `applied`
+   * 登记为一条 drop-avoidance Undo 记录并返回 undoToken。
    * 不发布 `app:changed`：用户拖拽结果由 IPC 返回值整组同步给 Renderer。
    */
   commitNodeDrop(input: CanvasNodeDropInput): CanvasNodeDropResult {
@@ -897,7 +1053,7 @@ export class CanvasService {
       if (now - cached.at < DROP_OPERATION_TTL_MS) {
         return cached.fingerprint === fingerprint
           ? cached.result
-          : CanvasService.dropResult('stale_drop', [], 0, input.operationId)
+          : CanvasService.dropResult('stale_drop', [], 0, input.operationId, false, null)
       }
       this.dropOperations.delete(input.operationId)
     }
@@ -933,7 +1089,7 @@ export class CanvasService {
         return this.cacheDropResult(
           input,
           fingerprint,
-          CanvasService.dropResult('node_missing', [], 0, input.operationId),
+          CanvasService.dropResult('node_missing', [], 0, input.operationId, false, null),
           now
         )
       }
@@ -948,10 +1104,24 @@ export class CanvasService {
         return this.cacheDropResult(
           input,
           fingerprint,
-          CanvasService.dropResult('stale_drop', [], 0, input.operationId),
+          CanvasService.dropResult('stale_drop', [], 0, input.operationId, false, null),
           now
         )
       }
+
+      // Batch 5.7.3.1（P3-2）：每次权威快照读取后、调用求解器前，基于真实 Drop 矩形
+      // 重新统计初始冲突数；clear / resolved / degraded / 防御降级 / 重试路径各自准确。
+      const initialDropConflicts = CanvasService.countInitialDropConflicts(
+        snapshot.nodes,
+        snapshot.occupied,
+        {
+          id: input.nodeId,
+          x: input.targetX,
+          y: input.targetY,
+          width: dropped.width,
+          height: dropped.height
+        }
+      )
 
       const plan = computeCanvasDropAvoidance({
         drop: {
@@ -1008,7 +1178,25 @@ export class CanvasService {
           }
         })
       ]
-      const applied: CanvasNodeDropApplied[] = updates.map((update) => ({
+      // Batch 5.7.3.1（P3-1）：过滤零有效变化行。坐标与 manual 全等的行不进入事务，
+      // 不重复产生 change_log / touchCanvas，也不进入 Undo 历史。
+      // 只有整组全部行都无变化时才是零有效变化 Drop（不能只比较被拖节点）。
+      const hasStateChange = (update: CanvasNodeMove): boolean =>
+        update.positionX !== update.expectedPositionX ||
+        update.positionY !== update.expectedPositionY ||
+        (update.targetIsPositionManual ?? false) !== (update.expectedIsPositionManual ?? false)
+      const effectiveUpdates = updates.filter(hasStateChange)
+      if (effectiveUpdates.length === 0) {
+        // 零有效变化 Drop：不调用 moveNodes、不写 change_log、不 touchCanvas、
+        // 不创建/不覆盖 Undo 记录（保留现有 did/undone 状态供 5.7.3.2）。
+        return this.cacheDropResult(
+          input,
+          fingerprint,
+          CanvasService.dropResult(status, [], initialDropConflicts, input.operationId, false, null),
+          now
+        )
+      }
+      const applied: CanvasNodeDropApplied[] = effectiveUpdates.map((update) => ({
         id: update.id,
         before: CanvasService.dropSnapshotOf(byId.get(update.id)!),
         after: {
@@ -1019,17 +1207,54 @@ export class CanvasService {
           height: byId.get(update.id)!.height
         }
       }))
+      // 提交前以「真实受影响节点」为排除集计算指纹，并在事务成功后原样保存到 Undo
+      // 记录——事务成功即证明该指纹与提交时刻的外部布局一致；此后 Notes / Journey /
+      // 其他节点变化由 Undo/Redo 复核该指纹拒绝，受影响节点自身变化由逐行 CAS 拒绝。
       const occupiedFingerprint = canvasArrangeOccupiedFingerprint(
         this.db,
         input.canvasId,
-        updates.map((update) => update.id)
+        effectiveUpdates.map((update) => update.id)
       )
       try {
-        moveNodes(this.db, this.deviceId, input.canvasId, updates, occupiedFingerprint)
+        moveNodes(this.db, this.deviceId, input.canvasId, effectiveUpdates, occupiedFingerprint)
+        // Batch 5.7.3.1：整组 applied 登记为一条 drop-avoidance Undo 记录（did 阶段）。
+        const undoRecord: CanvasUndoRecord = {
+          undoToken: crypto.randomUUID(),
+          redoToken: null,
+          canvasId: input.canvasId,
+          source: 'drop-avoidance' satisfies CanvasUndoSource,
+          stage: 'did' satisfies CanvasUndoStage,
+          sourcePlanId: null,
+          sourceOperationId: input.operationId,
+          occupiedFingerprint,
+          entries: effectiveUpdates.map((update) => ({
+            id: update.id,
+            before: {
+              positionX: update.expectedPositionX,
+              positionY: update.expectedPositionY,
+              isPositionManual: update.expectedIsPositionManual ?? false
+            },
+            after: {
+              positionX: update.positionX,
+              positionY: update.positionY,
+              isPositionManual: update.targetIsPositionManual ?? false
+            },
+            expectedWidth: update.expectedWidth ?? 0,
+            expectedHeight: update.expectedHeight ?? 0
+          }))
+        }
+        this.layoutRegistry.setUndo(undoRecord)
         return this.cacheDropResult(
           input,
           fingerprint,
-          CanvasService.dropResult(status, applied, plan.unresolvedConflicts, input.operationId),
+          CanvasService.dropResult(
+            status,
+            applied,
+            initialDropConflicts,
+            input.operationId,
+            true,
+            undoRecord.undoToken
+          ),
           now
         )
       } catch (cause) {
@@ -1045,8 +1270,10 @@ export class CanvasService {
             CanvasService.dropResult(
               cause.code === 'NODE_MISSING' ? 'node_missing' : 'drop_conflict',
               [],
-              plan.unresolvedConflicts,
-              input.operationId
+              initialDropConflicts,
+              input.operationId,
+              false,
+              null
             ),
             now
           )
@@ -1057,7 +1284,7 @@ export class CanvasService {
     return this.cacheDropResult(
       input,
       fingerprint,
-      CanvasService.dropResult('drop_conflict', [], 0, input.operationId),
+      CanvasService.dropResult('drop_conflict', [], 0, input.operationId, false, null),
       now
     )
   }

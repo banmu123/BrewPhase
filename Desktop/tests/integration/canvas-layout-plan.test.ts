@@ -465,7 +465,10 @@ describe('Batch 4.1：Undo Token 生命周期恢复与画布隔离', () => {
 
     // 模拟 CanvasLayoutHud 卸载：本地 token 清空，重新挂载只查询 layoutStatus。
     const status = service.getCanvasLayoutStatus(canvasId)
-    expect(Object.keys(status).sort()).toEqual(['canUndo', 'pendingPlan', 'undoToken'])
+    // Batch 5.7.3.2：契约增量 canRedo / redoToken；did 阶段 redoToken 必须为 null
+    expect(Object.keys(status).sort()).toEqual(['canRedo', 'canUndo', 'pendingPlan', 'redoToken', 'undoToken'])
+    expect(status.canRedo).toBe(false)
+    expect(status.redoToken).toBeNull()
     expect(status.canUndo).toBe(true)
     expect(status.undoToken).toBe(applied.undoToken)
     expect(JSON.stringify(status)).not.toContain('expectedWidth')

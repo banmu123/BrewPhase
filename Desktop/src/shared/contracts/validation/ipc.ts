@@ -174,6 +174,7 @@ export const IPC = {
   canvasLayoutApply: 'canvas:layout:apply',
   canvasLayoutCancel: 'canvas:layout:cancel',
   canvasLayoutUndo: 'canvas:layout:undo',
+  canvasLayoutRedo: 'canvas:layout:redo',
   canvasLayoutStatus: 'canvas:layout:status',
   canvasJourneyAdd: 'canvas:journey:add',
   canvasJourneyMove: 'canvas:journey:move',
@@ -487,6 +488,7 @@ export const ipcRequestSchemas = {
   [IPC.canvasLayoutApply]: z.object({ canvasId: z.string().uuid(), planId: z.string().min(1).max(128) }),
   [IPC.canvasLayoutCancel]: z.object({ canvasId: z.string().uuid(), planId: z.string().min(1).max(128) }),
   [IPC.canvasLayoutUndo]: z.object({ canvasId: z.string().uuid(), undoToken: z.string().min(1).max(128) }),
+  [IPC.canvasLayoutRedo]: z.object({ canvasId: z.string().uuid(), redoToken: z.string().min(1).max(128) }),
   [IPC.canvasLayoutStatus]: z.object({ canvasId: z.string().uuid() }),
   [IPC.canvasJourneyAdd]: z.object({ canvasId: z.string().uuid(), journeyId: z.string().uuid() }),
   [IPC.canvasJourneyMove]: z.object({

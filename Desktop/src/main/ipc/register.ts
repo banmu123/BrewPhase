@@ -491,6 +491,9 @@ export function registerIpc(params: {
   handle(IPC.canvasLayoutUndo, (input) =>
     services.canvas.undoCanvasLayout(input as { canvasId: string; undoToken: string })
   )
+  handle(IPC.canvasLayoutRedo, (input) =>
+    services.canvas.redoCanvasOperation(input as Parameters<CanvasService['redoCanvasOperation']>[0])
+  )
 
   handle(IPC.canvasJourneys, (input) =>
     services.canvas.journeysForCanvas((input as { canvasId: string }).canvasId)
