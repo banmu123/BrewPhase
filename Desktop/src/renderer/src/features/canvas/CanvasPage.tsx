@@ -275,6 +275,12 @@ export function CanvasPage() {
   } | null>(null)
   const [focusMode, setFocusMode] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('idle')
+  /** Batch 5.7.3.3：Drop 等写操作完成后自增，通知 HUD 重新查询 Main 权威历史状态。 */
+  const [historyTick, setHistoryTick] = useState(0)
+  /** Batch 5.7.3.3：Record 节点拖拽进行中——期间禁用 Undo / Redo（按钮与快捷键）。 */
+  const [nodeDragActive, setNodeDragActive] = useState(false)
+  /** Batch 5.7.3.3 Final Gate：Journey Group / Event 拖动进行中（HUD 禁用来源）。 */
+  const [journeyDragActive, setJourneyDragActive] = useState(false)
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [draft, setDraft] = useState<CanvasStroke | null>(null)
   /** 播放状态全局唯一：对标 iOS playingNodeID。 */
@@ -324,6 +330,14 @@ export function CanvasPage() {
   const [pickerError, setPickerError] = useState<string | null>(null)
 
   const active = canvases.find((canvas) => canvas.id === activeId) ?? null
+
+  // 画布切换时重置拖拽态，避免上一画布中断的拖拽残留禁用新画布的历史操作。
+  useEffect(() => {
+    setNodeDragActive(false)
+    // Journey 活动拖动只作用于当前画布：切换即失去归属，旧拖动不得禁用新画布历史操作。
+    journeyDragKeys.current.clear()
+    setJourneyDragActive(false)
+  }, [activeId])
   /**
    * 画布容器元素用**回调 ref** 存进 state：Gallery / Workspace 两级视图下，
    * wrap 元素在首次渲染（Gallery 分支）时还不存在——普通 ref + `[]` 依赖的
@@ -388,6 +402,12 @@ export function CanvasPage() {
   /** Batch 5.4：Journey 实体级取消 / 序列 / 提交队列（按 LiveDragKey 隔离）。 */
   const journeyGuard = useRef(new JourneyDragGuard())
   const journeyDragNodes = useRef(new Map<LiveDragKey, KonvaNode>())
+  /**
+   * Batch 5.7.3.3 Final Gate：按 LiveDragKey 记录进行中的 Journey 拖动（同步 ref，
+   * 事件入口即时生效）。Group 与 Event 的拖动生命周期互不假设不会交错——每次
+   * dragstart 添加、对应 dragend / cancel 只移除自己的 key，不误清其他活动拖动。
+   */
+  const journeyDragKeys = useRef(new Set<LiveDragKey>())
   /** 已确认的持久化 CAS 基线，只由 loadContent 与成功 IPC 返回值维护，绝不混用乐观状态。 */
   const journeyConfirmed = useRef(new Map<LiveDragKey, JourneyPlacementCasBaseline>())
   const activeIdRef = useRef<string | null>(null)
@@ -428,6 +448,17 @@ export function CanvasPage() {
     }
   }, [snapGuides])
 
+  /** Journey 拖动活动 key 的同步登记/释放（HUD 禁用状态由 journeyDragActive 投影）。 */
+  const beginJourneyDrag = useCallback((key: LiveDragKey) => {
+    if (journeyDragKeys.current.has(key)) return
+    journeyDragKeys.current.add(key)
+    setJourneyDragActive(true)
+  }, [])
+  const endJourneyDrag = useCallback((key: LiveDragKey) => {
+    if (!journeyDragKeys.current.delete(key)) return
+    setJourneyDragActive(journeyDragKeys.current.size > 0)
+  }, [])
+
   /**
    * 统一取消入口：抑制 stopDrag() 引发的 dragend → 停 Konva 拖动 → 清对应 LiveDrag key。
    * 只清指定实体（Escape/blur 等取消所有当前拖动实体），不误伤无关节点。
@@ -446,6 +477,13 @@ export function CanvasPage() {
       }
       liveDrag.clear(key)
     }
+    // 被取消的拖动同样结束其活动态：指定目标只移除该 key，取消全部则整组清空。
+    if (target) {
+      for (const key of keys) journeyDragKeys.current.delete(key)
+    } else {
+      journeyDragKeys.current.clear()
+    }
+    setJourneyDragActive(journeyDragKeys.current.size > 0)
   }, [])
   /**
    * Canvas Activity（Phase 1）：MCP 写操作的事件流（新→旧保序，上限 50）。
@@ -1646,6 +1684,7 @@ export function CanvasPage() {
                     }}
                     onDragStart={(x, y, konvaNode) => {
                       activeDrags.current.add(node.id)
+                      setNodeDragActive(true)
                       nodeDragNodes.current.set(node.id, konvaNode)
                       // Batch 5.6 / 5.6.1：开始拖动时固定画布归属与本次候选快照（排除自身、按 ID 排序），
                       // 预览与 dragend 提交共用同一份，避免中途 state / 画布变化导致结果漂移。
@@ -1696,6 +1735,7 @@ export function CanvasPage() {
                       applySnapGuides(snapped.guides)
                     }}
                     onMoved={async (positionX, positionY) => {
+                      setNodeDragActive(false)
                       const session =
                         snapSession.current && snapSession.current.nodeId === node.id
                           ? snapSession.current
@@ -1782,6 +1822,8 @@ export function CanvasPage() {
                           })
                         )
                         if (!isStillCurrent()) return
+                        // Batch 5.7.3.3：任何 Drop 结局（成功 / 无变化 / 冲突）后同步 Main 历史状态。
+                        setHistoryTick((tick) => tick + 1)
                         if (
                           result.status === 'stale_drop' ||
                           result.status === 'node_missing' ||
@@ -1818,7 +1860,10 @@ export function CanvasPage() {
                       } catch {
                         // 失败回滚（数据库是事实来源）：整组受保护的权威回读，
                         // 只认同画布、同 loadSeq、同 dragend 序号且未开始下一次拖拽的结果。
-                        if (isStillCurrent()) void loadContent(dropCanvasId, true)
+                        if (isStillCurrent()) {
+                          setHistoryTick((tick) => tick + 1)
+                          void loadContent(dropCanvasId, true)
+                        }
                       }
                     }}
                     onLiveResize={(width, height) => {
@@ -1899,6 +1944,7 @@ export function CanvasPage() {
                     draggable={tool === 'select'}
                     onGroupDragStart={(x, y, node) => {
                       const key = canvasLiveDragKey.journey(journey.placement.journey_id)
+                      beginJourneyDrag(key)
                       journeyGuard.current.beginDrag(key)
                       if (node && typeof (node as KonvaNode).stopDrag === 'function') {
                         journeyDragNodes.current.set(key, node as KonvaNode)
@@ -1910,6 +1956,7 @@ export function CanvasPage() {
                     }}
                     onEventDragStart={(eventId, x, y, node) => {
                       const key = canvasLiveDragKey.journeyEvent(eventId)
+                      beginJourneyDrag(key)
                       journeyGuard.current.beginDrag(key)
                       if (node && typeof (node as KonvaNode).stopDrag === 'function') {
                         journeyDragNodes.current.set(key, node as KonvaNode)
@@ -1944,6 +1991,8 @@ export function CanvasPage() {
                     }}
                     onGroupMoved={(positionX, positionY) => {
                       const key = canvasLiveDragKey.journey(journey.placement.journey_id)
+                      // 无论被抑制与否，这次 Group 拖动都已结束：先释放自己的活动 key。
+                      endJourneyDrag(key)
                       // cancelJourneyDrag() 调用 stopDrag() 会同步触发 dragend：此处必须拦截
                       if (journeyGuard.current.consumeSuppressedCommit(key)) return
                       journeyDragNodes.current.delete(key)
@@ -2052,6 +2101,8 @@ export function CanvasPage() {
                     }}
                     onEventMoved={(eventId, positionX, positionY) => {
                       const key = canvasLiveDragKey.journeyEvent(eventId)
+                      // 无论被抑制与否，这次 Event 拖动都已结束：先释放自己的活动 key。
+                      endJourneyDrag(key)
                       if (journeyGuard.current.consumeSuppressedCommit(key)) return
                       journeyDragNodes.current.delete(key)
                       const canvasId = activeId!
@@ -2245,7 +2296,17 @@ export function CanvasPage() {
               <CanvasLayoutHud
                 canvasId={active.id}
                 nodes={nodes}
-                disabled={Boolean(playingNodeId || linkDrag || editingNoteId || saveState === 'saving')}
+                historyTick={historyTick}
+                disabled={Boolean(
+                  playingNodeId ||
+                    linkDrag ||
+                    editingNoteId ||
+                    saveState === 'saving' ||
+                    nodeDragActive ||
+                    journeyDragActive ||
+                    dialog ||
+                    switcherOpen
+                )}
                 onRefresh={() => void loadContent(active.id, true)}
                 onTransition={runArrangeTransition}
               />

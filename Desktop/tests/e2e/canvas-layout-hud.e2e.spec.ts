@@ -127,8 +127,8 @@ test('HUD 预览 / 取消 / 确认 / 撤销 / 解除固定与状态反馈', asyn
     expect(afterArrange[MOVABLE_B].is_position_manual).toBe(0)
 
     // 3) 会话内撤销：恢复到整理前坐标。
-    await page.locator('.canvas-layout-toast').getByRole('button', { name: '撤销上次整理' }).click()
-    await expect(page.locator('.canvas-layout-toast')).toContainText('已撤销上次自动整理')
+    await page.locator('.canvas-layout-toast').getByRole('button', { name: '撤销上一步' }).click()
+    await expect(page.locator('.canvas-layout-toast')).toContainText('已撤销上一步操作')
     expect(rows(fixture.dbPath)).toEqual(initial)
 
     // 4) 恢复自动布局：显式勾选解除固定后才清除 pinned manual，且可撤销。
@@ -150,8 +150,8 @@ test('HUD 预览 / 取消 / 确认 / 撤销 / 解除固定与状态反馈', asyn
     await expect(page.locator('.canvas-layout-toast')).toContainText('解除固定 1 个')
     expect(rows(fixture.dbPath)[PINNED_ID].is_position_manual).toBe(0)
 
-    await page.locator('.canvas-layout-toast').getByRole('button', { name: '撤销上次整理' }).click()
-    await expect(page.locator('.canvas-layout-toast')).toContainText('已撤销上次自动整理')
+    await page.locator('.canvas-layout-toast').getByRole('button', { name: '撤销上一步' }).click()
+    await expect(page.locator('.canvas-layout-toast')).toContainText('已撤销上一步操作')
     expect(rows(fixture.dbPath)).toEqual(initial)
   } finally {
     await app.close()
@@ -188,7 +188,7 @@ test('HUD 卸载重挂载恢复 Undo Token、无变化计划保留撤销、取�
     await expect(page.locator('.canvas-hud')).toBeVisible()
     await openLayoutMenu(page)
     await expect(
-      page.locator('.canvas-hud__menu').getByRole('menuitem', { name: '撤销上次整理' })
+      page.locator('.canvas-hud__menu').getByRole('menuitem', { name: '撤销上一步' })
     ).toBeVisible()
 
     // 3) 执行无变化计划：之前的有效 Undo 必须保留。
@@ -199,8 +199,8 @@ test('HUD 卸载重挂载恢复 Undo Token、无变化计划保留撤销、取�
     expect(rows(fixture.dbPath)).toEqual(afterArrange)
 
     await openLayoutMenu(page)
-    await page.locator('.canvas-hud__menu').getByRole('menuitem', { name: '撤销上次整理' }).click()
-    await expect(page.locator('.canvas-layout-toast')).toContainText('已撤销上次自动整理')
+    await page.locator('.canvas-hud__menu').getByRole('menuitem', { name: '撤销上一步' }).click()
+    await expect(page.locator('.canvas-layout-toast')).toContainText('已撤销上一步操作')
     expect(rows(fixture.dbPath)).toEqual(initial)
 
     // 4) 通过真实 IPC 取消待确认计划，旧 planId 立即无法提交且零数据库写入。

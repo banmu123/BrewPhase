@@ -306,6 +306,24 @@ export function FitIcon({ size = 20 }: IconProps) {
 }
 
 /** 画布自动整理：紧凑的 2×2 对齐网格 */
+export function UndoIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M7.5 5.5 4.5 8.5l3 3" />
+      <path d="M4.5 8.5h6.2a4 4 0 0 1 0 8H8" />
+    </svg>
+  )
+}
+
+export function RedoIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M12.5 5.5l3 3-3 3" />
+      <path d="M15.5 8.5H9.3a4 4 0 0 0 0 8H12" />
+    </svg>
+  )
+}
+
 export function LayoutIcon({ size = 20 }: IconProps) {
   return (
     <svg {...base(size)}>

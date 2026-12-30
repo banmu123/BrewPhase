@@ -2038,6 +2038,23 @@ textarea {
 .canvas-hud__layout {
   position: relative;
   display: inline-flex;
+  align-items: center;
+}
+
+/* Phase 3 Batch 5.7.3.3：统一 Undo / Redo 历史按钮（同一胶囊内，图标按钮语言）。 */
+.canvas-hud__history {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+}
+
+.canvas-hud__icon:disabled,
+.canvas-hud__action:disabled {
+  opacity: 0.35;
+  cursor: default;
+  background: transparent;
+  color: var(--ink-soft);
 }
 
 .canvas-hud__menu {
