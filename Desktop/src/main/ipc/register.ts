@@ -536,6 +536,14 @@ export function registerIpc(params: {
     services.canvas.removeJourneyFromCanvas(value)
     return null
   })
+  handle(IPC.canvasJourneyEventUnpin, (input) =>
+    services.canvas.unpinJourneyEventOnCanvas(
+      input as Parameters<CanvasService['unpinJourneyEventOnCanvas']>[0]
+    )
+  )
+  handle(IPC.canvasJourneyUnpin, (input) =>
+    services.canvas.unpinJourneyOnCanvas(input as Parameters<CanvasService['unpinJourneyOnCanvas']>[0])
+  )
 
   // MARK: - 设备同步
 

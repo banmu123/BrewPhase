@@ -9,6 +9,7 @@ import {
   canvasNoteSchema,
   canvasStrokeSchema
 } from '../entities/canvas'
+import { canvasJourneyEventUnpinSchema, canvasJourneyUnpinSchema } from '../entities/agent-journey'
 import { mcpClientCreateInputSchema, mcpScopeSchema } from '../mcp'
 import { aiAskInputSchema, aiProviderSchema } from '../ai-chat'
 import { roundtableAIAskInputSchema, roundtableAIDescribeInputSchema } from '../roundtable-ai'
@@ -181,6 +182,9 @@ export const IPC = {
   canvasJourneyEventMove: 'canvas:journey:event:move',
   canvasJourneyCollapse: 'canvas:journey:collapse',
   canvasJourneyRemove: 'canvas:journey:remove',
+  /** Phase 3 Batch 6.2：解除固定（只改 is_position_manual，不动坐标）。 */
+  canvasJourneyEventUnpin: 'canvas:journey:event:unpin',
+  canvasJourneyUnpin: 'canvas:journey:unpin',
 
   // 内置浏览器：Chrome 书签导入。入参只有 Profile 目录名，
   // 从不接受文件路径——路径解析全部留在主进程。
@@ -516,6 +520,8 @@ export const ipcRequestSchemas = {
     collapsed: z.boolean()
   }),
   [IPC.canvasJourneyRemove]: z.object({ canvasId: z.string().uuid(), journeyId: z.string().uuid() }),
+  [IPC.canvasJourneyEventUnpin]: canvasJourneyEventUnpinSchema,
+  [IPC.canvasJourneyUnpin]: canvasJourneyUnpinSchema,
 
   // 内置浏览器 · Chrome 书签导入
   [IPC.browserChromeDetect]: z.void(),

@@ -598,6 +598,111 @@ export type CanvasJourneyMoveResult = {
 }
 
 /**
+ * Batch 6.2：Journey Manual Unpin 输入契约。
+ *
+ * Renderer 只能提交身份（canvasId / journeyId / eventId）与**可选**的界面基线
+ * `expected`（坐标 + updated_at）；不能提交目标 manual、目标坐标，也不能自带
+ * Repository before/after 快照——全部 `.strict()`，多一个字段（manual /
+ * isPositionManual / targetX / positionX ...）直接整条拒绝。
+ *
+ * `expected` 省略时 Service 仍以**当前数据库权威快照**调用 Repository CAS；
+ * 提供时先对照权威快照校验，不一致返回 `STALE_RECORD`（与既有 Journey 拖动
+ * 的可选 CAS 基线语义一致）。
+ */
+export const canvasJourneyUnpinExpectedSchema = z
+  .object({
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+    updatedAt: z.number().int().nonnegative()
+  })
+  .strict()
+export type CanvasJourneyUnpinExpected = z.infer<typeof canvasJourneyUnpinExpectedSchema>
+
+export const canvasJourneyUnpinExpectedEventSchema = z
+  .object({
+    eventId: z.string().uuid(),
+    positionX: z.number().finite(),
+    positionY: z.number().finite(),
+    updatedAt: z.number().int().nonnegative()
+  })
+  .strict()
+export type CanvasJourneyUnpinExpectedEvent = z.infer<typeof canvasJourneyUnpinExpectedEventSchema>
+
+export const canvasJourneyUnpinExpectedGroupSchema = z
+  .object({
+    group: canvasJourneyUnpinExpectedSchema,
+    events: z
+      .array(canvasJourneyUnpinExpectedEventSchema)
+      .refine((items) => new Set(items.map((item) => item.eventId)).size === items.length, {
+        message: 'expected events contain duplicate eventId'
+      })
+  })
+  .strict()
+export type CanvasJourneyUnpinExpectedGroup = z.infer<typeof canvasJourneyUnpinExpectedGroupSchema>
+
+export const canvasJourneyEventUnpinSchema = z
+  .object({
+    canvasId: z.string().uuid(),
+    journeyId: z.string().uuid(),
+    eventId: z.string().uuid(),
+    expected: canvasJourneyUnpinExpectedSchema.optional()
+  })
+  .strict()
+export type CanvasJourneyEventUnpinInput = z.infer<typeof canvasJourneyEventUnpinSchema>
+
+export const canvasJourneyUnpinSchema = z
+  .object({
+    canvasId: z.string().uuid(),
+    journeyId: z.string().uuid(),
+    expected: canvasJourneyUnpinExpectedGroupSchema.optional()
+  })
+  .strict()
+export type CanvasJourneyUnpinInput = z.infer<typeof canvasJourneyUnpinSchema>
+
+/**
+ * 单行 Unpin 的完整权威前后快照（Batch 6.2）。
+ * `kind` 区分分组行与事件行；`before/after` 保留该行独立的 manual / updatedAt，
+ * `changed === false` 表示该行零写入（前后完全同值）。可直接作为 Batch 6.3
+ * `journeyEntries` 的初始数据。
+ */
+export type CanvasJourneyUnpinRowSnapshot = {
+  kind: 'group' | 'event'
+  eventId: string | null
+  before: CanvasJourneyPlacement
+  after: CanvasJourneyPlacement
+  changed: boolean
+}
+
+/** 单 Event Unpin 权威结果（Batch 6.2）。 */
+export type CanvasJourneyEventUnpinResult = {
+  kind: 'event'
+  canvasId: string
+  journeyId: string
+  eventId: string
+  changed: boolean
+  /** 目标 Event 行的完整前后快照（`kind === 'event'`）。 */
+  snapshot: CanvasJourneyUnpinRowSnapshot
+  /** 当前 Group 行权威快照（单 Event Unpin 不改 Group）。 */
+  group: CanvasJourneyPlacement
+  /** 由同一份操作后权威快照计算的组级自动移动资格。 */
+  groupAutoMovable: boolean
+}
+
+/** 整组 Journey Unpin 权威结果（Batch 6.2）。 */
+export type CanvasJourneyGroupUnpinResult = {
+  kind: 'group'
+  canvasId: string
+  journeyId: string
+  changed: boolean
+  /** 分组行快照（`kind === 'group'`）。 */
+  group: CanvasJourneyUnpinRowSnapshot
+  /** 全部 Event 行快照（`kind === 'event'`，按 event_id 稳定升序；含未变化行）。 */
+  events: CanvasJourneyUnpinRowSnapshot[]
+  /** 由同一份操作后权威快照计算的组级自动移动资格。 */
+  groupAutoMovable: boolean
+}
+
+/**
  * 观察确定性（引擎 `GitFileDiff.observation` 的持久化值域，P5.1 起为共享
  * 严格类型）：`changed` = 工作区净变化已确定；`unavailable` = 无法判定；
  * `null` 仅表示 **Migration 18 之前的历史行**（没有该记录，绝不回填）。

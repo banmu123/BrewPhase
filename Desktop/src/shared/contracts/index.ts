@@ -69,8 +69,12 @@ import type {
 import type { CanvasActivityEvent } from './entities/canvas-activity'
 import type {
   CanvasJourney,
+  CanvasJourneyEventUnpinInput,
+  CanvasJourneyEventUnpinResult,
+  CanvasJourneyGroupUnpinResult,
   CanvasJourneyPlacement,
   CanvasJourneyMoveResult,
+  CanvasJourneyUnpinInput,
   JourneyArtifact,
   JourneyCard,
   JourneyDetail,
@@ -388,6 +392,16 @@ export interface RendererApi {
     collapseJourney: (canvasId: string, journeyId: string, collapsed: boolean) => Promise<void>
     /** 从画布移除：只删摆位，Journey 与事件、笔记、关系全部保留。 */
     removeJourney: (canvasId: string, journeyId: string) => Promise<void>
+    /**
+     * Batch 6.2：解除单个 Event 的固定（只改该行 manual，不提交目标坐标 / manual）。
+     * 已解除固定时幂等返回 `changed:false`；界面基线过期或并发变更返回 STALE_RECORD。
+     */
+    unpinJourneyEvent: (input: CanvasJourneyEventUnpinInput) => Promise<CanvasJourneyEventUnpinResult>
+    /**
+     * Batch 6.2：解除整组 Journey 固定（分组行 + 全部事件行统一 manual=0）。
+     * 完整成员集合与逐行 CAS 由 Main 事务复核；已全部解除时幂等返回 `changed:false`。
+     */
+    unpinJourney: (input: CanvasJourneyUnpinInput) => Promise<CanvasJourneyGroupUnpinResult>
     /**
      * Canvas Activity（Phase 1）：Main 内存缓存的最近 MCP 操作事件（新→旧）。
      * 页面打开时补拉，避免错过页面未打开期间的操作；只读、不落库。

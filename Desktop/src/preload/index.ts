@@ -285,6 +285,8 @@ const api: RendererApi = {
       invoke(IPC.canvasJourneyCollapse, { canvasId, journeyId, collapsed }),
     removeJourney: (canvasId, journeyId) =>
       invoke(IPC.canvasJourneyRemove, { canvasId, journeyId }),
+    unpinJourneyEvent: (input) => invoke(IPC.canvasJourneyEventUnpin, input),
+    unpinJourney: (input) => invoke(IPC.canvasJourneyUnpin, input),
     /**
      * Canvas Activity（Phase 1）：MCP 写操作的事实事件。推送载荷在 preload
      * 过一次 zod（入站契约校验），无效载荷直接丢弃、不进 Renderer 状态。

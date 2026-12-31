@@ -1,6 +1,11 @@
 import { and, eq } from 'drizzle-orm'
 import type {
   Canvas,
+  CanvasJourneyEventUnpinInput,
+  CanvasJourneyEventUnpinResult,
+  CanvasJourneyGroupUnpinResult,
+  CanvasJourneyUnpinInput,
+  CanvasJourneyUnpinRowSnapshot,
   CanvasNode,
   CanvasNodeDropApplied,
   CanvasNodeDropInput,
@@ -67,15 +72,20 @@ import {
 import { canonicalPair, linkNodes, listEdges, unlinkNodes } from '../../database/repositories/canvas-edge'
 import {
   getGroupPlacement,
+  isJourneyGroupAutoMovable,
   listPlacements,
   moveJourneyEvent,
   moveJourneyGroupWithEvents,
   placeJourney,
   readJourneyGeometryBundle,
+  readPlacementBundle,
   removeJourneyFromCanvas as removeJourneyFromCanvasRow,
   setJourneyCollapsed,
+  unpinJourney,
+  unpinJourneyEvent,
   type JourneyPlacement,
-  type JourneyPlacementCas
+  type JourneyPlacementCas,
+  type JourneyPlacementExpected
 } from '../../database/repositories/canvas-journey'
 import {
   selectEdges,
@@ -1553,6 +1563,201 @@ export class CanvasService {
     return result
   }
 
+  /**
+   * Batch 6.2：解除单个 Event 的固定（只把该行 `is_position_manual` 由 1 置 0）。
+   *
+   * 安全边界：
+   * - Canvas 存在性先校验；目标 Event 必须在目标 Canvas + Journey 的权威摆位里，
+   *   否则 NOT_FOUND（跨 Canvas / 跨 Journey / 已删除都走这里）。
+   * - `expected`（可选）只用于对照**当前权威快照**做 stale 校验，不进入写入目标；
+   *   Repository 的 expected 永远由 Service 从数据库实际值构建，`manual` 固定为
+   *   数据库实际值 `true`，绝不接收 Renderer 提交的 manual / 目标坐标。
+   * - 当前已未固定 → 幂等成功 `changed:false`，零写库、零通知。
+   * - 成功后只在真实变化时 `emit('canvas')`（发生在 Repository 事务提交之后）；
+   *   不写 change_log、不 touch Canvas。
+   */
+  unpinJourneyEventOnCanvas(input: CanvasJourneyEventUnpinInput): CanvasJourneyEventUnpinResult {
+    requireCanvas(this.db, input.canvasId)
+    const bundle = readPlacementBundle(this.db, input.canvasId, input.journeyId)
+    if (!bundle.group) {
+      throw new ApplicationError(
+        'NOT_FOUND',
+        `journey ${input.journeyId} is not on canvas ${input.canvasId}`
+      )
+    }
+    const events = [...bundle.events].sort((left, right) =>
+      compareJourneyEventId(left.eventId!, right.eventId!)
+    )
+    const target = events.find((row) => row.eventId === input.eventId)
+    if (!target) {
+      throw new ApplicationError(
+        'NOT_FOUND',
+        `event ${input.eventId} has no placement on journey ${input.journeyId} in canvas ${input.canvasId}`
+      )
+    }
+    if (input.expected) {
+      assertExpectedPlacement(target, input.expected, `journey event ${input.eventId}`)
+    }
+    if (!target.isPositionManual) {
+      return {
+        kind: 'event',
+        canvasId: input.canvasId,
+        journeyId: input.journeyId,
+        eventId: input.eventId,
+        changed: false,
+        snapshot: rowSnapshot('event', input.eventId, target, target, false),
+        group: placementDto(bundle.group),
+        groupAutoMovable: isJourneyGroupAutoMovable(bundle.group, events)
+      }
+    }
+
+    // 时间源在读取与写入之间求值一次；保留该调用点便于测试注入并发变更。
+    const now = this.now()
+    let result: ReturnType<typeof unpinJourneyEvent>
+    try {
+      result = unpinJourneyEvent(this.db, {
+        canvasId: input.canvasId,
+        journeyId: input.journeyId,
+        eventId: input.eventId,
+        ...expectedOfPlacement(target),
+        now
+      })
+    } catch (cause) {
+      throw mapJourneyPlacementError(cause)
+    }
+    if (!result) {
+      // 读取后目标行被删除：Repository 零写入返回 null → NOT_FOUND。
+      throw new ApplicationError(
+        'NOT_FOUND',
+        `event ${input.eventId} has no placement on journey ${input.journeyId} in canvas ${input.canvasId}`
+      )
+    }
+    if (result.changed) this.events.emit('canvas')
+    const postEvents = events.map((row) =>
+      row.eventId === input.eventId ? result.after : row
+    )
+    return {
+      kind: 'event',
+      canvasId: input.canvasId,
+      journeyId: input.journeyId,
+      eventId: input.eventId,
+      changed: result.changed,
+      snapshot: rowSnapshot('event', input.eventId, result.before, result.after, result.changed),
+      group: placementDto(bundle.group),
+      groupAutoMovable: isJourneyGroupAutoMovable(bundle.group, postEvents)
+    }
+  }
+
+  /**
+   * Batch 6.2：解除整组 Journey 固定（分组行 + 全部 Event 行统一 `manual=0`）。
+   *
+   * 安全边界：
+   * - 完整成员集合、逐行坐标 / updated_at / manual 快照全部由 Service 从数据库
+   *   权威读取后交给 Repository 单事务 `unpinJourney` 复核；**绝不**拆成多个
+   *   单 Event 调用。任何成员新增 / 删除 / 转移或行快照变化 → 整组拒绝 STALE_RECORD。
+   * - Group 与全部 Event 都已未固定 → 幂等成功 `changed:false`，零写库、零通知。
+   * - 成功后只在真实变化时 `emit('canvas')`；不写 change_log、不 touch Canvas。
+   */
+  unpinJourneyOnCanvas(input: CanvasJourneyUnpinInput): CanvasJourneyGroupUnpinResult {
+    requireCanvas(this.db, input.canvasId)
+    const bundle = readPlacementBundle(this.db, input.canvasId, input.journeyId)
+    if (!bundle.group) {
+      throw new ApplicationError(
+        'NOT_FOUND',
+        `journey ${input.journeyId} is not on canvas ${input.canvasId}`
+      )
+    }
+    const group = bundle.group
+    const events = [...bundle.events].sort((left, right) =>
+      compareJourneyEventId(left.eventId!, right.eventId!)
+    )
+    if (input.expected) {
+      assertExpectedPlacement(group, input.expected.group, `journey group ${input.journeyId}`)
+      const expectedById = new Map(input.expected.events.map((row) => [row.eventId, row]))
+      if (
+        input.expected.events.length !== events.length ||
+        expectedById.size !== events.length ||
+        events.some((row) => !expectedById.has(row.eventId!))
+      ) {
+        throw new ApplicationError(
+          'STALE_RECORD',
+          'STALE_RECORD: journey placement member set changed since expected snapshot'
+        )
+      }
+      for (const row of events) {
+        assertExpectedPlacement(
+          row,
+          expectedById.get(row.eventId!)!,
+          `journey event ${row.eventId}`
+        )
+      }
+    }
+    const anyPinned = group.isPositionManual || events.some((row) => row.isPositionManual)
+    if (!anyPinned) {
+      return {
+        kind: 'group',
+        canvasId: input.canvasId,
+        journeyId: input.journeyId,
+        changed: false,
+        group: rowSnapshot('group', null, group, group, false),
+        events: events.map((row) =>
+          rowSnapshot('event', row.eventId!, row, row, false)
+        ),
+        groupAutoMovable: isJourneyGroupAutoMovable(group, events)
+      }
+    }
+
+    const now = this.now()
+    let result: ReturnType<typeof unpinJourney>
+    try {
+      result = unpinJourney(this.db, {
+        canvasId: input.canvasId,
+        journeyId: input.journeyId,
+        now,
+        expectedGroup: expectedOfPlacement(group),
+        expectedEvents: events.map((row) => ({
+          eventId: row.eventId!,
+          ...expectedOfPlacement(row)
+        }))
+      })
+    } catch (cause) {
+      throw mapJourneyPlacementError(cause)
+    }
+    if (!result) {
+      throw new ApplicationError(
+        'NOT_FOUND',
+        `journey ${input.journeyId} is not on canvas ${input.canvasId}`
+      )
+    }
+    if (result.changed) this.events.emit('canvas')
+    return {
+      kind: 'group',
+      canvasId: input.canvasId,
+      journeyId: input.journeyId,
+      changed: result.changed,
+      group: rowSnapshot(
+        'group',
+        null,
+        result.group.before,
+        result.group.after,
+        result.group.changed
+      ),
+      events: result.events.map((entry) =>
+        rowSnapshot(
+          'event',
+          entry.before.eventId!,
+          entry.before,
+          entry.after,
+          entry.changed
+        )
+      ),
+      groupAutoMovable: isJourneyGroupAutoMovable(
+        result.group.after,
+        result.events.map((entry) => entry.after)
+      )
+    }
+  }
+
   getNodeForMcp(nodeId: string) {
     const node = this.db.select().from(canvasNodes).where(eq(canvasNodes.id, nodeId)).get()
     if (!node) throw new ApplicationError('NOT_FOUND', `canvas node ${nodeId} not found`)
@@ -1699,6 +1904,56 @@ function mapJourneyPlacementError(cause: unknown): unknown {
     return new ApplicationError('STALE_RECORD', cause.message)
   }
   return cause
+}
+
+/** 稳定 eventId 排序（UTF-16 码元序，与 Repository 返回顺序口径一致）。 */
+function compareJourneyEventId(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+/** 从数据库权威摆位构建 Repository expected 快照（manual 永远来自实际值）。 */
+function expectedOfPlacement(placement: JourneyPlacement): JourneyPlacementExpected {
+  return {
+    expectedPositionX: placement.positionX,
+    expectedPositionY: placement.positionY,
+    expectedUpdatedAt: placement.updatedAt,
+    expectedIsPositionManual: placement.isPositionManual
+  }
+}
+
+/** 校验 Renderer 可选 expected（只比对坐标与 updated_at；不接收 manual / 目标坐标）。 */
+function assertExpectedPlacement(
+  placement: JourneyPlacement,
+  expected: { positionX: number; positionY: number; updatedAt: number },
+  label: string
+): void {
+  if (
+    placement.positionX !== expected.positionX ||
+    placement.positionY !== expected.positionY ||
+    placement.updatedAt !== expected.updatedAt
+  ) {
+    throw new ApplicationError(
+      'STALE_RECORD',
+      `STALE_RECORD: ${label} placement changed since expected snapshot`
+    )
+  }
+}
+
+/** 单行 Unpin 权威前后快照（DTO 化）；before/after 各自独立对象。 */
+function rowSnapshot(
+  kind: 'group' | 'event',
+  eventId: string | null,
+  before: JourneyPlacement,
+  after: JourneyPlacement,
+  changed: boolean
+): CanvasJourneyUnpinRowSnapshot {
+  return {
+    kind,
+    eventId,
+    before: placementDto(before),
+    after: placementDto(after),
+    changed
+  }
 }
 
 function assertFinitePosition(positionX: number, positionY: number): void {
