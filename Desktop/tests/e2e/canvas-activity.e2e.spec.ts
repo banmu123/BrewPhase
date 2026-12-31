@@ -13,6 +13,8 @@ import {
   pointOnQuadratic,
   type CanvasEdgeNodeBox
 } from '../../src/shared/domain/canvas-edge-geometry'
+import { arrangeGroupsWithPinned, GROUP_GAP } from '../../src/shared/domain/canvas-arrange'
+import { intersects } from '../../src/shared/domain/placement'
 
 /**
  * Canvas AI Activity & Flow（Phase 1）：从**真实 MCP 工具执行路径**触发
@@ -203,13 +205,58 @@ function curvePoint(fromBox: CanvasEdgeNodeBox, toBox: CanvasEdgeNodeBox, t: num
  * 这是「标签同步强调」的直接视觉证据，且窗口足够大、抗亚像素漂移。
  */
 
-function nodeRows(dbPath: string, canvasId: string): Array<{ id: string; position_x: number; position_y: number }> {
+type ActivityNodeRow = {
+  id: string
+  record_id: string
+  position_x: number
+  position_y: number
+  width: number
+  height: number
+  is_position_manual: number
+}
+
+function nodeRows(dbPath: string, canvasId: string): ActivityNodeRow[] {
   const db = new Database(dbPath, { readonly: true })
   const rows = db
-    .prepare('select id, position_x, position_y from canvas_nodes where canvas_id = ? order by created_at')
-    .all(canvasId) as Array<{ id: string; position_x: number; position_y: number }>
+    .prepare(
+      `select id, record_id, position_x, position_y, width, height, is_position_manual
+       from canvas_nodes where canvas_id = ? order by created_at`
+    )
+    .all(canvasId) as ActivityNodeRow[]
   db.close()
   return rows
+}
+
+function changeLogMaxSeq(dbPath: string): number {
+  const db = new Database(dbPath, { readonly: true })
+  const row = db.prepare('select coalesce(max(seq), 0) as seq from change_log').get() as { seq: number }
+  db.close()
+  return row.seq
+}
+
+function changeLogSince(
+  dbPath: string,
+  seq: number
+): Array<{ entity_type: string; entity_id: string; operation: string }> {
+  const db = new Database(dbPath, { readonly: true })
+  const rows = db
+    .prepare(
+      `select entity_type, entity_id, operation from change_log where seq > ? order by seq`
+    )
+    .all(seq) as Array<{ entity_type: string; entity_id: string; operation: string }>
+  db.close()
+  return rows
+}
+
+/** 画布上的额外静态障碍（便签 / Journey 摆位）：本用例画布应为空，域函数输入与 Main 快照一致。 */
+function staticObstacleCount(dbPath: string, canvasId: string): { notes: number; journeys: number } {
+  const db = new Database(dbPath, { readonly: true })
+  const notes = (db.prepare('select count(*) as c from canvas_notes where canvas_id = ?').get(canvasId) as { c: number }).c
+  const journeys = (
+    db.prepare('select count(*) as c from canvas_journey_placements where canvas_id = ?').get(canvasId) as { c: number }
+  ).c
+  db.close()
+  return { notes, journeys }
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -308,6 +355,17 @@ test('MCP 整理画布：事件 → 面板 → 流动 → 布局 → 持久一�
     await page.mouse.move(center.x - 180, center.y - 120, { steps: 12 })
     await page.mouse.up()
     await page.waitForTimeout(600)
+    // 手动拖动落库后才继续：首个节点成为 Manual Pin（Batch 1/3），其余节点保持未固定。
+    await expect
+      .poll(() => nodeRows(fixture.dbPath, canvasId).find((row) => row.id === nodeIds[0])?.is_position_manual ?? -1)
+      .toBe(1)
+    const draggedNode = nodeRows(fixture.dbPath, canvasId).find((row) => row.id === nodeIds[0])!
+    const initialFirst = rows0.find((row) => row.id === nodeIds[0])!
+    expect(draggedNode.position_x).not.toBe(initialFirst.position_x)
+    expect(draggedNode.position_y).not.toBe(initialFirst.position_y)
+    for (const otherId of [nodeIds[1], nodeIds[2]]) {
+      expect(nodeRows(fixture.dbPath, canvasId).find((row) => row.id === otherId)!.is_position_manual).toBe(0)
+    }
     // 拖动改变了节点坐标：后续几何采样必须用最新真实位置
     byId = new Map(nodeRows(fixture.dbPath, canvasId).map((row) => [row.id, row]))
   }
@@ -396,37 +454,123 @@ test('MCP 整理画布：事件 → 面板 → 流动 → 布局 → 持久一�
   // 面板：2 条「建立关联」
   await expect(page.locator('.activity-panel__item', { hasText: '建立' })).toHaveCount(2, { timeout: 5_000 })
 
-  // 6) MCP 自动布局 → 面板出现「重新排列」，结束后 UI / 数据库一致
+  // 6) MCP 自动布局（默认遵守 pinned 语义）：
+  //    手动拖动过的首个节点是 Manual Pin，默认 Arrange 必须跳过它、保持坐标与 manual=1，
+  //    只用它的真实矩形作为静态障碍；其余未固定节点按原有分组网格规则落位。
   const groups = [{ label: '整理组', record_ids: records.map((record) => record.id) }]
+  const rowsBeforeArrange = nodeRows(fixture.dbPath, canvasId)
+  const pinnedBefore = rowsBeforeArrange.find((row) => row.id === nodeIds[0])!
+  expect(pinnedBefore.is_position_manual).toBe(1)
+  expect(rowsBeforeArrange.filter((row) => row.is_position_manual === 1).map((row) => row.id)).toEqual([
+    nodeIds[0]
+  ])
+  // 本画布无便签 / Journey 静态障碍：域函数输入与 Main `readCanvasArrangeSnapshot().occupied` 等价
+  expect(staticObstacleCount(fixture.dbPath, canvasId)).toEqual({ notes: 0, journeys: 0 })
+
+  // 用同一纯函数预测本轮 Arrange 的合法结果（未固定节点 = nodeIds[1]、nodeIds[2]；pinned 进静态占用）
+  const expectedArrange = arrangeGroupsWithPinned({
+    nodes: rowsBeforeArrange.map((row) => ({
+      id: row.id,
+      recordId: row.record_id,
+      width: row.width,
+      height: row.height,
+      positionX: row.position_x,
+      positionY: row.position_y
+    })),
+    groups: [{ label: '整理组', recordIds: records.map((record) => record.id) }],
+    pinnedIds: rowsBeforeArrange.filter((row) => row.is_position_manual === 1).map((row) => row.id)
+  })
+  expect(expectedArrange.layoutError).toBeNull()
+  expect(expectedArrange.skippedPinnedIds).toEqual([nodeIds[0]])
+  const expectedResults = expectedArrange.results
+  expect(expectedResults.map((item) => item.id)).toEqual([nodeIds[1], nodeIds[2]])
+
+  // 布局规则不变量：发布矩形不侵入被跳过固定节点的矩形、彼此不重叠、同组同行按宽+间距排布
+  const rowsBeforeById = new Map(rowsBeforeArrange.map((row) => [row.id, row]))
+  const expectedRects = expectedResults.map((item) => {
+    const row = rowsBeforeById.get(item.id)!
+    return { id: item.id, x: item.x, y: item.y, width: row.width, height: row.height }
+  })
+  const pinnedRect = {
+    x: pinnedBefore.position_x,
+    y: pinnedBefore.position_y,
+    width: pinnedBefore.width,
+    height: pinnedBefore.height
+  }
+  for (const rect of expectedRects) expect(intersects(rect, pinnedRect)).toBe(false)
+  expect(expectedRects).toHaveLength(2)
+  expect(intersects(expectedRects[0], expectedRects[1])).toBe(false)
+  expect(expectedRects[0].y).toBe(expectedRects[1].y)
+  expect(expectedRects[1].x - expectedRects[0].x).toBe(expectedRects[0].width + GROUP_GAP)
+  const movedExpected = expectedResults.filter((item) => {
+    const before = rowsBeforeById.get(item.id)!
+    return item.x !== before.position_x || item.y !== before.position_y
+  }).length
+  expect(movedExpected).toBeGreaterThan(0)
+
+  const seqBeforeArrange = changeLogMaxSeq(fixture.dbPath)
   const arrangeCall = await client.callTool({
     name: 'arrange_canvas_nodes',
     arguments: { canvas_id: canvasId, groups, idempotency_key: `e2e-arrange-${Date.now()}` }
   })
   expect(arrangeCall.isError).toBeFalsy()
   await expect(page.locator('.activity-panel__item', { hasText: '重新排列' }).first()).toBeVisible({ timeout: 5_000 })
+  await expect(
+    page.locator('.activity-panel__item', { hasText: `已重新排列 ${movedExpected} 个记录节点` }).first()
+  ).toBeVisible({ timeout: 5_000 })
   await page.waitForTimeout(300)
   await shot(page, 'arrange-moving.png')
   await page.waitForTimeout(900)
   await shot(page, 'arrange-done.png')
 
   const rowsFinal = nodeRows(fixture.dbPath, canvasId)
-  const arrangeNodes = (arrangeCall.structuredContent as { nodes: Array<{ node_id: string; position_x: number; position_y: number }> }).nodes
-  expect(arrangeNodes).toHaveLength(3)
-  for (const item of arrangeNodes) {
+  const arrangeData = arrangeCall.structuredContent as {
+    moved: number
+    nodes: Array<{ node_id: string; position_x: number; position_y: number }>
+    skipped_pinned: number
+    unpinned_node_ids: string[]
+  }
+  const arrangeNodes = arrangeData.nodes
+  // 返回结果与实际参与整理的未固定节点一致（2 个）；固定节点不参与、不返回、不进入 moved/unpinned
+  expect(arrangeData.moved).toBe(expectedResults.length)
+  expect(arrangeData.skipped_pinned).toBe(1)
+  expect(arrangeData.unpinned_node_ids).toEqual([])
+  expect(arrangeNodes).toHaveLength(2)
+  expect(arrangeNodes.map((item) => item.node_id)).toEqual([nodeIds[1], nodeIds[2]])
+  expect(arrangeNodes.some((item) => item.node_id === nodeIds[0])).toBe(false)
+  // 返回坐标与纯函数预测一致，并已真实落入 SQLite；被整理节点保持未固定
+  for (const [index, item] of arrangeNodes.entries()) {
+    expect(Math.abs(item.position_x - expectedResults[index].x)).toBeLessThanOrEqual(0.01)
+    expect(Math.abs(item.position_y - expectedResults[index].y)).toBeLessThanOrEqual(0.01)
     const row = rowsFinal.find((candidate) => candidate.id === item.node_id)
     expect(row).toBeDefined()
     expect(Math.abs(row!.position_x - item.position_x)).toBeLessThanOrEqual(0.5)
     expect(Math.abs(row!.position_y - item.position_y)).toBeLessThanOrEqual(0.5)
+    expect(row!.is_position_manual).toBe(0)
   }
+  // 被固定的节点：坐标与 manual=1 保持不动（不因 Arrange 改变）
+  const pinnedFinal = rowsFinal.find((row) => row.id === nodeIds[0])!
+  expect(pinnedFinal.position_x).toBeCloseTo(pinnedBefore.position_x, 3)
+  expect(pinnedFinal.position_y).toBeCloseTo(pinnedBefore.position_y, 3)
+  expect(pinnedFinal.is_position_manual).toBe(1)
+  // change_log 与实际变化一致：仅 2 个被整理节点各一条 update；固定节点无日志
+  const arrangeLogs = changeLogSince(fixture.dbPath, seqBeforeArrange)
+  const arrangeNodeLogs = arrangeLogs.filter((entry) => entry.entity_type === 'canvasNode')
+  expect(arrangeNodeLogs.map((entry) => entry.entity_id).sort()).toEqual(
+    [...arrangeNodes.map((item) => item.node_id)].sort()
+  )
+  expect(arrangeNodeLogs.every((entry) => entry.operation === 'update')).toBe(true)
+  expect(arrangeLogs).toHaveLength(arrangeNodeLogs.length)
 
   // 7) 点击活动条目 → 定位（选中对应节点，不修改数据）
   await page.locator('.activity-panel__item', { hasText: '重新排列' }).first().click()
   await expect(page.locator('.node-panel')).toBeVisible({ timeout: 3_000 })
 
-  // 7) 汇总条：按真实事件计算（3 added · 2 linked · 3 moved）
+  // 7) 汇总条：按真实事件计算（3 added · 2 linked · 实际被整理移动的节点数）
   const summary = await page.locator('.activity-panel__summary').textContent()
   expect(summary ?? '').toContain('3 个记录')
   expect(summary ?? '').toContain('2 条关联')
+  expect(summary ?? '').toContain(`调整 ${movedExpected} 个节点`)
 
   // 8) 重开画布：位置与关系保持一致（持久化正确）
   await page.locator('.canvas-back').click()
@@ -439,7 +583,14 @@ test('MCP 整理画布：事件 → 面板 → 流动 → 布局 → 持久一�
   for (const item of arrangeNodes) {
     const row = rowsReopen.find((candidate) => candidate.id === item.node_id)!
     expect(Math.abs(row.position_x - item.position_x)).toBeLessThanOrEqual(0.5)
+    expect(Math.abs(row.position_y - item.position_y)).toBeLessThanOrEqual(0.5)
+    expect(row.is_position_manual).toBe(0)
   }
+  // 被固定的节点重开后仍保持原位与 manual=1（pinned 语义持久化）
+  const pinnedReopened = rowsReopen.find((candidate) => candidate.id === nodeIds[0])!
+  expect(pinnedReopened.position_x).toBeCloseTo(pinnedBefore.position_x, 3)
+  expect(pinnedReopened.position_y).toBeCloseTo(pinnedBefore.position_y, 3)
+  expect(pinnedReopened.is_position_manual).toBe(1)
   // 边仍在：Renderer 经真实 IPC 读到的 edges 数量与关系类型一致（持久化正确）
   const reopenedEdges = await page.evaluate(async (id) => {
     const edges = await window.brewphase.canvas.edges(id)
