@@ -265,3 +265,93 @@ describe('JourneyDragGuard：实体级序列、提交队列与取消抑制', () 
     await expect(second).resolves.toBe('ok')
   })
 })
+
+describe('Batch 6.1：JourneyPlacementCas 扩展（expectedIsPositionManual）', () => {
+  it('Event CAS：expectedIsPositionManual 不匹配由 SQL WHERE 拒绝；匹配成功；省略保持旧语义', () => {
+    // 当前行 manual=false（种子数据），expected 要求 manual=true → SQL WHERE 不命中 → STALE_RECORD，零写入
+    expect(() =>
+      moveJourneyEvent(handle.db, {
+        canvasId,
+        eventId: eventIds[0],
+        positionX: 460,
+        positionY: 260,
+        now: NOW + 10,
+        manual: true,
+        expected: { ...eventCas, expectedIsPositionManual: true }
+      })
+    ).toThrow(/STALE_RECORD/)
+    expect(
+      listEventPlacements(handle.db, canvasId, journeyId).find(
+        (row) => row.eventId === eventIds[0]
+      )!.positionX
+    ).toBe(BASE.x)
+
+    // expected 与当前一致（manual=false）→ SQL 命中，拖动路径照常把 manual 写为 true
+    const updated = moveJourneyEvent(handle.db, {
+      canvasId,
+      eventId: eventIds[0],
+      positionX: 460,
+      positionY: 260,
+      now: NOW + 10,
+      manual: true,
+      expected: { ...eventCas, expectedIsPositionManual: false }
+    })
+    expect(updated).not.toBeNull()
+    expect(updated!.positionX).toBe(460)
+    expect(updated!.isPositionManual).toBe(true)
+
+    // 省略 expectedIsPositionManual（旧调用方）：SQL 不追加 manual 条件，manual 已为 true 仍可成功
+    const legacy = moveJourneyEvent(handle.db, {
+      canvasId,
+      eventId: eventIds[0],
+      positionX: 470,
+      positionY: 270,
+      now: NOW + 20,
+      manual: true,
+      expected: {
+        expectedPositionX: 460,
+        expectedPositionY: 260,
+        expectedUpdatedAt: NOW + 10
+      }
+    })
+    expect(legacy).not.toBeNull()
+    expect(legacy!.positionX).toBe(470)
+    expect(legacy!.isPositionManual).toBe(true)
+  })
+
+  it('Group CAS：expectedIsPositionManual 不匹配时拒绝且事件行不移动；匹配时照常平移', () => {
+    expect(() =>
+      moveJourneyGroup(handle.db, {
+        canvasId,
+        journeyId,
+        positionX: 510,
+        positionY: 360,
+        now: NOW + 10,
+        manual: true,
+        expected: { ...cas, expectedIsPositionManual: true }
+      })
+    ).toThrow(/STALE_RECORD/)
+    expect(getGroupPlacement(handle.db, canvasId, journeyId)!.positionX).toBe(BASE.x)
+
+    const updated = moveJourneyGroup(handle.db, {
+      canvasId,
+      journeyId,
+      positionX: 510,
+      positionY: 360,
+      now: NOW + 10,
+      manual: true,
+      expected: { ...cas, expectedIsPositionManual: false }
+    })
+    expect(updated).not.toBeNull()
+    expect(updated!.positionX).toBe(510)
+    expect(updated!.isPositionManual).toBe(true)
+    const events = listEventPlacements(handle.db, canvasId, journeyId).sort(
+      (a, b) => a.positionX - b.positionX
+    )
+    expect(events.map((row) => [row.positionX, row.positionY])).toEqual([
+      [510, 360],
+      [850, 360]
+    ])
+    expect(events.every((row) => row.isPositionManual)).toBe(true)
+  })
+})

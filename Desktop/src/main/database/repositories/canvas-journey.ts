@@ -200,11 +200,17 @@ export function placeJourney(
  * - `false`（自动移动）：仅当 `isJourneyGroupAutoMovable` 为真时允许，否则抛错；
  *   所有行的 manual 保持 0。
  */
-/** 旧持久化状态基线：坐标 + updated_at 联合 CAS，绝不单独依赖毫秒时间戳。 */
+/**
+ * 旧持久化状态基线：坐标 + updated_at 联合 CAS，绝不单独依赖毫秒时间戳。
+ *
+ * Batch 6.1 扩展：可选 `expectedIsPositionManual`。提供时 SQL UPDATE 的 WHERE
+ * 原子追加 `is_position_manual = ?`；省略时旧调用方 SQL 语义完全不变。
+ */
 export type JourneyPlacementCas = {
   expectedPositionX: number
   expectedPositionY: number
   expectedUpdatedAt: number
+  expectedIsPositionManual?: boolean
 }
 
 function withCasConditions(
@@ -212,12 +218,16 @@ function withCasConditions(
   expected: JourneyPlacementCas | undefined
 ): SQL[] {
   if (!expected) return conditions
-  return [
+  const next = [
     ...conditions,
     eq(canvasJourneyPlacements.positionX, expected.expectedPositionX),
     eq(canvasJourneyPlacements.positionY, expected.expectedPositionY),
     eq(canvasJourneyPlacements.updatedAt, expected.expectedUpdatedAt)
   ]
+  if (expected.expectedIsPositionManual !== undefined) {
+    next.push(eq(canvasJourneyPlacements.isPositionManual, expected.expectedIsPositionManual))
+  }
+  return next
 }
 
 export type JourneyGroupMoveResult = {
@@ -374,6 +384,290 @@ export function moveJourneyEvent(
       .where(eq(canvasJourneyPlacements.id, row.id))
       .get()
     return updated ? toPlacement(updated) : null
+  })
+}
+
+// ================================================================
+// Batch 6.1：Journey Manual Unpin（纯 Manual 标记操作，不动坐标）
+// ================================================================
+
+/**
+ * 必含 Manual 状态的完整基线快照：Unpin 必须同时用坐标、更新时间与 Manual 状态
+ * 在 SQL WHERE 内做 CAS——只比坐标会被「重新固定 / 解除固定」竞态绕过。
+ */
+export type JourneyPlacementExpected = JourneyPlacementCas & {
+  expectedIsPositionManual: boolean
+}
+
+/** 单 Event Unpin 输入：必须提供目标归属（Canvas + Journey + Event）与行级 CAS 快照。 */
+export type JourneyEventUnpinInput = JourneyPlacementExpected & {
+  canvasId: string
+  journeyId: string
+  eventId: string
+  /** 实际写入时的新 `updated_at`（无变化不写入、不推进）。 */
+  now: number
+}
+
+/** 整组 Unpin 的单个 Event 基线快照。 */
+export type JourneyUnpinExpectedEvent = JourneyPlacementExpected & {
+  eventId: string
+}
+
+/**
+ * 整组 Unpin 输入：分组行快照 + **完整** Event 成员集合快照。
+ * `expectedEvents` 必须与数据库当前该 Journey 在本画布的 Event 行一一对应
+ * （集合比较、顺序无关）；新增/删除/转移任意成员都会整体 STALE 拒绝。
+ */
+export type JourneyUnpinInput = {
+  canvasId: string
+  journeyId: string
+  now: number
+  expectedGroup: JourneyPlacementExpected
+  expectedEvents: readonly JourneyUnpinExpectedEvent[]
+}
+
+/**
+ * 单行 Unpin 前后快照。
+ * `changed === false` 时 `before` 与 `after` 内容完全一致（含 `updatedAt`）——该行零写入。
+ */
+export type JourneyPlacementUnpinSnapshot = {
+  before: JourneyPlacement
+  after: JourneyPlacement
+  /** 本行 `isPositionManual` 是否由 true 实际变为 false。 */
+  changed: boolean
+}
+
+export type JourneyEventUnpinResult = JourneyPlacementUnpinSnapshot
+
+export type JourneyUnpinResult = {
+  /** 任意一行 `isPositionManual` 是否由 true 实际变为 false。 */
+  changed: boolean
+  /** 分组行完整快照。 */
+  group: JourneyPlacementUnpinSnapshot
+  /** 全部 Event 行完整快照（按 `eventId` 稳定升序；未变化的行同样保留原快照）。 */
+  events: JourneyPlacementUnpinSnapshot[]
+}
+
+function compareJourneyEventId(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** 应用层先验：与 SQL CAS 条件同口径；不一致抛 `STALE_RECORD`（Service 会映射为 STALE_RECORD）。 */
+function assertJourneyPlacementSnapshot(
+  placement: JourneyPlacement,
+  expected: JourneyPlacementExpected,
+  label: string
+): void {
+  if (
+    placement.positionX !== expected.expectedPositionX ||
+    placement.positionY !== expected.expectedPositionY ||
+    placement.updatedAt !== expected.expectedUpdatedAt ||
+    placement.isPositionManual !== expected.expectedIsPositionManual
+  ) {
+    throw new Error(`STALE_RECORD: ${label} placement state changed`)
+  }
+}
+
+/**
+ * 把一行已固定的摆位解除固定：只改 `is_position_manual` 与 `updated_at`，坐标、
+ * 尺寸、折叠与其他布局字段不动。
+ *
+ * UPDATE 的 WHERE 必须带完整 CAS（含 `is_position_manual = ?`）——不允许因为
+ * 应用层已比较过 Manual 就省略 SQL 条件。`changes !== 1` 视为 stale 抛错。
+ */
+function applyJourneyUnpin(
+  scoped: Db,
+  before: JourneyPlacement,
+  expected: JourneyPlacementExpected,
+  scope: { canvasId: string; journeyId: string; now: number }
+): JourneyPlacement {
+  const result = scoped
+    .update(canvasJourneyPlacements)
+    .set({ isPositionManual: false, updatedAt: scope.now })
+    .where(
+      and(
+        ...withCasConditions(
+          [
+            eq(canvasJourneyPlacements.id, before.id),
+            eq(canvasJourneyPlacements.canvasId, scope.canvasId),
+            eq(canvasJourneyPlacements.journeyId, scope.journeyId)
+          ],
+          expected
+        )
+      )
+    )
+    .run()
+  if (result.changes !== 1) {
+    throw new Error('STALE_RECORD: journey placement state changed')
+  }
+  const updated = scoped
+    .select()
+    .from(canvasJourneyPlacements)
+    .where(eq(canvasJourneyPlacements.id, before.id))
+    .get()
+  if (!updated) {
+    throw new Error('STALE_RECORD: journey placement disappeared after unpin')
+  }
+  return toPlacement(updated)
+}
+
+/**
+ * 单 Event Unpin（Batch 6.1）：把目标 Event 行的 `is_position_manual` 由 1 置 0。
+ *
+ * - 只改 `is_position_manual` 与 `updated_at`：坐标、分组行、其他事件行、
+ *   成员关系、尺寸、折叠状态全部不变；不写 `change_log`、不 touch Canvas。
+ * - `updated_at` 遵循本表既有规范：任何实际写入都推进为 `now`；无变化不写。
+ * - 约定：
+ *   - 目标行不存在（含跨 Canvas / 不属于该 Journey / 已删除）→ 返回 `null`，零写入；
+ *   - 行存在但坐标 / `updated_at` / Manual 任一与预期不符 → 抛 `STALE_RECORD`，零写入；
+ *   - 行存在且快照一致、当前本就未固定（expected=false）→ `changed:false` 幂等返回，零写入；
+ *   - 行已固定（expected=true）→ UPDATE 后返回 `changed:true` 与完整 before/after。
+ */
+export function unpinJourneyEvent(
+  db: Db,
+  input: JourneyEventUnpinInput
+): JourneyEventUnpinResult | null {
+  const expected: JourneyPlacementExpected = {
+    expectedPositionX: input.expectedPositionX,
+    expectedPositionY: input.expectedPositionY,
+    expectedUpdatedAt: input.expectedUpdatedAt,
+    expectedIsPositionManual: input.expectedIsPositionManual
+  }
+  return db.transaction((tx) => {
+    const scoped = tx as unknown as Db
+    const row = scoped
+      .select()
+      .from(canvasJourneyPlacements)
+      .where(
+        and(
+          eq(canvasJourneyPlacements.canvasId, input.canvasId),
+          eq(canvasJourneyPlacements.journeyId, input.journeyId),
+          eq(canvasJourneyPlacements.eventId, input.eventId)
+        )
+      )
+      .get()
+    if (!row) return null
+    // 归属复核：Event 已被转移到其他 Journey 时（即使 placement 行尚未迁移）拒绝
+    const owner = scoped
+      .select({ journeyId: agentJourneyEvents.journeyId })
+      .from(agentJourneyEvents)
+      .where(eq(agentJourneyEvents.id, input.eventId))
+      .get()
+    if (!owner || owner.journeyId !== input.journeyId) {
+      throw new Error('STALE_RECORD: journey event ownership changed')
+    }
+    const before = toPlacement(row)
+    assertJourneyPlacementSnapshot(before, expected, 'journey event')
+    if (!before.isPositionManual) {
+      // expectedIsPositionManual 已通过校验必为 false：该行本就未固定，零写入幂等返回。
+      return { changed: false, before, after: { ...before } }
+    }
+    const after = applyJourneyUnpin(scoped, before, expected, {
+      canvasId: input.canvasId,
+      journeyId: input.journeyId,
+      now: input.now
+    })
+    return { changed: true, before, after }
+  })
+}
+
+/**
+ * 整组 Journey Unpin（Batch 6.1）：**整组解除固定 = 分组行 + 该 Journey 全部 Event 行
+ * 统一 `is_position_manual = 0`**。
+ *
+ * 单事务执行（顺序固定）：
+ * 1. 读分组行（不存在返回 `null`）；
+ * 2. 读全部 Event 行并按 `eventId` 稳定排序；
+ * 3. 完整成员集合校验：当前 Event ID 集合与 `expectedEvents` 必须完全一致，
+ *    且每个 Event 仍归属该 Journey（已转移到其他 Journey 也拒绝）；
+ * 4. 逐行校验完整 expected 快照（坐标 / `updated_at` / Manual）；
+ * 5. 仅对仍固定（manual=1）的行执行带完整 CAS 的条件 UPDATE，并逐行校验 changes===1；
+ * 6. 读回权威行，返回逐行 before/after 完整快照（混合初始状态原样保留）。
+ *
+ * 任意一行失败（CAS 不匹配、成员集合变化、SQL 约束/触发器错误）整个事务回滚，
+ * 不会留下部分解除。无任何 manual 需要清除时 `changed:false`、零写入（不推进 `updated_at`）。
+ * 不写 `change_log`、不 touch Canvas、不修改坐标 / 成员关系 / 尺寸 / 折叠等字段。
+ */
+export function unpinJourney(
+  db: Db,
+  input: JourneyUnpinInput
+): JourneyUnpinResult | null {
+  const expectedByEventId = new Map<string, JourneyUnpinExpectedEvent>()
+  for (const item of input.expectedEvents) {
+    if (expectedByEventId.has(item.eventId)) {
+      throw new Error(`journey unpin expected events contain duplicate eventId: ${item.eventId}`)
+    }
+    expectedByEventId.set(item.eventId, item)
+  }
+  const expectedEventIds = [...expectedByEventId.keys()].sort(compareJourneyEventId)
+
+  return db.transaction((tx) => {
+    const scoped = tx as unknown as Db
+
+    // 1. 分组行（event_id IS NULL）
+    const groupRow = getGroupPlacement(scoped, input.canvasId, input.journeyId)
+    if (!groupRow) return null
+
+    // 2. 全部 Event 行，按 eventId 稳定排序（不依赖 SQL 未指定的默认行顺序）
+    const eventRows = listEventPlacements(scoped, input.canvasId, input.journeyId)
+      .sort((a, b) => compareJourneyEventId(a.eventId!, b.eventId!))
+    const actualEventIds = eventRows.map((row) => row.eventId!)
+
+    // 3. 完整成员集合校验：新增 / 删除 / 转移任意成员都整体拒绝
+    if (
+      actualEventIds.length !== expectedEventIds.length ||
+      actualEventIds.some((eventId, index) => eventId !== expectedEventIds[index])
+    ) {
+      throw new Error('STALE_RECORD: journey placement member set changed')
+    }
+    // Event 归属复核：事件已被转移到其他 Journey 时即使 placement 行尚未迁移也拒绝
+    if (actualEventIds.length > 0) {
+      const ownerRows = scoped
+        .select({ id: agentJourneyEvents.id, journeyId: agentJourneyEvents.journeyId })
+        .from(agentJourneyEvents)
+        .where(inArray(agentJourneyEvents.id, actualEventIds))
+        .all()
+      const journeyByEventId = new Map(ownerRows.map((row) => [row.id, row.journeyId]))
+      if (actualEventIds.some((eventId) => journeyByEventId.get(eventId) !== input.journeyId)) {
+        throw new Error('STALE_RECORD: journey placement event ownership changed')
+      }
+    }
+
+    // 4. 逐行完整快照校验
+    assertJourneyPlacementSnapshot(groupRow, input.expectedGroup, 'journey group')
+    for (const row of eventRows) {
+      const expected = expectedByEventId.get(row.eventId!)
+      if (!expected) throw new Error('STALE_RECORD: journey placement member set changed')
+      assertJourneyPlacementSnapshot(row, expected, 'journey event')
+    }
+
+    // 5. 只对仍固定的行做条件 UPDATE；未固定的行零写入
+    const unpinIfPinned = (
+      row: JourneyPlacement,
+      expected: JourneyPlacementExpected
+    ): JourneyPlacementUnpinSnapshot => {
+      if (!row.isPositionManual) {
+        return { before: row, after: { ...row }, changed: false }
+      }
+      const after = applyJourneyUnpin(scoped, row, expected, {
+        canvasId: input.canvasId,
+        journeyId: input.journeyId,
+        now: input.now
+      })
+      return { before: row, after, changed: true }
+    }
+
+    const group = unpinIfPinned(groupRow, input.expectedGroup)
+    const events = eventRows.map((row) =>
+      unpinIfPinned(row, expectedByEventId.get(row.eventId!)!)
+    )
+
+    // 6. 返回完整 before/after 快照（含未变化行）
+    return {
+      changed: group.changed || events.some((item) => item.changed),
+      group,
+      events
+    }
   })
 }
 

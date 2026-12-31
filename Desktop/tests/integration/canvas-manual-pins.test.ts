@@ -9,6 +9,11 @@ import type { RecordDraft } from '@shared/contracts'
 import { openDatabase, type DatabaseHandle } from '../../src/main/database/client'
 import * as canvasRepo from '../../src/main/database/repositories/canvas'
 import * as journeyRepo from '../../src/main/database/repositories/canvas-journey'
+import type {
+  JourneyPlacement,
+  JourneyPlacementExpected,
+  JourneyUnpinExpectedEvent
+} from '../../src/main/database/repositories/canvas-journey'
 import * as recordsRepo from '../../src/main/database/repositories/records'
 import {
   agentJourneyEvents,
@@ -622,5 +627,1030 @@ describe('Journey Group / Event manual 语义', () => {
     expect(groupRow().isPositionManual).toBe(true)
     expect(eventRow(eventIds[0]).isPositionManual).toBe(true)
     expect(eventRow(eventIds[1]).isPositionManual).toBe(true)
+  })
+})
+
+// ================================================================
+// Batch 6.1：Journey Manual Unpin Repository
+// ================================================================
+
+const UNPIN_NOW = 1_900_000_000_000
+
+function casOf(placement: JourneyPlacement): JourneyPlacementExpected {
+  return {
+    expectedPositionX: placement.positionX,
+    expectedPositionY: placement.positionY,
+    expectedUpdatedAt: placement.updatedAt,
+    expectedIsPositionManual: placement.isPositionManual
+  }
+}
+
+function currentGroup(): JourneyPlacement {
+  const placement = journeyRepo.getGroupPlacement(handle.db, canvasId, journeyId)
+  if (!placement) throw new Error('missing journey group placement')
+  return placement
+}
+
+function currentEvent(eventId: string): JourneyPlacement {
+  const placement = journeyRepo
+    .listEventPlacements(handle.db, canvasId, journeyId)
+    .find((row) => row.eventId === eventId)
+  if (!placement) throw new Error(`missing journey event placement ${eventId}`)
+  return placement
+}
+
+function sortedEventPlacements(): JourneyPlacement[] {
+  return journeyRepo.listEventPlacements(handle.db, canvasId, journeyId).sort((a, b) => {
+    const left = a.eventId!
+    const right = b.eventId!
+    return left < right ? -1 : left > right ? 1 : 0
+  })
+}
+
+function expectedGroupAndEvents(): {
+  expectedGroup: JourneyPlacementExpected
+  expectedEvents: JourneyUnpinExpectedEvent[]
+} {
+  return {
+    expectedGroup: casOf(currentGroup()),
+    expectedEvents: sortedEventPlacements().map(
+      (row): JourneyUnpinExpectedEvent => ({ eventId: row.eventId!, ...casOf(row) })
+    )
+  }
+}
+
+function setManual(eventId: string | null, manual: boolean): void {
+  handle.sqlite
+    .prepare(
+      `update canvas_journey_placements
+       set is_position_manual = ?
+       where canvas_id = ? and journey_id = ? and event_id is ?`
+    )
+    .run(manual ? 1 : 0, canvasId, journeyId, eventId)
+}
+
+function setAllManual(manual: boolean): void {
+  handle.sqlite
+    .prepare(
+      `update canvas_journey_placements set is_position_manual = ?
+       where canvas_id = ? and journey_id = ?`
+    )
+    .run(manual ? 1 : 0, canvasId, journeyId)
+}
+
+function setRowUpdatedAt(eventId: string | null, updatedAt: number): void {
+  handle.sqlite
+    .prepare(
+      `update canvas_journey_placements
+       set updated_at = ?
+       where canvas_id = ? and journey_id = ? and event_id is ?`
+    )
+    .run(updatedAt, canvasId, journeyId, eventId)
+}
+
+function rawRows(): Array<Record<string, unknown>> {
+  return handle.sqlite
+    .prepare(
+      `select * from canvas_journey_placements
+       where canvas_id = ? and journey_id = ?
+       order by coalesce(event_id, ''), id`
+    )
+    .all(canvasId, journeyId) as Array<Record<string, unknown>>
+}
+
+function changeLogCount(): number {
+  return (handle.sqlite.prepare('select count(*) as n from change_log').get() as { n: number }).n
+}
+
+function insertJourneyRow(id: string): void {
+  const now = Date.now()
+  handle.db
+    .insert(agentJourneys)
+    .values({
+      id,
+      title: `辅助 Journey ${id.slice(0, 6)}`,
+      goal: '',
+      status: 'created',
+      sourceClientId: randomUUID(),
+      sourceAgent: 'codex',
+      model: 'test',
+      workContextId: null,
+      createdAt: now,
+      startedAt: null,
+      updatedAt: now,
+      completedAt: null,
+      captureMode: 'workflow_summary',
+      schemaVersion: 1
+    })
+    .run()
+}
+
+function insertEventRow(id: string, ownerJourneyId: string, sequence: number): void {
+  const now = Date.now()
+  handle.db
+    .insert(agentJourneyEvents)
+    .values({
+      id,
+      journeyId: ownerJourneyId,
+      sequence,
+      eventType: 'plan',
+      role: 'agent',
+      status: 'completed',
+      evidenceLevel: 'agent_reported',
+      title: `辅助事件 ${sequence}`,
+      summary: '',
+      content: '',
+      reason: '',
+      sourceClientId: randomUUID(),
+      sourceAgent: 'codex',
+      model: 'test',
+      attemptId: null,
+      parentEventId: null,
+      idempotencyKey: randomUUID(),
+      occurredAt: now,
+      receivedAt: now,
+      updatedAt: now,
+      metadata: null
+    })
+    .run()
+}
+
+describe('Batch 6.1：Journey Manual Unpin Repository', () => {
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'bp-journey-unpin-'))
+    handle = openDatabase(join(dir, 'test.db'))
+    canvas = new CanvasService(handle.db, handle.deviceId, new ApplicationEvents())
+    canvasId = randomUUID()
+    seedJourney(3)
+    canvas.placeJourneyOnCanvas({ canvasId, journeyId })
+    // 确定性 updated_at 基线：分组 1000，事件 1001..1003（与放置时刻解耦）
+    setRowUpdatedAt(null, 1_000)
+    eventIds.forEach((eventId, index) => setRowUpdatedAt(eventId, 1_001 + index))
+  })
+
+  afterEach(() => {
+    handle.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('单 Event Unpin：只把目标 Event 的 manual 置 0，坐标 / 分组 / 其他事件全部不变', () => {
+    setManual(null, true)
+    setManual(eventIds[1], true)
+    setManual(eventIds[2], true)
+    const targetId = eventIds[1]
+    const beforeTarget = currentEvent(targetId)
+    const beforeGroup = currentGroup()
+    const beforeOthers = [currentEvent(eventIds[0]), currentEvent(eventIds[2])]
+
+    const result = journeyRepo.unpinJourneyEvent(handle.db, {
+      canvasId,
+      journeyId,
+      eventId: targetId,
+      ...casOf(beforeTarget),
+      now: UNPIN_NOW
+    })
+
+    expect(result).not.toBeNull()
+    expect(result!.changed).toBe(true)
+    expect(result!.before).toEqual(beforeTarget)
+    expect(result!.after).toEqual({
+      ...beforeTarget,
+      isPositionManual: false,
+      updatedAt: UNPIN_NOW
+    })
+
+    // DB 权威行：只有目标行的 manual 与 updated_at 变化
+    const row = currentEvent(targetId)
+    expect(row).toEqual(result!.after)
+    expect(row.positionX).toBe(beforeTarget.positionX)
+    expect(row.positionY).toBe(beforeTarget.positionY)
+    expect(row.width).toBe(beforeTarget.width)
+    expect(row.height).toBe(beforeTarget.height)
+    // 分组与其他事件（含其 manual / 坐标 / updated_at）完全不变
+    expect(currentGroup()).toEqual(beforeGroup)
+    expect(currentEvent(eventIds[0])).toEqual(beforeOthers[0])
+    expect(currentEvent(eventIds[2])).toEqual(beforeOthers[1])
+  })
+
+  it('单 Event Unpin：expected=true 但事件已未被固定（并发解除）→ STALE_RECORD 且零写入', () => {
+    const snapshot = currentEvent(eventIds[0])
+    expect(snapshot.isPositionManual).toBe(false)
+    expect(() =>
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId,
+        journeyId,
+        eventId: eventIds[0],
+        ...casOf(snapshot),
+        expectedIsPositionManual: true,
+        now: UNPIN_NOW
+      })
+    ).toThrow(/STALE_RECORD/)
+    expect(currentEvent(eventIds[0])).toEqual(snapshot)
+  })
+
+  it('单 Event Unpin：expected=false 但事件已被重新固定 → STALE_RECORD 且零写入', () => {
+    setManual(eventIds[0], true)
+    const snapshot = currentEvent(eventIds[0])
+    expect(snapshot.isPositionManual).toBe(true)
+    expect(() =>
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId,
+        journeyId,
+        eventId: eventIds[0],
+        ...casOf(snapshot),
+        expectedIsPositionManual: false,
+        now: UNPIN_NOW
+      })
+    ).toThrow(/STALE_RECORD/)
+    expect(currentEvent(eventIds[0])).toEqual(snapshot)
+  })
+
+  it('单 Event Unpin：坐标 CAS 不匹配 → STALE_RECORD 且零写入', () => {
+    setManual(eventIds[0], true)
+    const snapshot = currentEvent(eventIds[0])
+    expect(() =>
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId,
+        journeyId,
+        eventId: eventIds[0],
+        ...casOf(snapshot),
+        expectedPositionX: snapshot.positionX + 1,
+        now: UNPIN_NOW
+      })
+    ).toThrow(/STALE_RECORD/)
+    expect(currentEvent(eventIds[0])).toEqual(snapshot)
+  })
+
+  it('单 Event Unpin：updated_at CAS 不匹配 → STALE_RECORD 且零写入', () => {
+    setManual(eventIds[0], true)
+    const snapshot = currentEvent(eventIds[0])
+    expect(() =>
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId,
+        journeyId,
+        eventId: eventIds[0],
+        ...casOf(snapshot),
+        expectedUpdatedAt: snapshot.updatedAt + 1,
+        now: UNPIN_NOW
+      })
+    ).toThrow(/STALE_RECORD/)
+    expect(currentEvent(eventIds[0])).toEqual(snapshot)
+  })
+
+  it('单 Event Unpin：事件本就未固定（expected=false）→ changed:false 幂等，零写入', () => {
+    const snapshot = currentEvent(eventIds[0])
+    const result = journeyRepo.unpinJourneyEvent(handle.db, {
+      canvasId,
+      journeyId,
+      eventId: eventIds[0],
+      ...casOf(snapshot),
+      now: UNPIN_NOW
+    })
+    expect(result).toEqual({ changed: false, before: snapshot, after: snapshot })
+    expect(currentEvent(eventIds[0])).toEqual(snapshot)
+    expect(currentEvent(eventIds[0]).updatedAt).toBe(snapshot.updatedAt)
+  })
+
+  it('单 Event Unpin：Event 不属于目标 Journey / 跨 Canvas / 已删除 → 返回 null 且零写入', () => {
+    // 1) Event 属于同 Canvas 上的另一个 Journey
+    const otherJourneyId = randomUUID()
+    insertJourneyRow(otherJourneyId)
+    const otherEventId = randomUUID()
+    insertEventRow(otherEventId, otherJourneyId, 1)
+    journeyRepo.placeJourney(handle.db, {
+      canvasId,
+      journeyId: otherJourneyId,
+      group: { positionX: 3000, positionY: 3000, width: 200, height: 100 },
+      nodes: [{ eventId: otherEventId, positionX: 3000, positionY: 3000, width: 200, height: 100 }],
+      now: 2_000
+    })
+    handle.sqlite
+      .prepare(
+        `update canvas_journey_placements set is_position_manual = 1
+         where canvas_id = ? and event_id = ?`
+      )
+      .run(canvasId, otherEventId)
+    const otherBefore = handle.sqlite
+      .prepare('select * from canvas_journey_placements where canvas_id = ? and event_id = ?')
+      .get(canvasId, otherEventId)
+
+    expect(
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId,
+        journeyId,
+        eventId: otherEventId,
+        expectedPositionX: 3000,
+        expectedPositionY: 3000,
+        expectedUpdatedAt: 2_000,
+        expectedIsPositionManual: true,
+        now: UNPIN_NOW
+      })
+    ).toBeNull()
+    expect(
+      handle.sqlite
+        .prepare('select * from canvas_journey_placements where canvas_id = ? and event_id = ?')
+        .get(canvasId, otherEventId)
+    ).toEqual(otherBefore)
+
+    // 2) 跨 Canvas：另一个 Canvas 上没有该 Journey 的摆位
+    const otherCanvasId = canvasRepo.createCanvas(handle.db, handle.deviceId, '另一块画布').id
+    setManual(eventIds[1], true)
+    const pinnedTarget = currentEvent(eventIds[1])
+    expect(
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId: otherCanvasId,
+        journeyId,
+        eventId: eventIds[1],
+        ...casOf(pinnedTarget),
+        now: UNPIN_NOW
+      })
+    ).toBeNull()
+    expect(currentEvent(eventIds[1])).toEqual(pinnedTarget)
+
+    // 3) Event 已删除：FK 级联删除摆位行 → 定位不到，零写入
+    setManual(eventIds[2], true)
+    const beforeDeleted = currentEvent(eventIds[2])
+    handle.db.delete(agentJourneyEvents).where(eq(agentJourneyEvents.id, eventIds[2])).run()
+    expect(() => currentEvent(eventIds[2])).toThrow(/missing journey event placement/)
+    expect(
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId,
+        journeyId,
+        eventId: eventIds[2],
+        ...casOf(beforeDeleted),
+        now: UNPIN_NOW
+      })
+    ).toBeNull()
+    // 其它行（pinnedTarget 所指事件）未被写入
+    expect(currentEvent(eventIds[1])).toEqual(pinnedTarget)
+  })
+
+  it('单 Event Unpin：Event 已被转移到其他 Journey → STALE_RECORD 且零写入', () => {
+    setManual(eventIds[0], true)
+    const snapshot = currentEvent(eventIds[0])
+    const otherJourneyId = randomUUID()
+    insertJourneyRow(otherJourneyId)
+    handle.db
+      .update(agentJourneyEvents)
+      .set({ journeyId: otherJourneyId })
+      .where(eq(agentJourneyEvents.id, eventIds[0]))
+      .run()
+
+    expect(() =>
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId,
+        journeyId,
+        eventId: eventIds[0],
+        ...casOf(snapshot),
+        now: UNPIN_NOW
+      })
+    ).toThrow(/STALE_RECORD/)
+    expect(currentEvent(eventIds[0])).toEqual(snapshot)
+  })
+
+  it('单 Event Unpin 后派生的 groupAutoMovable 输入状态正确', () => {
+    // Group=0，仅 E1 固定 → 派生为不可自动移动
+    setManual(eventIds[1], true)
+    expect(
+      journeyRepo.isJourneyGroupAutoMovable(
+        journeyRepo.getGroupPlacement(handle.db, canvasId, journeyId)!,
+        journeyRepo.listEventPlacements(handle.db, canvasId, journeyId)
+      )
+    ).toBe(false)
+
+    journeyRepo.unpinJourneyEvent(handle.db, {
+      canvasId,
+      journeyId,
+      eventId: eventIds[1],
+      ...casOf(currentEvent(eventIds[1])),
+      now: UNPIN_NOW
+    })
+    expect(
+      journeyRepo.isJourneyGroupAutoMovable(
+        journeyRepo.getGroupPlacement(handle.db, canvasId, journeyId)!,
+        journeyRepo.listEventPlacements(handle.db, canvasId, journeyId)
+      )
+    ).toBe(true)
+
+    // Group 仍固定时，即使全部 Event 已解除固定，派生仍为不可自动移动
+    setManual(null, true)
+    expect(
+      journeyRepo.isJourneyGroupAutoMovable(
+        journeyRepo.getGroupPlacement(handle.db, canvasId, journeyId)!,
+        journeyRepo.listEventPlacements(handle.db, canvasId, journeyId)
+      )
+    ).toBe(false)
+  })
+
+  it('整组 Unpin：Group 与全部 Event 统一解除固定，坐标 / 尺寸 / 折叠不变', () => {
+    setAllManual(true)
+    journeyRepo.setJourneyCollapsed(handle.db, {
+      canvasId,
+      journeyId,
+      collapsed: true,
+      now: 1_500
+    })
+    eventIds.forEach((id, index) => setRowUpdatedAt(id, 1_501 + index))
+    const beforeGroup = currentGroup()
+    const beforeEvents = sortedEventPlacements()
+
+    const result = journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW,
+      ...expectedGroupAndEvents()
+    })
+
+    expect(result).not.toBeNull()
+    expect(result!.changed).toBe(true)
+    expect(result!.group).toEqual({
+      before: beforeGroup,
+      after: { ...beforeGroup, isPositionManual: false, updatedAt: UNPIN_NOW },
+      changed: true
+    })
+    expect(result!.events).toEqual(
+      beforeEvents.map((row) => ({
+        before: row,
+        after: { ...row, isPositionManual: false, updatedAt: UNPIN_NOW },
+        changed: true
+      }))
+    )
+    // DB 权威状态与返回值逐行一致
+    expect(currentGroup()).toEqual(result!.group.after)
+    expect(sortedEventPlacements()).toEqual(result!.events.map((entry) => entry.after))
+    // 折叠状态保留
+    expect(currentGroup().collapsed).toBe(true)
+    // 所有行坐标 / 尺寸未变
+    for (const row of [currentGroup(), ...sortedEventPlacements()]) {
+      const original = [...beforeEvents, beforeGroup].find((item) => item.id === row.id)!
+      expect(row.positionX).toBe(original.positionX)
+      expect(row.positionY).toBe(original.positionY)
+      expect(row.width).toBe(original.width)
+      expect(row.height).toBe(original.height)
+    }
+  })
+
+  it('整组 Unpin：部分固定（G=1,E0=1,E1=0,E2=1）→ 全部 0，before 准确保留混合原值', () => {
+    setManual(null, true)
+    setManual(eventIds[0], true)
+    setManual(eventIds[1], false)
+    setManual(eventIds[2], true)
+    const beforeById = new Map(sortedEventPlacements().map((row) => [row.eventId!, row]))
+    const freeBefore = beforeById.get(eventIds[1])!
+    expect(freeBefore.isPositionManual).toBe(false)
+    const expectedBeforeManual: Record<string, boolean> = {
+      [eventIds[0]]: true,
+      [eventIds[1]]: false,
+      [eventIds[2]]: true
+    }
+
+    const result = journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW,
+      ...expectedGroupAndEvents()
+    })!
+
+    expect(result.changed).toBe(true)
+    expect(result.group.before.isPositionManual).toBe(true)
+    expect(result.group.after.isPositionManual).toBe(false)
+    expect(result.group.changed).toBe(true)
+
+    for (const entry of result.events) {
+      const eventId = entry.before.eventId!
+      expect(entry.before).toEqual(beforeById.get(eventId))
+      expect(entry.before.isPositionManual).toBe(expectedBeforeManual[eventId])
+      expect(entry.after.isPositionManual).toBe(false)
+      expect(entry.changed).toBe(expectedBeforeManual[eventId])
+      expect(entry.after.positionX).toBe(entry.before.positionX)
+      expect(entry.after.positionY).toBe(entry.before.positionY)
+      // 原本未固定的行零写入：updated_at 不推进
+      expect(entry.after.updatedAt).toBe(
+        entry.changed ? UNPIN_NOW : beforeById.get(eventId)!.updatedAt
+      )
+    }
+    expect(currentGroup().isPositionManual).toBe(false)
+    expect(currentGroup().updatedAt).toBe(UNPIN_NOW)
+    for (const row of sortedEventPlacements()) expect(row.isPositionManual).toBe(false)
+    // 原本未固定的行与调用前完全相等（含 updated_at）
+    expect(currentEvent(eventIds[1])).toEqual(freeBefore)
+  })
+
+  it('整组 Unpin：Group 固定但 Event 全未固定；Group 未固定但存在固定 Event', () => {
+    // A: G=1，E 全 0
+    setManual(null, true)
+    const a = journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW,
+      ...expectedGroupAndEvents()
+    })!
+    expect(a.changed).toBe(true)
+    expect(a.group.changed).toBe(true)
+    expect(a.group.before.isPositionManual).toBe(true)
+    expect(a.group.after.isPositionManual).toBe(false)
+    expect(a.events.every((entry) => entry.changed === false)).toBe(true)
+    expect(a.events.every((entry) => entry.before.isPositionManual === false)).toBe(true)
+    expect(currentGroup().isPositionManual).toBe(false)
+
+    // B: G=0，E0=1
+    setManual(eventIds[0], true)
+    const beforeGroup = currentGroup()
+    const b = journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW + 10,
+      ...expectedGroupAndEvents()
+    })!
+    expect(b.changed).toBe(true)
+    expect(b.group.changed).toBe(false)
+    expect(b.group.after).toEqual(beforeGroup)
+    // 分组行未写入：updated_at 不推进
+    expect(currentGroup().updatedAt).toBe(beforeGroup.updatedAt)
+    const pinnedEntry = b.events.find((entry) => entry.before.eventId === eventIds[0])!
+    expect(pinnedEntry.changed).toBe(true)
+    expect(pinnedEntry.after.isPositionManual).toBe(false)
+    expect(pinnedEntry.after.updatedAt).toBe(UNPIN_NOW + 10)
+    expect(b.events.filter((entry) => entry.changed).length).toBe(1)
+  })
+
+  it('整组 Unpin：全部本就未固定 → changed:false，零 UPDATE（updated_at 不改）', () => {
+    const beforeGroup = currentGroup()
+    const beforeEvents = sortedEventPlacements()
+    const beforeLog = changeLogCount()
+
+    const result = journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW,
+      ...expectedGroupAndEvents()
+    })!
+
+    expect(result.changed).toBe(false)
+    expect(result.group).toEqual({ before: beforeGroup, after: beforeGroup, changed: false })
+    expect(result.events).toEqual(
+      beforeEvents.map((row) => ({ before: row, after: row, changed: false }))
+    )
+    expect(currentGroup()).toEqual(beforeGroup)
+    expect(sortedEventPlacements()).toEqual(beforeEvents)
+    expect(changeLogCount()).toBe(beforeLog)
+  })
+
+  it('整组 Unpin：空 Journey（Group 存在、无 Event）安全处理', () => {
+    const emptyJourneyId = randomUUID()
+    insertJourneyRow(emptyJourneyId)
+    journeyRepo.placeJourney(handle.db, {
+      canvasId,
+      journeyId: emptyJourneyId,
+      group: { positionX: 5000, positionY: 5000, width: 300, height: 100 },
+      nodes: [],
+      now: 3_000
+    })
+    handle.sqlite
+      .prepare(
+        `update canvas_journey_placements set is_position_manual = 1
+         where canvas_id = ? and journey_id = ? and event_id is null`
+      )
+      .run(canvasId, emptyJourneyId)
+    const group = journeyRepo.getGroupPlacement(handle.db, canvasId, emptyJourneyId)!
+    expect(group.isPositionManual).toBe(true)
+    expect(journeyRepo.listEventPlacements(handle.db, canvasId, emptyJourneyId)).toEqual([])
+
+    const first = journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId: emptyJourneyId,
+      now: UNPIN_NOW,
+      expectedGroup: casOf(group),
+      expectedEvents: []
+    })!
+    expect(first.changed).toBe(true)
+    expect(first.group.before.isPositionManual).toBe(true)
+    expect(first.group.after.isPositionManual).toBe(false)
+    expect(first.group.after.updatedAt).toBe(UNPIN_NOW)
+    expect(first.events).toEqual([])
+    expect(journeyRepo.listEventPlacements(handle.db, canvasId, emptyJourneyId)).toEqual([])
+
+    // 再次调用：已无固定 → changed:false 零写入
+    const afterGroup = journeyRepo.getGroupPlacement(handle.db, canvasId, emptyJourneyId)!
+    const second = journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId: emptyJourneyId,
+      now: UNPIN_NOW + 100,
+      expectedGroup: casOf(afterGroup),
+      expectedEvents: []
+    })!
+    expect(second.changed).toBe(false)
+    expect(second.group.after).toEqual(afterGroup)
+    expect(second.group.after.updatedAt).toBe(UNPIN_NOW)
+  })
+
+  it('整组 Unpin：成员集合新增 Event → STALE_RECORD 整体拒绝，零部分解除', () => {
+    setAllManual(true)
+    const beforeRows = rawRows()
+    const bundle = expectedGroupAndEvents()
+
+    // 新增成员：建事件 + placeJourney 幂等补摆位行
+    const newEventId = randomUUID()
+    insertEventRow(newEventId, journeyId, 99)
+    journeyRepo.placeJourney(handle.db, {
+      canvasId,
+      journeyId,
+      group: { positionX: 1, positionY: 1, width: 1, height: 1 },
+      nodes: [{ eventId: newEventId, positionX: 4242, positionY: 4242, width: 200, height: 100 }],
+      now: 4_000
+    })
+    expect(currentEvent(newEventId).positionX).toBe(4242)
+
+    expect(() =>
+      journeyRepo.unpinJourney(handle.db, {
+        canvasId,
+        journeyId,
+        now: UNPIN_NOW,
+        ...bundle
+      })
+    ).toThrow(/STALE_RECORD/)
+
+    // 原有行全部与调用前逐字段相等（未被部分解除）
+    const afterById = new Map(rawRows().map((row) => [String(row.id), row]))
+    for (const row of beforeRows) expect(afterById.get(String(row.id))).toEqual(row)
+  })
+
+  it('整组 Unpin：成员集合删除 Event → STALE_RECORD 整体拒绝，剩余行零解除', () => {
+    setAllManual(true)
+    const bundle = expectedGroupAndEvents()
+    const removedEventId = eventIds[2]
+    const beforeRows = rawRows()
+
+    handle.db.delete(agentJourneyEvents).where(eq(agentJourneyEvents.id, removedEventId)).run()
+    expect(() =>
+      journeyRepo.unpinJourney(handle.db, {
+        canvasId,
+        journeyId,
+        now: UNPIN_NOW,
+        ...bundle
+      })
+    ).toThrow(/STALE_RECORD/)
+
+    const afterById = new Map(rawRows().map((row) => [String(row.id), row]))
+    for (const row of beforeRows.filter((item) => item.event_id !== removedEventId)) {
+      expect(afterById.get(String(row.id))).toEqual(row)
+    }
+  })
+
+  it('整组 Unpin：Event 已转移到其他 Journey → STALE_RECORD 整体拒绝', () => {
+    setAllManual(true)
+    const beforeRows = rawRows()
+    const bundle = expectedGroupAndEvents()
+    const otherJourneyId = randomUUID()
+    insertJourneyRow(otherJourneyId)
+    handle.db
+      .update(agentJourneyEvents)
+      .set({ journeyId: otherJourneyId })
+      .where(eq(agentJourneyEvents.id, eventIds[0]))
+      .run()
+
+    expect(() =>
+      journeyRepo.unpinJourney(handle.db, {
+        canvasId,
+        journeyId,
+        now: UNPIN_NOW,
+        ...bundle
+      })
+    ).toThrow(/STALE_RECORD/)
+    expect(rawRows()).toEqual(beforeRows)
+  })
+
+  it('整组 Unpin：任一 expected 快照不匹配（Group / Event 坐标 / updated_at / manual）→ STALE_RECORD 零写入', () => {
+    setAllManual(true)
+    const mutations: Array<{
+      label: string
+      mutate: (bundle: {
+        expectedGroup: JourneyPlacementExpected
+        expectedEvents: JourneyUnpinExpectedEvent[]
+      }) => void
+    }> = [
+      {
+        label: 'Group 坐标',
+        mutate: (bundle) => {
+          bundle.expectedGroup = {
+            ...bundle.expectedGroup,
+            expectedPositionX: bundle.expectedGroup.expectedPositionX + 1
+          }
+        }
+      },
+      {
+        label: 'Group manual',
+        mutate: (bundle) => {
+          bundle.expectedGroup = { ...bundle.expectedGroup, expectedIsPositionManual: false }
+        }
+      },
+      {
+        label: 'Group updated_at',
+        mutate: (bundle) => {
+          bundle.expectedGroup = {
+            ...bundle.expectedGroup,
+            expectedUpdatedAt: bundle.expectedGroup.expectedUpdatedAt + 1
+          }
+        }
+      },
+      {
+        label: 'Event 坐标',
+        mutate: (bundle) => {
+          bundle.expectedEvents[0] = {
+            ...bundle.expectedEvents[0],
+            expectedPositionY: bundle.expectedEvents[0].expectedPositionY + 1
+          }
+        }
+      },
+      {
+        label: 'Event manual',
+        mutate: (bundle) => {
+          bundle.expectedEvents[1] = {
+            ...bundle.expectedEvents[1],
+            expectedIsPositionManual: false
+          }
+        }
+      },
+      {
+        label: 'Event updated_at',
+        mutate: (bundle) => {
+          bundle.expectedEvents[2] = {
+            ...bundle.expectedEvents[2],
+            expectedUpdatedAt: bundle.expectedEvents[2].expectedUpdatedAt + 1
+          }
+        }
+      }
+    ]
+
+    for (const { label, mutate } of mutations) {
+      const before = rawRows()
+      const bundle = expectedGroupAndEvents()
+      mutate(bundle)
+      expect(
+        () =>
+          journeyRepo.unpinJourney(handle.db, {
+            canvasId,
+            journeyId,
+            now: UNPIN_NOW,
+            ...bundle
+          }),
+        label
+      ).toThrow(/STALE_RECORD/)
+      expect(rawRows(), `${label} 零写入`).toEqual(before)
+    }
+  })
+
+  it('整组 Unpin：Journey 不在目标 Canvas / 不存在目标 Journey → 返回 null 且零写入', () => {
+    setAllManual(true)
+    const beforeRows = rawRows()
+    const bundle = expectedGroupAndEvents()
+    const otherCanvasId = canvasRepo.createCanvas(handle.db, handle.deviceId, '另一块画布').id
+
+    expect(
+      journeyRepo.unpinJourney(handle.db, {
+        canvasId: otherCanvasId,
+        journeyId,
+        now: UNPIN_NOW,
+        ...bundle
+      })
+    ).toBeNull()
+    expect(
+      journeyRepo.unpinJourney(handle.db, {
+        canvasId,
+        journeyId: randomUUID(),
+        now: UNPIN_NOW,
+        ...bundle
+      })
+    ).toBeNull()
+    expect(rawRows()).toEqual(beforeRows)
+  })
+
+  it('整组 Unpin：expectedEvents 含重复 eventId → 拒绝且零写入', () => {
+    setAllManual(true)
+    const beforeRows = rawRows()
+    const bundle = expectedGroupAndEvents()
+    expect(() =>
+      journeyRepo.unpinJourney(handle.db, {
+        canvasId,
+        journeyId,
+        now: UNPIN_NOW,
+        expectedGroup: bundle.expectedGroup,
+        expectedEvents: [...bundle.expectedEvents, bundle.expectedEvents[0]]
+      })
+    ).toThrow(/duplicate eventId/)
+    expect(rawRows()).toEqual(beforeRows)
+  })
+
+  it('整组 Unpin：expectedEvents 顺序不影响成员集合比较，返回按 eventId 稳定排序', () => {
+    setAllManual(true)
+    const bundle = expectedGroupAndEvents()
+    const result = journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW,
+      expectedGroup: bundle.expectedGroup,
+      expectedEvents: [...bundle.expectedEvents].reverse()
+    })!
+    expect(result.changed).toBe(true)
+    const ids = result.events.map((entry) => entry.before.eventId!)
+    expect(ids).toEqual([...ids].sort())
+    expect(currentGroup().isPositionManual).toBe(false)
+    for (const row of sortedEventPlacements()) expect(row.isPositionManual).toBe(false)
+  })
+
+  it('单 Event 与整组 Unpin 均不写 change_log、不 touch Canvas', () => {
+    setAllManual(true)
+    const logBefore = changeLogCount()
+    const canvasBefore = handle.db
+      .select()
+      .from(canvases)
+      .where(eq(canvases.id, canvasId))
+      .get()!
+
+    journeyRepo.unpinJourneyEvent(handle.db, {
+      canvasId,
+      journeyId,
+      eventId: eventIds[0],
+      ...casOf(currentEvent(eventIds[0])),
+      now: UNPIN_NOW
+    })
+    journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW + 1,
+      ...expectedGroupAndEvents()
+    })
+
+    expect(changeLogCount()).toBe(logBefore)
+    const canvasAfter = handle.db
+      .select()
+      .from(canvases)
+      .where(eq(canvases.id, canvasId))
+      .get()!
+    expect(canvasAfter.updatedAt).toBe(canvasBefore.updatedAt)
+    expect(currentGroup().isPositionManual).toBe(false)
+    expect(currentEvent(eventIds[0]).isPositionManual).toBe(false)
+    expect(currentEvent(eventIds[1]).isPositionManual).toBe(false)
+    expect(currentEvent(eventIds[2]).isPositionManual).toBe(false)
+  })
+
+  it('整组 Unpin 后 groupAutoMovable 恢复，自动移动重新被允许且不重新固定', () => {
+    setAllManual(true)
+    journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW,
+      ...expectedGroupAndEvents()
+    })
+    const group = currentGroup()
+    expect(
+      journeyRepo.isJourneyGroupAutoMovable(
+        group,
+        journeyRepo.listEventPlacements(handle.db, canvasId, journeyId)
+      )
+    ).toBe(true)
+
+    const moved = journeyRepo.moveJourneyGroup(handle.db, {
+      canvasId,
+      journeyId,
+      positionX: group.positionX + 25,
+      positionY: group.positionY + 15,
+      now: UNPIN_NOW + 5,
+      manual: false
+    })
+    expect(moved).not.toBeNull()
+    expect(moved!.isPositionManual).toBe(false)
+    expect(moved!.positionX).toBe(group.positionX + 25)
+    expect(
+      journeyRepo
+        .listEventPlacements(handle.db, canvasId, journeyId)
+        .every((row) => row.isPositionManual === false)
+    ).toBe(true)
+  })
+
+  it('整组 Unpin 回滚：Group 更新后末位 Event 被并发篡改 → STALE_RECORD，全部行连同触发器修改一并回滚', () => {
+    setAllManual(true)
+    const lastEventId = [...eventIds].sort().at(-1)!
+    const beforeRows = rawRows()
+    handle.sqlite.exec(`
+      create trigger bp_test_unpin_tamper
+      after update on canvas_journey_placements
+      when new.event_id is null
+      begin
+        update canvas_journey_placements
+        set position_x = position_x + 5000
+        where canvas_id = '${canvasId}' and event_id = '${lastEventId}';
+      end;
+    `)
+    const bundle = expectedGroupAndEvents()
+
+    expect(() =>
+      journeyRepo.unpinJourney(handle.db, {
+        canvasId,
+        journeyId,
+        now: UNPIN_NOW,
+        ...bundle
+      })
+    ).toThrow(/STALE_RECORD/)
+
+    // 所有行（含 Group 已执行的 UPDATE 与触发器对末位 Event 的坐标篡改）全部回到调用前
+    expect(rawRows()).toEqual(beforeRows)
+    expect(currentGroup().isPositionManual).toBe(true)
+    expect(currentEvent(lastEventId).isPositionManual).toBe(true)
+  })
+
+  it('整组 Unpin 回滚：末位 Event 触发器 RAISE(ABORT) → 全部行原样，无部分解除 / 无 change_log', () => {
+    setAllManual(true)
+    const lastEventId = [...eventIds].sort().at(-1)!
+    const beforeRows = rawRows()
+    const canvasBefore = handle.db
+      .select()
+      .from(canvases)
+      .where(eq(canvases.id, canvasId))
+      .get()!
+    const logBefore = changeLogCount()
+    handle.sqlite.exec(`
+      create trigger bp_test_unpin_abort
+      after update on canvas_journey_placements
+      when new.event_id = '${lastEventId}'
+      begin
+        select raise(abort, 'forced unpin failure');
+      end;
+    `)
+    const bundle = expectedGroupAndEvents()
+
+    expect(() =>
+      journeyRepo.unpinJourney(handle.db, {
+        canvasId,
+        journeyId,
+        now: UNPIN_NOW,
+        ...bundle
+      })
+    ).toThrow(/forced unpin failure/)
+
+    expect(rawRows()).toEqual(beforeRows)
+    expect(changeLogCount()).toBe(logBefore)
+    expect(
+      handle.db
+        .select()
+        .from(canvases)
+        .where(eq(canvases.id, canvasId))
+        .get()!.updatedAt
+    ).toBe(canvasBefore.updatedAt)
+  })
+
+  it('Unpin 后旧拖动路径兼容：moveJourneyEvent(manual:true) 可重新固定；无 manual 的旧 CAS 语义不变', () => {
+    setAllManual(true)
+    journeyRepo.unpinJourney(handle.db, {
+      canvasId,
+      journeyId,
+      now: UNPIN_NOW,
+      ...expectedGroupAndEvents()
+    })
+
+    const row = currentEvent(eventIds[0])
+    const legacyCas = {
+      expectedPositionX: row.positionX,
+      expectedPositionY: row.positionY,
+      expectedUpdatedAt: row.updatedAt
+    }
+    const moved = journeyRepo.moveJourneyEvent(handle.db, {
+      canvasId,
+      eventId: eventIds[0],
+      positionX: row.positionX + 40,
+      positionY: row.positionY + 30,
+      now: UNPIN_NOW + 50,
+      manual: true,
+      expected: legacyCas
+    })
+    expect(moved).not.toBeNull()
+    expect(moved!.isPositionManual).toBe(true)
+    expect(moved!.positionX).toBe(row.positionX + 40)
+
+    // 基于旧快照的 Unpin 必须 STALE（updated_at 已变）
+    expect(() =>
+      journeyRepo.unpinJourneyEvent(handle.db, {
+        canvasId,
+        journeyId,
+        eventId: eventIds[0],
+        expectedPositionX: row.positionX,
+        expectedPositionY: row.positionY,
+        expectedUpdatedAt: row.updatedAt,
+        expectedIsPositionManual: false,
+        now: UNPIN_NOW + 60
+      })
+    ).toThrow(/STALE_RECORD/)
+
+    // 重新固定后的当前快照可再次解除
+    const repinned = currentEvent(eventIds[0])
+    const result = journeyRepo.unpinJourneyEvent(handle.db, {
+      canvasId,
+      journeyId,
+      eventId: eventIds[0],
+      ...casOf(repinned),
+      now: UNPIN_NOW + 70
+    })
+    expect(result?.changed).toBe(true)
+    expect(currentEvent(eventIds[0]).isPositionManual).toBe(false)
   })
 })
