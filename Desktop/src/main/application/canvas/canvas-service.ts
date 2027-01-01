@@ -46,10 +46,13 @@ import {
   buildCanvasLayoutPlan,
   CanvasLayoutRegistry,
   readCanvasArrangeSnapshot,
+  type CanvasJourneyUnpinUndoRecord,
   type CanvasUndoEntry,
   type CanvasUndoRecord,
   type CanvasUndoSource,
-  type CanvasUndoStage
+  type CanvasUndoStage,
+  type JourneyHistoryEntry,
+  type JourneyHistoryRotation
 } from './canvas-layout'
 import { layoutJourneyEvents } from '../../../shared/domain/journey-layout'
 import { baseJourneyGroupBox } from '../../../shared/domain/journey-placement-geometry'
@@ -71,6 +74,7 @@ import {
 } from '../../database/repositories/canvas'
 import { canonicalPair, linkNodes, listEdges, unlinkNodes } from '../../database/repositories/canvas-edge'
 import {
+  applyJourneyManualSnapshot,
   getGroupPlacement,
   isJourneyGroupAutoMovable,
   listPlacements,
@@ -83,6 +87,8 @@ import {
   setJourneyCollapsed,
   unpinJourney,
   unpinJourneyEvent,
+  type JourneyManualSnapshotInput,
+  type JourneyManualSnapshotResult,
   type JourneyPlacement,
   type JourneyPlacementCas,
   type JourneyPlacementExpected
@@ -731,10 +737,13 @@ export class CanvasService {
   }
 
   /**
-   * 一步会话撤销（layout-plan / drop-avoidance 共用）：按本次成功提交的 after 状态
-   * CAS 恢复 before 坐标与 manual。任一受影响行或静态障碍已变化 → 整批回滚、
-   * 清除这条失效记录、不产生部分结果；成功后记录翻转为 undone 并签发 Redo Token
-   * （Batch 5.7.3.2 消费），旧 Undo Token 随 stage 翻转自然失效。
+   * 一步会话撤销：按记录 `source` 分派到节点历史（layout-plan / drop-avoidance）
+   * 或 Journey Manual Unpin 历史（Batch 6.3.2）。两类记录共用同一单槽与 token /
+   * stage 状态机，但执行路径完全独立：Journey 记录绝不进入 `moveNodes`。
+   *
+   * 节点分支保持不变：按本次成功提交的 after 状态 CAS 恢复 before 坐标与 manual，
+   * 任一受影响行或静态障碍已变化 → 整批回滚、清除这条失效记录、不产生部分结果；
+   * 成功后记录翻转为 undone 并签发 Redo Token。
    */
   undoCanvasLayout(input: { canvasId: string; undoToken: string }): {
     undone: number
@@ -743,13 +752,14 @@ export class CanvasService {
   } {
     requireCanvas(this.db, input.canvasId)
     const record = this.layoutRegistry.getUndo(input.canvasId)
-    if (
-      !record ||
-      record.stage !== 'did' ||
-      record.undoToken !== input.undoToken ||
-      record.entries.length === 0
-    ) {
+    if (!record || record.stage !== 'did' || record.undoToken !== input.undoToken) {
       // token 不匹配 / 已撤销的记录：不清除——保护可能存在的更新有效记录（含 undone Redo 槽）。
+      throw new ApplicationError('STALE_RECORD', 'STALE_UNDO: no active undo record')
+    }
+    if (record.source === 'journey-unpin') {
+      return this.undoJourneyManualUnpin(record)
+    }
+    if (record.entries.length === 0) {
       throw new ApplicationError('STALE_RECORD', 'STALE_UNDO: no active undo record')
     }
     const nodes = listNodes(this.db, input.canvasId)
@@ -814,8 +824,20 @@ export class CanvasService {
   redoCanvasOperation(input: CanvasLayoutRedoInput): CanvasLayoutRedoResult {
     requireCanvas(this.db, input.canvasId)
     const record = this.layoutRegistry.getRedoable(input.canvasId)
-    if (!record || record.redoToken !== input.redoToken || record.entries.length === 0) {
+    if (!record || record.redoToken !== input.redoToken) {
       // Token 不匹配 / 无可重做记录：不清除——保护可能存在的更新有效记录。
+      return {
+        status: 'stale_redo',
+        canvasId: input.canvasId,
+        undoToken: null,
+        redone: 0,
+        changedIds: []
+      }
+    }
+    if (record.source === 'journey-unpin') {
+      return this.redoJourneyManualUnpin(record, input.redoToken)
+    }
+    if (record.entries.length === 0) {
       return {
         status: 'stale_redo',
         canvasId: input.canvasId,
@@ -896,6 +918,111 @@ export class CanvasService {
       undoToken: redone.undoToken,
       redone: redoUpdates.length,
       changedIds: redoUpdates.map((update) => update.id)
+    }
+  }
+
+  /**
+   * Batch 6.3.2：Journey Manual Unpin 历史 Undo（`source === 'journey-unpin'` 专用分支）。
+   *
+   * 顺序：构造完整 Snapshot（目标 manual = beforeManual，expected / 指纹取记录当前值）
+   * → `applyJourneyManualSnapshot` 单事务校验并写入 → Repository 已提交 → Registry
+   * 轮换 expected / occupiedFingerprint / token → emit('canvas')。
+   * 逻辑 STALE（含 placement 缺失）→ 三重匹配清槽后抛 `STALE_UNDO`；
+   * 普通数据库异常（SQLite 驱动错误 / 事务回滚）→ 不清槽、不轮换、不 emit、原样抛出。
+   */
+  private undoJourneyManualUnpin(record: CanvasJourneyUnpinUndoRecord): {
+    undone: number
+    changedIds: string[]
+    canUndo: boolean
+  } {
+    const canvasId = record.canvasId
+    const throwStale = (detail: string): never => {
+      this.layoutRegistry.clearStaleRecord(canvasId, { stage: 'did', token: record.undoToken })
+      throw new ApplicationError('STALE_RECORD', `STALE_UNDO: ${detail}`)
+    }
+    const snapshotInput = buildJourneyManualSnapshotInput(record, 'undo', this.now())
+    if (snapshotInput === null) throwStale('invalid journey history record')
+    let result: JourneyManualSnapshotResult | null
+    try {
+      result = applyJourneyManualSnapshot(this.db, snapshotInput!)
+    } catch (cause) {
+      if (isJourneyManualSnapshotStale(cause)) throwStale(cause.message)
+      throw cause
+    }
+    if (!result) throwStale('journey placement missing')
+    const rotation = rotateJourneyHistory(record, result!)
+    if (!rotation) {
+      throw new ApplicationError(
+        'STALE_RECORD',
+        'UNDO_REGISTRY_MISMATCH: repository rows do not match journey history'
+      )
+    }
+    const updated = this.layoutRegistry.markJourneyUndone(canvasId, record.undoToken, rotation)
+    if (!updated) {
+      // 结构上不可达（同步执行 + 入口已验证 token/stage/source）；一旦发生必须显式暴露，
+      // 不得静默返回成功或掩盖「库已写、Registry 未翻转」。
+      throw new ApplicationError(
+        'STALE_RECORD',
+        'UNDO_REGISTRY_MISMATCH: database committed but registry transition failed'
+      )
+    }
+    this.events.emit('canvas')
+    const changed = result!.rows.filter((row) => row.changed)
+    return {
+      undone: changed.length,
+      changedIds: changed.map((row) => row.placementId),
+      canUndo: false
+    }
+  }
+
+  /**
+   * Batch 6.3.2：Journey Manual Unpin 历史 Redo（`source === 'journey-unpin'` 专用分支）。
+   *
+   * 目标 manual = afterManual，expected / 指纹取记录当前轮换后的基线。
+   * 逻辑 STALE / placement 缺失 → 三重匹配清槽并返回 `stale_redo`（不新增 IPC 状态值）；
+   * 普通数据库异常 → 不清槽、不轮换、不 emit、原样抛出。
+   */
+  private redoJourneyManualUnpin(
+    record: CanvasJourneyUnpinUndoRecord,
+    redoToken: string
+  ): CanvasLayoutRedoResult {
+    const canvasId = record.canvasId
+    const staleResult = (): CanvasLayoutRedoResult => {
+      this.layoutRegistry.clearStaleRecord(canvasId, { stage: 'undone', token: redoToken })
+      return { status: 'stale_redo', canvasId, undoToken: null, redone: 0, changedIds: [] }
+    }
+    const snapshotInput = buildJourneyManualSnapshotInput(record, 'redo', this.now())
+    if (snapshotInput === null) return staleResult()
+    let result: JourneyManualSnapshotResult | null
+    try {
+      result = applyJourneyManualSnapshot(this.db, snapshotInput)
+    } catch (cause) {
+      if (isJourneyManualSnapshotStale(cause)) return staleResult()
+      throw cause
+    }
+    if (!result) return staleResult()
+    const rotation = rotateJourneyHistory(record, result)
+    if (!rotation) {
+      throw new ApplicationError(
+        'STALE_RECORD',
+        'REDO_REGISTRY_MISMATCH: repository rows do not match journey history'
+      )
+    }
+    const updated = this.layoutRegistry.markJourneyRedone(canvasId, redoToken, rotation)
+    if (!updated) {
+      throw new ApplicationError(
+        'STALE_RECORD',
+        'REDO_REGISTRY_MISMATCH: database committed but registry transition failed'
+      )
+    }
+    this.events.emit('canvas')
+    const changed = result.rows.filter((row) => row.changed)
+    return {
+      status: 'applied',
+      canvasId,
+      undoToken: updated.undoToken,
+      redone: changed.length,
+      changedIds: changed.map((row) => row.placementId)
     }
   }
 
@@ -1632,7 +1759,21 @@ export class CanvasService {
         `event ${input.eventId} has no placement on journey ${input.journeyId} in canvas ${input.canvasId}`
       )
     }
-    if (result.changed) this.events.emit('canvas')
+    if (result.changed) {
+      // Batch 6.3.2：仅在真实变化且事务已提交后登记历史（权威 before/after + 事务内指纹）。
+      this.layoutRegistry.setUndo(
+        buildJourneyUnpinHistoryRecord({
+          canvasId: input.canvasId,
+          journeyId: input.journeyId,
+          scope: 'journey-event',
+          occupiedFingerprint: result.occupiedFingerprint,
+          journeyEntries: [
+            journeyHistoryEntryFromPlacement('journey-event', result.before, result.after)
+          ]
+        })
+      )
+      this.events.emit('canvas')
+    }
     const postEvents = events.map((row) =>
       row.eventId === input.eventId ? result.after : row
     )
@@ -1729,7 +1870,29 @@ export class CanvasService {
         `journey ${input.journeyId} is not on canvas ${input.canvasId}`
       )
     }
-    if (result.changed) this.events.emit('canvas')
+    if (result.changed) {
+      // Batch 6.3.2：整组历史必须保存分组行 + **全部** Event 行（含本次未变化行），
+      // 以满足 `applyJourneyManualSnapshot` 的完整成员集合校验。
+      this.layoutRegistry.setUndo(
+        buildJourneyUnpinHistoryRecord({
+          canvasId: input.canvasId,
+          journeyId: input.journeyId,
+          scope: 'journey-group',
+          occupiedFingerprint: result.occupiedFingerprint,
+          journeyEntries: [
+            journeyHistoryEntryFromPlacement(
+              'journey-group',
+              result.group.before,
+              result.group.after
+            ),
+            ...result.events.map((entry) =>
+              journeyHistoryEntryFromPlacement('journey-event', entry.before, entry.after)
+            )
+          ]
+        })
+      )
+      this.events.emit('canvas')
+    }
     return {
       kind: 'group',
       canvasId: input.canvasId,
@@ -1904,6 +2067,176 @@ function mapJourneyPlacementError(cause: unknown): unknown {
     return new ApplicationError('STALE_RECORD', cause.message)
   }
   return cause
+}
+
+/** SQLite 驱动层异常（含触发器 RAISE(ABORT)）与 Repository 逻辑 stale 的区分依据。 */
+function isSqliteDriverError(cause: unknown): boolean {
+  if (!(cause instanceof Error)) return false
+  const code = (cause as { code?: unknown }).code
+  return typeof code === 'string' && code.startsWith('SQLITE_')
+}
+
+/**
+ * Batch 6.3.2：`applyJourneyManualSnapshot` 的逻辑冲突（placement 缺失以外的全部
+ * STALE 条件）统一以普通 `Error` + `STALE_RECORD: ` 前缀表达。这里额外要求
+ * 「非 SQLite 驱动错误、非 ApplicationError」，避免把触发器错误（即使消息以
+ * `STALE_RECORD: ` 开头）或调用方错误误判为可清理的逻辑 stale。
+ */
+function isJourneyManualSnapshotStale(cause: unknown): cause is Error {
+  return (
+    cause instanceof Error &&
+    cause.name === 'Error' &&
+    !isSqliteDriverError(cause) &&
+    cause.message.startsWith('STALE_RECORD: ')
+  )
+}
+
+/** 从 Repository 权威 before/after 构造 Journey 历史行快照（expected 取 after）。 */
+function journeyHistoryEntryFromPlacement(
+  kind: 'journey-group' | 'journey-event',
+  before: JourneyPlacement,
+  after: JourneyPlacement
+): JourneyHistoryEntry {
+  return {
+    kind,
+    placementId: after.id,
+    eventId: after.eventId,
+    journeyId: after.journeyId,
+    expected: {
+      positionX: after.positionX,
+      positionY: after.positionY,
+      updatedAt: after.updatedAt,
+      isPositionManual: after.isPositionManual
+    },
+    beforeManual: before.isPositionManual,
+    afterManual: after.isPositionManual
+  }
+}
+
+/** 构造待登记的 Journey Unpin 历史记录（仅由 changed === true 的 Unpin 结果调用）。 */
+function buildJourneyUnpinHistoryRecord(input: {
+  canvasId: string
+  journeyId: string
+  scope: 'journey-event' | 'journey-group'
+  occupiedFingerprint: string
+  journeyEntries: JourneyHistoryEntry[]
+}): CanvasJourneyUnpinUndoRecord {
+  return {
+    undoToken: crypto.randomUUID(),
+    redoToken: null,
+    canvasId: input.canvasId,
+    source: 'journey-unpin',
+    stage: 'did',
+    sourcePlanId: null,
+    sourceOperationId: null,
+    occupiedFingerprint: input.occupiedFingerprint,
+    entries: [],
+    scope: input.scope,
+    journeyId: input.journeyId,
+    journeyEntries: input.journeyEntries
+  }
+}
+
+function expectedFromJourneyHistory(entry: JourneyHistoryEntry): JourneyPlacementExpected {
+  return {
+    expectedPositionX: entry.expected.positionX,
+    expectedPositionY: entry.expected.positionY,
+    expectedUpdatedAt: entry.expected.updatedAt,
+    expectedIsPositionManual: entry.expected.isPositionManual
+  }
+}
+
+/**
+ * 从 Journey 历史记录构造 Repository 双向原语输入：
+ * Undo 目标 = `beforeManual`，Redo 目标 = `afterManual`；expected 与指纹取记录当前基线。
+ * 记录结构不完整（不应发生）返回 null，由调用方按对应 stale 语义处理。
+ */
+function buildJourneyManualSnapshotInput(
+  record: CanvasJourneyUnpinUndoRecord,
+  mode: 'undo' | 'redo',
+  now: number
+): JourneyManualSnapshotInput | null {
+  const targetManual = (entry: JourneyHistoryEntry): boolean =>
+    mode === 'undo' ? entry.beforeManual : entry.afterManual
+  if (record.scope === 'journey-event') {
+    if (record.journeyEntries.length !== 1) return null
+    const entry = record.journeyEntries[0]!
+    if (entry.kind !== 'journey-event' || entry.eventId === null) return null
+    return {
+      canvasId: record.canvasId,
+      journeyId: record.journeyId,
+      now,
+      expectedOccupiedFingerprint: record.occupiedFingerprint,
+      scope: {
+        kind: 'event',
+        eventId: entry.eventId,
+        placementId: entry.placementId,
+        expected: expectedFromJourneyHistory(entry),
+        targetIsPositionManual: targetManual(entry)
+      }
+    }
+  }
+  const groupEntry = record.journeyEntries.find((entry) => entry.kind === 'journey-group')
+  const eventEntries = record.journeyEntries.filter((entry) => entry.kind === 'journey-event')
+  if (!groupEntry || groupEntry.eventId !== null) return null
+  if (record.journeyEntries.length !== 1 + eventEntries.length) return null
+  if (eventEntries.some((entry) => entry.eventId === null)) return null
+  if (new Set(eventEntries.map((entry) => entry.eventId!)).size !== eventEntries.length) return null
+  return {
+    canvasId: record.canvasId,
+    journeyId: record.journeyId,
+    now,
+    expectedOccupiedFingerprint: record.occupiedFingerprint,
+    scope: {
+      kind: 'group',
+      expectedGroup: {
+        placementId: groupEntry.placementId,
+        expected: expectedFromJourneyHistory(groupEntry),
+        targetIsPositionManual: targetManual(groupEntry)
+      },
+      expectedEvents: eventEntries.map((entry) => ({
+        eventId: entry.eventId!,
+        placementId: entry.placementId,
+        expected: expectedFromJourneyHistory(entry),
+        targetIsPositionManual: targetManual(entry)
+      }))
+    }
+  }
+}
+
+/**
+ * 用 Repository 返回的权威 rows 轮换历史记录的全部 expected（含 updatedAt）与指纹。
+ * rows 必须与记录逐行同构（kind / eventId / placementId 一致），否则返回 null——
+ * 结构上不可达；显式暴露而不是静默接受错位基线。
+ */
+function rotateJourneyHistory(
+  record: CanvasJourneyUnpinUndoRecord,
+  result: JourneyManualSnapshotResult
+): JourneyHistoryRotation | null {
+  const rows = result.rows
+  if (rows.length !== record.journeyEntries.length) return null
+  const byPlacementId = new Map(rows.map((row) => [row.placementId, row]))
+  if (byPlacementId.size !== rows.length) return null
+  const rotated: JourneyHistoryEntry[] = []
+  for (const entry of record.journeyEntries) {
+    const row = byPlacementId.get(entry.placementId)
+    if (!row) return null
+    const expectedKind = entry.kind === 'journey-group' ? 'group' : 'event'
+    if (row.kind !== expectedKind || row.eventId !== entry.eventId) return null
+    rotated.push({
+      ...entry,
+      expected: {
+        positionX: row.after.positionX,
+        positionY: row.after.positionY,
+        updatedAt: row.after.updatedAt,
+        isPositionManual: row.after.isPositionManual
+      }
+    })
+  }
+  return {
+    journeyEntries: rotated,
+    occupiedFingerprint: result.occupiedFingerprint
+  }
 }
 
 /** 稳定 eventId 排序（UTF-16 码元序，与 Repository 返回顺序口径一致）。 */

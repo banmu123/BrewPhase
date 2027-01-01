@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { CanvasLayoutRegistry } from '../../src/main/application/canvas/canvas-layout'
+import {
+  CanvasLayoutRegistry,
+  type CanvasNodeUndoRecord
+} from '../../src/main/application/canvas/canvas-layout'
 import { buildCanvasGraphLayout, type CanvasGraphNode } from '../../src/shared/domain/canvas-graph-layout'
 import {
   computeCanvasLayoutDigest,
@@ -290,7 +293,7 @@ describe('CanvasLayoutRegistry 计划有效期与取消', () => {
 })
 
 describe('CanvasLayoutRegistry 统一操作记录（Batch 5.7.3.1：source / stage）', () => {
-  function makeRecord(overrides?: Partial<Parameters<CanvasLayoutRegistry['setUndo']>[0]>) {
+  function makeRecord(overrides?: Partial<CanvasNodeUndoRecord>) {
     return {
       undoToken: 'token-1',
       redoToken: null,
@@ -381,7 +384,7 @@ describe('CanvasLayoutRegistry 统一操作记录（Batch 5.7.3.1：source / sta
 })
 
 describe('CanvasLayoutRegistry Redo（Batch 5.7.3.2）', () => {
-  function makeRecord(overrides?: Partial<Parameters<CanvasLayoutRegistry['setUndo']>[0]>) {
+  function makeRecord(overrides?: Partial<CanvasNodeUndoRecord>) {
     return {
       undoToken: 'token-1',
       redoToken: null,
@@ -501,7 +504,7 @@ describe('CanvasLayoutRegistry Redo（Batch 5.7.3.2）', () => {
 })
 
 describe('CanvasLayoutRegistry 快照不可变性与精确清理（5.7.3.2 补充约束 §3/§4）', () => {
-  function makeRecord(overrides?: Partial<Parameters<CanvasLayoutRegistry['setUndo']>[0]>) {
+  function makeRecord(overrides?: Partial<CanvasNodeUndoRecord>) {
     return {
       undoToken: 'token-1',
       redoToken: null,

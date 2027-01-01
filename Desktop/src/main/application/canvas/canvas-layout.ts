@@ -39,7 +39,37 @@ export type CanvasUndoSource = 'layout-plan' | 'drop-avoidance'
 /** 单步操作阶段：did = 已执行可撤销；undone = 已撤销待 Redo（Batch 5.7.3.2）。 */
 export type CanvasUndoStage = 'did' | 'undone'
 
-export type CanvasUndoRecord = {
+/** Journey Unpin 历史的操作范围：单个 Event 行 / 整组（分组行 + 全部 Event 行）。 */
+export type JourneyHistoryScope = 'journey-event' | 'journey-group'
+
+/** Journey 历史中每行的当前权威 CAS 基线（Drizzle/Repository 字段名口径的 camelCase 镜像）。 */
+export type JourneyHistoryExpected = {
+  positionX: number
+  positionY: number
+  updatedAt: number
+  isPositionManual: boolean
+}
+
+/**
+ * Journey Unpin 历史记录中的单行快照（Batch 6.3.2）：
+ * - `beforeManual` / `afterManual` 是逻辑端点（Undo 目标 / Redo 目标）；
+ * - `expected` 是**当前 stage** 下数据库应有的权威基线（含 updatedAt），每次成功
+ *   Undo / Redo 后必须整行替换为 Repository 返回的 `after` 值（时间戳轮换）。
+ */
+export type JourneyHistoryEntry = {
+  kind: 'journey-group' | 'journey-event'
+  /** `canvas_journey_placements.id` */
+  placementId: string
+  /** 分组行 null；事件行 eventId */
+  eventId: string | null
+  journeyId: string
+  expected: JourneyHistoryExpected
+  beforeManual: boolean
+  afterManual: boolean
+}
+
+/** 节点坐标 / 尺寸历史记录（LayoutPlan / Record Drop 共用；Batch 5.7.3.1）。 */
+export type CanvasNodeUndoRecord = {
   undoToken: string
   /** 成功 Undo 后签发，供 Batch 5.7.3.2 Redo 消费；did 阶段恒为 null。 */
   redoToken: string | null
@@ -53,6 +83,44 @@ export type CanvasUndoRecord = {
   /** 提交时的静态障碍指纹（排除全部受影响节点）；Undo/Redo 必须复核这一快照而非重新生成。 */
   occupiedFingerprint: string
   entries: CanvasUndoEntry[]
+  /** 判别联合互斥标记：节点记录永不携带 Journey 条目。 */
+  journeyEntries?: never
+}
+
+/**
+ * Journey Manual Unpin 历史记录（Batch 6.3.2，按 `source: 'journey-unpin'` 判别）：
+ * - 只由 `unpinJourneyEventOnCanvas` / `unpinJourneyOnCanvas` 在 `changed === true` 时登记；
+ * - 整组记录保存分组行 + **全部** Event 行（含本次未变化的行），满足
+ *   `applyJourneyManualSnapshot` 的完整成员集合校验；
+ * - 与节点记录共享同一单槽 / stage / token 状态机，但执行分支完全独立，
+ *   永不进入 `moveNodes`。
+ */
+export type CanvasJourneyUnpinUndoRecord = {
+  undoToken: string
+  redoToken: string | null
+  canvasId: string
+  source: 'journey-unpin'
+  stage: CanvasUndoStage
+  /** Journey Unpin 不来自 LayoutPlan / Drop 操作；保留字段仅为统一读取（恒为 null）。 */
+  sourcePlanId: null
+  sourceOperationId: null
+  /** 当前 stage 对应状态的完整画布占用指纹（Repository 事务内写后返回）。 */
+  occupiedFingerprint: string
+  /** 恒为空数组：Journey 变化行只存于 `journeyEntries`，结构上不进入节点执行路径。 */
+  entries: CanvasUndoEntry[]
+  scope: JourneyHistoryScope
+  journeyId: string
+  /** 单 Event：1 行；整组：分组行 + 全部 Event 行（顺序与 Repository rows 一致）。 */
+  journeyEntries: JourneyHistoryEntry[]
+}
+
+/** 判别联合：按 `source` 区分节点历史（layout-plan / drop-avoidance）与 Journey Unpin 历史。 */
+export type CanvasUndoRecord = CanvasNodeUndoRecord | CanvasJourneyUnpinUndoRecord
+
+/** Journey 成功 Undo / Redo 后允许写回 Registry 的轮换数据（仅来自 Repository 返回）。 */
+export type JourneyHistoryRotation = {
+  journeyEntries: JourneyHistoryEntry[]
+  occupiedFingerprint: string
 }
 
 type StoredPlan = { canvasId: string; plan: CanvasLayoutPlan; createdAt: number }
@@ -124,8 +192,18 @@ export class CanvasLayoutRegistry {
    * 不把 Registry 内部可变对象暴露给外部调用者，Service 构造 Undo/Redo 更新集合
    * 时的任何意外修改都不会影响 entries / source / operationId / occupiedFingerprint。
    * Token 状态只能经 markUndone / markRedone / setUndo / clearStaleRecord 转换。
+   *
+   * Batch 6.3.2：Journey 记录同样逐行深拷贝 `journeyEntries` 与每行 `expected`
+   * （以及空的 `entries` 数组），外部修改快照不得影响内部记录。
    */
   private static snapshotRecord(record: CanvasUndoRecord): CanvasUndoRecord {
+    if (record.source === 'journey-unpin') {
+      return {
+        ...record,
+        entries: [],
+        journeyEntries: CanvasLayoutRegistry.cloneJourneyEntries(record.journeyEntries)
+      }
+    }
     return {
       ...record,
       entries: record.entries.map((entry) => ({
@@ -134,6 +212,35 @@ export class CanvasLayoutRegistry {
         after: { ...entry.after }
       }))
     }
+  }
+
+  private static cloneJourneyEntries(
+    entries: readonly JourneyHistoryEntry[]
+  ): JourneyHistoryEntry[] {
+    return entries.map((entry) => ({
+      ...entry,
+      expected: { ...entry.expected }
+    }))
+  }
+
+  /** 校验轮换数据与当前记录逐行同构（身份 / 顺序一致），防止 Registry 接受错位轮换。 */
+  private static isMatchingJourneyRotation(
+    record: CanvasJourneyUnpinUndoRecord,
+    rotation: JourneyHistoryRotation
+  ): boolean {
+    if (rotation.journeyEntries.length !== record.journeyEntries.length) return false
+    return record.journeyEntries.every((entry, index) => {
+      const next = rotation.journeyEntries[index]
+      return (
+        next !== undefined &&
+        next.kind === entry.kind &&
+        next.placementId === entry.placementId &&
+        next.eventId === entry.eventId &&
+        next.journeyId === entry.journeyId &&
+        next.beforeManual === entry.beforeManual &&
+        next.afterManual === entry.afterManual
+      )
+    })
   }
 
   getUndo(canvasId: string): CanvasUndoRecord | null {
@@ -186,6 +293,72 @@ export class CanvasLayoutRegistry {
     }
     this.undoByCanvas.set(canvasId, updated)
     return updated
+  }
+
+  /**
+   * Batch 6.3.2：Journey 记录 Undo 成功后的状态转换 + 基线轮换。
+   * 仅当记录存在、`source === 'journey-unpin'`、仍处于 did 且 undoToken 精确匹配、
+   * 轮换数据与当前记录逐行同构时生效；其余情况返回 null 且不改动记录。
+   * 轮换的 `journeyEntries`（含最新 expected.updatedAt）与 `occupiedFingerprint`
+   * 必须来自 Repository 事务成功返回的权威结果。
+   */
+  markJourneyUndone(
+    canvasId: string,
+    undoToken: string,
+    rotation: JourneyHistoryRotation
+  ): CanvasJourneyUnpinUndoRecord | null {
+    const record = this.undoByCanvas.get(canvasId)
+    if (
+      !record ||
+      record.source !== 'journey-unpin' ||
+      record.stage !== 'did' ||
+      record.undoToken !== undoToken ||
+      !CanvasLayoutRegistry.isMatchingJourneyRotation(record, rotation)
+    ) {
+      return null
+    }
+    const updated: CanvasJourneyUnpinUndoRecord = {
+      ...record,
+      stage: 'undone',
+      redoToken: randomUUID(),
+      journeyEntries: CanvasLayoutRegistry.cloneJourneyEntries(rotation.journeyEntries),
+      occupiedFingerprint: rotation.occupiedFingerprint
+    }
+    this.undoByCanvas.set(canvasId, updated)
+    return CanvasLayoutRegistry.snapshotRecord(updated) as CanvasJourneyUnpinUndoRecord
+  }
+
+  /**
+   * Batch 6.3.2：Journey 记录 Redo 成功后的状态转换 + 基线轮换。
+   * 仅当记录存在、`source === 'journey-unpin'`、仍处于 undone 且 redoToken 精确匹配、
+   * 轮换数据与当前记录逐行同构时生效；成功时签发新 undoToken、清空 redoToken、
+   * stage 恢复 did。
+   */
+  markJourneyRedone(
+    canvasId: string,
+    redoToken: string,
+    rotation: JourneyHistoryRotation
+  ): CanvasJourneyUnpinUndoRecord | null {
+    const record = this.undoByCanvas.get(canvasId)
+    if (
+      !record ||
+      record.source !== 'journey-unpin' ||
+      record.stage !== 'undone' ||
+      record.redoToken !== redoToken ||
+      !CanvasLayoutRegistry.isMatchingJourneyRotation(record, rotation)
+    ) {
+      return null
+    }
+    const updated: CanvasJourneyUnpinUndoRecord = {
+      ...record,
+      undoToken: randomUUID(),
+      stage: 'did',
+      redoToken: null,
+      journeyEntries: CanvasLayoutRegistry.cloneJourneyEntries(rotation.journeyEntries),
+      occupiedFingerprint: rotation.occupiedFingerprint
+    }
+    this.undoByCanvas.set(canvasId, updated)
+    return CanvasLayoutRegistry.snapshotRecord(updated) as CanvasJourneyUnpinUndoRecord
   }
 
   /**
