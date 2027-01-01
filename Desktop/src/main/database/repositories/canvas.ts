@@ -4,6 +4,7 @@ import { nextNodeOrigin } from '../../../shared/domain/placement'
 import type { Db } from '../client'
 import { canvasNodes, canvasNotes, canvasStrokes, canvases, records } from '../schema'
 import { readJourneyGeometryBundle } from './canvas-journey'
+import { canvasArrangeOccupiedFingerprintFromSnapshot } from './canvas-occupied-snapshot'
 import { recordChange } from './sync-log'
 
 /**
@@ -232,41 +233,12 @@ export function canvasArrangeOccupiedFingerprint(
   canvasId: string,
   movedIds: readonly string[]
 ): string {
-  const moved = new Set(movedIds)
-  const nodeRows = db
-    .select({
-      id: canvasNodes.id,
-      x: canvasNodes.positionX,
-      y: canvasNodes.positionY,
-      width: canvasNodes.width,
-      height: canvasNodes.height,
-      manual: canvasNodes.isPositionManual
-    })
-    .from(canvasNodes)
-    .where(eq(canvasNodes.canvasId, canvasId))
-    .orderBy(asc(canvasNodes.id))
-    .all()
-  const noteRows = db
-    .select({
-      id: canvasNotes.id,
-      x: canvasNotes.positionX,
-      y: canvasNotes.positionY,
-      width: canvasNotes.width,
-      height: canvasNotes.height
-    })
-    .from(canvasNotes)
-    .where(eq(canvasNotes.canvasId, canvasId))
-    .orderBy(asc(canvasNotes.id))
-    .all()
-  const journey = readJourneyGeometryBundle(db, canvasId)
-  const parts = [
-    ...nodeRows
-      .filter((row) => !moved.has(row.id))
-      .map((row) => `n:${row.id}:${row.x},${row.y},${row.width},${row.height},${row.manual ? 1 : 0}`),
-    ...noteRows.map((row) => `t:${row.id}:${row.x},${row.y},${row.width},${row.height}`),
-    ...journey.records.map((record) => record.fingerprint)
-  ]
-  return parts.join('|')
+  return canvasArrangeOccupiedFingerprintFromSnapshot(
+    db,
+    canvasId,
+    movedIds,
+    readJourneyGeometryBundle(db, canvasId).records
+  )
 }
 
 /**

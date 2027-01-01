@@ -8,6 +8,7 @@ import {
 } from '../schema'
 import { computeJourneyGeometry, type JourneyGeometry } from '../../../shared/domain/journey-placement-geometry'
 import type { Rect } from '../../../shared/domain/placement'
+import { canvasArrangeOccupiedFingerprintFromSnapshot } from './canvas-occupied-snapshot'
 
 /**
  * Journey 在画布上的摆位（`canvas_journey_placements`）。
@@ -437,7 +438,13 @@ export type JourneyPlacementUnpinSnapshot = {
   changed: boolean
 }
 
-export type JourneyEventUnpinResult = JourneyPlacementUnpinSnapshot
+export type JourneyEventUnpinResult = JourneyPlacementUnpinSnapshot & {
+  /**
+   * Batch 6.3.1：同一事务内写后（或幂等读取时）计算的权威占用指纹。
+   * 供 Batch 6.3.2 登记 History 使用；Batch 6.2 Service 暂不向 Renderer 暴露。
+   */
+  occupiedFingerprint: string
+}
 
 export type JourneyUnpinResult = {
   /** 任意一行 `isPositionManual` 是否由 true 实际变为 false。 */
@@ -446,6 +453,66 @@ export type JourneyUnpinResult = {
   group: JourneyPlacementUnpinSnapshot
   /** 全部 Event 行完整快照（按 `eventId` 稳定升序；未变化的行同样保留原快照）。 */
   events: JourneyPlacementUnpinSnapshot[]
+  /**
+   * Batch 6.3.1：同一事务内写后（或幂等读取时）计算的权威占用指纹。
+   * 供 Batch 6.3.2 登记 History 使用；Batch 6.2 Service 暂不向 Renderer 暴露。
+   */
+  occupiedFingerprint: string
+}
+
+/**
+ * Batch 6.3.1：双向 Manual Snapshot 单行预期（身份 + 完整 CAS 基线）。
+ * `placementId` 是 `canvas_journey_placements.id`，必须与数据库实际行一致。
+ */
+export type JourneyManualSnapshotTarget = {
+  placementId: string
+  expected: JourneyPlacementExpected
+  targetIsPositionManual: boolean
+}
+
+export type JourneyManualSnapshotEventTarget = JourneyManualSnapshotTarget & {
+  eventId: string
+}
+
+/**
+ * 双向 Manual Snapshot 作用域：
+ * - `event`：只操作单个 Event 行；
+ * - `group`：分组行 + **完整** Event 成员集合（必须包含当前全部 Event，
+ *   含本次不更新的行），Group 与每个 Event 各自持有独立 target。
+ */
+export type JourneyManualSnapshotScope =
+  | ({ kind: 'event'; eventId: string } & JourneyManualSnapshotTarget)
+  | {
+      kind: 'group'
+      expectedGroup: JourneyManualSnapshotTarget
+      expectedEvents: readonly JourneyManualSnapshotEventTarget[]
+    }
+
+export type JourneyManualSnapshotInput = {
+  canvasId: string
+  journeyId: string
+  /** 实际写入行的新 `updated_at`（无变化行不写入、不推进）。 */
+  now: number
+  /** 写入前必须在同一事务内复核的静态占用 / 几何指纹。 */
+  expectedOccupiedFingerprint: string
+  scope: JourneyManualSnapshotScope
+}
+
+export type JourneyManualSnapshotRow = {
+  kind: 'group' | 'event'
+  eventId: string | null
+  placementId: string
+  before: JourneyPlacement
+  after: JourneyPlacement
+  changed: boolean
+}
+
+export type JourneyManualSnapshotResult = {
+  changed: boolean
+  /** 整组：分组行在前，随后全部 Event 行按 eventId 稳定升序（含未变化行）。 */
+  rows: JourneyManualSnapshotRow[]
+  /** 事务内写后重新计算的权威指纹（对应本次写后 / 无变化状态）。 */
+  occupiedFingerprint: string
 }
 
 function compareJourneyEventId(a: string, b: string): number {
@@ -469,33 +536,70 @@ function assertJourneyPlacementSnapshot(
 }
 
 /**
- * 把一行已固定的摆位解除固定：只改 `is_position_manual` 与 `updated_at`，坐标、
- * 尺寸、折叠与其他布局字段不动。
- *
- * UPDATE 的 WHERE 必须带完整 CAS（含 `is_position_manual = ?`）——不允许因为
- * 应用层已比较过 Manual 就省略 SQL 条件。`changes !== 1` 视为 stale 抛错。
+ * 事务内复核 Event 实体归属：即使 placement 行尚未迁移，Event 已被转移到其他
+ * Journey 也必须拒绝（Batch 6.1 语义，6.3.1 新原语复用）。
  */
-function applyJourneyUnpin(
+function assertJourneyEventOwnership(
+  scoped: Db,
+  eventIds: readonly string[],
+  journeyId: string,
+  message: string
+): void {
+  if (eventIds.length === 0) return
+  const ownerRows = scoped
+    .select({ id: agentJourneyEvents.id, journeyId: agentJourneyEvents.journeyId })
+    .from(agentJourneyEvents)
+    .where(inArray(agentJourneyEvents.id, [...eventIds]))
+    .all()
+  const journeyByEventId = new Map(ownerRows.map((row) => [row.id, row.journeyId]))
+  if (eventIds.some((eventId) => journeyByEventId.get(eventId) !== journeyId)) {
+    throw new Error(`STALE_RECORD: ${message}`)
+  }
+}
+
+/**
+ * 在同一 db / transaction 内读取完整几何快照并计算权威指纹。
+ * 与 `canvasArrangeOccupiedFingerprint(db, canvasId, [])` 同口径（不排除任何节点）。
+ */
+function occupiedFingerprintInTransaction(scoped: Db, canvasId: string): string {
+  return canvasArrangeOccupiedFingerprintFromSnapshot(
+    scoped,
+    canvasId,
+    [],
+    readJourneyGeometryBundle(scoped, canvasId).records
+  )
+}
+
+/**
+ * 事务内单行 Manual 写入（Batch 6.1 Unpin 与 Batch 6.3.1 双向原语共用）：
+ * - 目标 Manual 与当前相同 → 零写入、不推进 `updated_at`、`changed:false`，
+ *   `before` 与 `after` 同值但为两个独立对象；
+ * - 否则只改 `is_position_manual` 与 `updated_at`，坐标 / 尺寸 / zIndex / collapsed /
+ *   成员关系不动；UPDATE 的 WHERE 带完整 CAS（placement id、canvas、journey、
+ *   event 归属、position_x、position_y、updated_at、is_position_manual）。
+ */
+function applyJourneyManualWrite(
   scoped: Db,
   before: JourneyPlacement,
   expected: JourneyPlacementExpected,
+  targetIsPositionManual: boolean,
   scope: { canvasId: string; journeyId: string; now: number }
-): JourneyPlacement {
+): JourneyPlacementUnpinSnapshot {
+  if (before.isPositionManual === targetIsPositionManual) {
+    return { before, after: { ...before }, changed: false }
+  }
+  const conditions = [
+    eq(canvasJourneyPlacements.id, before.id),
+    eq(canvasJourneyPlacements.canvasId, scope.canvasId),
+    eq(canvasJourneyPlacements.journeyId, scope.journeyId),
+    ...(before.eventId === null
+      ? [isNull(canvasJourneyPlacements.eventId)]
+      : [eq(canvasJourneyPlacements.eventId, before.eventId)])
+  ]
   const result = scoped
     .update(canvasJourneyPlacements)
-    .set({ isPositionManual: false, updatedAt: scope.now })
-    .where(
-      and(
-        ...withCasConditions(
-          [
-            eq(canvasJourneyPlacements.id, before.id),
-            eq(canvasJourneyPlacements.canvasId, scope.canvasId),
-            eq(canvasJourneyPlacements.journeyId, scope.journeyId)
-          ],
-          expected
-        )
-      )
-    )
+    .set({ isPositionManual: targetIsPositionManual, updatedAt: scope.now })
+    .where(and(...withCasConditions(conditions, expected)))
     .run()
   if (result.changes !== 1) {
     throw new Error('STALE_RECORD: journey placement state changed')
@@ -508,7 +612,7 @@ function applyJourneyUnpin(
   if (!updated) {
     throw new Error('STALE_RECORD: journey placement disappeared after unpin')
   }
-  return toPlacement(updated)
+  return { before, after: toPlacement(updated), changed: true }
 }
 
 /**
@@ -548,26 +652,24 @@ export function unpinJourneyEvent(
       .get()
     if (!row) return null
     // 归属复核：Event 已被转移到其他 Journey 时（即使 placement 行尚未迁移）拒绝
-    const owner = scoped
-      .select({ journeyId: agentJourneyEvents.journeyId })
-      .from(agentJourneyEvents)
-      .where(eq(agentJourneyEvents.id, input.eventId))
-      .get()
-    if (!owner || owner.journeyId !== input.journeyId) {
-      throw new Error('STALE_RECORD: journey event ownership changed')
-    }
+    assertJourneyEventOwnership(
+      scoped,
+      [input.eventId],
+      input.journeyId,
+      'journey event ownership changed'
+    )
     const before = toPlacement(row)
     assertJourneyPlacementSnapshot(before, expected, 'journey event')
-    if (!before.isPositionManual) {
-      // expectedIsPositionManual 已通过校验必为 false：该行本就未固定，零写入幂等返回。
-      return { changed: false, before, after: { ...before } }
-    }
-    const after = applyJourneyUnpin(scoped, before, expected, {
+    const snapshot = applyJourneyManualWrite(scoped, before, expected, false, {
       canvasId: input.canvasId,
       journeyId: input.journeyId,
       now: input.now
     })
-    return { changed: true, before, after }
+    return {
+      ...snapshot,
+      // 事务内写后（或幂等读取时）的权威指纹：Batch 6.3.2 History 登记的精确基线。
+      occupiedFingerprint: occupiedFingerprintInTransaction(scoped, input.canvasId)
+    }
   })
 }
 
@@ -621,17 +723,12 @@ export function unpinJourney(
       throw new Error('STALE_RECORD: journey placement member set changed')
     }
     // Event 归属复核：事件已被转移到其他 Journey 时即使 placement 行尚未迁移也拒绝
-    if (actualEventIds.length > 0) {
-      const ownerRows = scoped
-        .select({ id: agentJourneyEvents.id, journeyId: agentJourneyEvents.journeyId })
-        .from(agentJourneyEvents)
-        .where(inArray(agentJourneyEvents.id, actualEventIds))
-        .all()
-      const journeyByEventId = new Map(ownerRows.map((row) => [row.id, row.journeyId]))
-      if (actualEventIds.some((eventId) => journeyByEventId.get(eventId) !== input.journeyId)) {
-        throw new Error('STALE_RECORD: journey placement event ownership changed')
-      }
-    }
+    assertJourneyEventOwnership(
+      scoped,
+      actualEventIds,
+      input.journeyId,
+      'journey placement event ownership changed'
+    )
 
     // 4. 逐行完整快照校验
     assertJourneyPlacementSnapshot(groupRow, input.expectedGroup, 'journey group')
@@ -641,32 +738,197 @@ export function unpinJourney(
       assertJourneyPlacementSnapshot(row, expected, 'journey event')
     }
 
-    // 5. 只对仍固定的行做条件 UPDATE；未固定的行零写入
-    const unpinIfPinned = (
-      row: JourneyPlacement,
-      expected: JourneyPlacementExpected
-    ): JourneyPlacementUnpinSnapshot => {
-      if (!row.isPositionManual) {
-        return { before: row, after: { ...row }, changed: false }
-      }
-      const after = applyJourneyUnpin(scoped, row, expected, {
-        canvasId: input.canvasId,
-        journeyId: input.journeyId,
-        now: input.now
-      })
-      return { before: row, after, changed: true }
-    }
-
-    const group = unpinIfPinned(groupRow, input.expectedGroup)
+    // 5. 只对仍固定的行做条件 UPDATE；未固定的行零写入（Batch 6.3.1 共享 helper）
+    const scope = { canvasId: input.canvasId, journeyId: input.journeyId, now: input.now }
+    const group = applyJourneyManualWrite(scoped, groupRow, input.expectedGroup, false, scope)
     const events = eventRows.map((row) =>
-      unpinIfPinned(row, expectedByEventId.get(row.eventId!)!)
+      applyJourneyManualWrite(
+        scoped,
+        row,
+        expectedByEventId.get(row.eventId!)!,
+        false,
+        scope
+      )
     )
 
-    // 6. 返回完整 before/after 快照（含未变化行）
+    // 6. 返回完整 before/after 快照（含未变化行）与事务内写后权威指纹
     return {
       changed: group.changed || events.some((item) => item.changed),
       group,
-      events
+      events,
+      occupiedFingerprint: occupiedFingerprintInTransaction(scoped, input.canvasId)
+    }
+  })
+}
+
+/**
+ * 双向 Journey Manual Snapshot 原语（Batch 6.3.1）：
+ * 在单事务内把指定行（单 Event 或 Group + 完整 Event 成员集合）的
+ * `is_position_manual` 从当前状态切换到每行独立的 `targetIsPositionManual`。
+ *
+ * 仅供内部 History Service（Batch 6.3.2 Undo / Redo）使用，不作为 Renderer
+ * 写接口公开；Batch 6.1 的 `unpinJourneyEvent` / `unpinJourney` 语义保持不变。
+ *
+ * 事务内顺序：
+ * 1. 读权威行（缺失返回 `null`；身份 / 成员集合 / 归属不符抛 `STALE_RECORD`）；
+ * 2. 逐行校验 expected 快照（坐标 / `updated_at` / Manual）；
+ * 3. 以同一 db / transaction 计算当前指纹并与 `expectedOccupiedFingerprint` 比对；
+ * 4. 只对目标 Manual 与当前不同的行执行带完整 CAS 的条件 UPDATE（无变化行零写入、
+ *    不推进 `updated_at`）；
+ * 5. 读回权威行（返回完整 before/after，含未变化行）；
+ * 6. 在同一事务内重新计算写后指纹并返回（提交前完成）。
+ *
+ * 任意一步失败整个事务回滚；不写 `change_log`、不 touch Canvas、不修改坐标 /
+ * 尺寸 / zIndex / collapsed / 成员关系。
+ */
+export function applyJourneyManualSnapshot(
+  db: Db,
+  input: JourneyManualSnapshotInput
+): JourneyManualSnapshotResult | null {
+  const scope = input.scope
+  if (scope.kind === 'group') {
+    const seenEventIds = new Set<string>()
+    for (const item of scope.expectedEvents) {
+      if (seenEventIds.has(item.eventId)) {
+        throw new Error(
+          `journey manual snapshot expected events contain duplicate eventId: ${item.eventId}`
+        )
+      }
+      seenEventIds.add(item.eventId)
+    }
+  }
+
+  return db.transaction((tx) => {
+    const scoped = tx as unknown as Db
+
+    if (scope.kind === 'event') {
+      const row = scoped
+        .select()
+        .from(canvasJourneyPlacements)
+        .where(eq(canvasJourneyPlacements.id, scope.placementId))
+        .get()
+      if (!row) return null
+      // Canvas / Journey / Event / Placement 四重身份必须全部一致（拒绝跨 Canvas / Journey 写入）
+      if (
+        row.canvasId !== input.canvasId ||
+        row.journeyId !== input.journeyId ||
+        row.eventId !== scope.eventId
+      ) {
+        throw new Error('STALE_RECORD: journey event placement identity changed')
+      }
+      assertJourneyEventOwnership(
+        scoped,
+        [scope.eventId],
+        input.journeyId,
+        'journey event ownership changed'
+      )
+      const before = toPlacement(row)
+      assertJourneyPlacementSnapshot(before, scope.expected, 'journey event')
+      if (occupiedFingerprintInTransaction(scoped, input.canvasId) !== input.expectedOccupiedFingerprint) {
+        throw new Error('STALE_RECORD: canvas occupied fingerprint changed')
+      }
+      const snapshot = applyJourneyManualWrite(
+        scoped,
+        before,
+        scope.expected,
+        scope.targetIsPositionManual,
+        { canvasId: input.canvasId, journeyId: input.journeyId, now: input.now }
+      )
+      return {
+        changed: snapshot.changed,
+        rows: [
+          {
+            kind: 'event' as const,
+            eventId: scope.eventId,
+            placementId: before.id,
+            before: snapshot.before,
+            after: snapshot.after,
+            changed: snapshot.changed
+          }
+        ],
+        occupiedFingerprint: occupiedFingerprintInTransaction(scoped, input.canvasId)
+      }
+    }
+
+    // Group scope：分组行 + 完整 Event 成员集合（含本次不更新的行）
+    const groupRow = getGroupPlacement(scoped, input.canvasId, input.journeyId)
+    if (!groupRow) return null
+    if (groupRow.id !== scope.expectedGroup.placementId) {
+      throw new Error('STALE_RECORD: journey group placement identity changed')
+    }
+    const eventRows = listEventPlacements(scoped, input.canvasId, input.journeyId).sort((a, b) =>
+      compareJourneyEventId(a.eventId!, b.eventId!)
+    )
+    const actualEventIds = eventRows.map((row) => row.eventId!)
+    const expectedSorted = [...scope.expectedEvents].sort((a, b) =>
+      compareJourneyEventId(a.eventId, b.eventId)
+    )
+    if (
+      actualEventIds.length !== expectedSorted.length ||
+      actualEventIds.some((eventId, index) => eventId !== expectedSorted[index].eventId)
+    ) {
+      throw new Error('STALE_RECORD: journey placement member set changed')
+    }
+    assertJourneyEventOwnership(
+      scoped,
+      actualEventIds,
+      input.journeyId,
+      'journey placement event ownership changed'
+    )
+    assertJourneyPlacementSnapshot(groupRow, scope.expectedGroup.expected, 'journey group')
+    const expectedByEventId = new Map(expectedSorted.map((item) => [item.eventId, item]))
+    for (const row of eventRows) {
+      const item = expectedByEventId.get(row.eventId!)!
+      if (row.id !== item.placementId) {
+        throw new Error('STALE_RECORD: journey event placement identity changed')
+      }
+      assertJourneyPlacementSnapshot(row, item.expected, 'journey event')
+    }
+    if (occupiedFingerprintInTransaction(scoped, input.canvasId) !== input.expectedOccupiedFingerprint) {
+      throw new Error('STALE_RECORD: canvas occupied fingerprint changed')
+    }
+
+    const writeScope = { canvasId: input.canvasId, journeyId: input.journeyId, now: input.now }
+    const groupSnapshot = applyJourneyManualWrite(
+      scoped,
+      groupRow,
+      scope.expectedGroup.expected,
+      scope.expectedGroup.targetIsPositionManual,
+      writeScope
+    )
+    const eventSnapshots = eventRows.map((row) => {
+      const item = expectedByEventId.get(row.eventId!)!
+      const snapshot = applyJourneyManualWrite(
+        scoped,
+        row,
+        item.expected,
+        item.targetIsPositionManual,
+        writeScope
+      )
+      return {
+        kind: 'event' as const,
+        eventId: row.eventId,
+        placementId: row.id,
+        before: snapshot.before,
+        after: snapshot.after,
+        changed: snapshot.changed
+      }
+    })
+    const rows: JourneyManualSnapshotRow[] = [
+      {
+        kind: 'group',
+        eventId: null,
+        placementId: groupRow.id,
+        before: groupSnapshot.before,
+        after: groupSnapshot.after,
+        changed: groupSnapshot.changed
+      },
+      ...eventSnapshots
+    ]
+    return {
+      changed: rows.some((row) => row.changed),
+      rows,
+      occupiedFingerprint: occupiedFingerprintInTransaction(scoped, input.canvasId)
     }
   })
 }

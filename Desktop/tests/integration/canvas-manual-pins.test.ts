@@ -906,7 +906,13 @@ describe('Batch 6.1：Journey Manual Unpin Repository', () => {
       ...casOf(snapshot),
       now: UNPIN_NOW
     })
-    expect(result).toEqual({ changed: false, before: snapshot, after: snapshot })
+    expect(result).toEqual({
+      changed: false,
+      before: snapshot,
+      after: snapshot,
+      // Batch 6.3.1：Repository 结果新增事务内权威指纹（无变化时即当前状态指纹）。
+      occupiedFingerprint: canvasRepo.canvasArrangeOccupiedFingerprint(handle.db, canvasId, [])
+    })
     expect(currentEvent(eventIds[0])).toEqual(snapshot)
     expect(currentEvent(eventIds[0]).updatedAt).toBe(snapshot.updatedAt)
   })
