@@ -12,6 +12,8 @@ import {
   type JourneyEvidenceLoadState
 } from '../records/journey-evidence-view'
 import { canvasEvidenceSectionView } from './journey-evidence-section'
+import { summarizeJourneyUnpin } from './journey-unpin-ui'
+import type { JourneyUnpinHandlerResult } from './journey-unpin-handlers'
 import {
   createArtifactController,
   type ArtifactController,
@@ -41,12 +43,210 @@ export function JourneyInspectorBody(props: {
   eventId: string | null
   canvasId: string
   recordNodes: CanvasNodeWithRecord[]
+  /**
+   * Batch 6.3.3.4：当前画布是否存在在途操作 lease（CanvasPage 经共享
+   * Coordinator 的 useSyncExternalStore 投影）。 true 时禁用 Unpin 入口。
+   */
+  operationLeaseBusy: boolean
+  /** Batch 6.3.3.3 的唯一业务入口：单 Event 解除固定（含 expected/IPC/历史/Barrier）。 */
+  unpinEvent: (journeyId: string, eventId: string) => Promise<JourneyUnpinHandlerResult>
+  /** 整组解除固定。Inspector 不直接触碰 IPC / Coordinator / History Token。 */
+  unpinJourney: (journeyId: string) => Promise<JourneyUnpinHandlerResult>
   onChanged: () => void
   onRemove: () => void
 }) {
   const { t, formatDate } = useI18n()
   const { journey, eventId } = props
   const journeyId = journey.placement.journey_id
+
+  // ══ Batch 6.3.3.4：Journey 手动固定状态与解除固定 ═══════════════════════
+  /**
+   * 固定状态只读真实 DTO（`is_position_manual`），摘要复用 journey-unpin-ui
+   * 的 `summarizeJourneyUnpin`（不在组件里重写第二套计数）。事件摆位在
+   * `journey.nodes`（事件内容 `journey.events` 没有摆位字段）。
+   */
+  const unpinSummary = useMemo(() => summarizeJourneyUnpin(journey), [journey])
+  const eventPlacement = useMemo(
+    () => (eventId ? (journey.nodes.find((node) => node.event_id === eventId) ?? null) : null),
+    [journey.nodes, eventId]
+  )
+  const eventPinned = eventPlacement?.is_position_manual === true
+
+  /**
+   * 操作目标身份保护（§四.4）：发起时捕获 {canvasId, journeyId, eventId}，
+   * 结果返回时与当前选择比对——用户已切换 Journey / Event 时旧结果不渲染、
+   * 旧 pending 不残留到新目标。不取消已进入 Handler 的旧操作（它按原有
+   * Lease、CAS、权威重读与 finally 释放流程自行完成）。
+   */
+  const selectionRef = useRef({ canvasId: props.canvasId, journeyId, eventId })
+  selectionRef.current = { canvasId: props.canvasId, journeyId, eventId }
+
+  type UnpinFeedback = {
+    target: { canvasId: string; journeyId: string; eventId: string | null }
+    kind: 'changed-synced' | 'changed-unsynced' | 'unchanged' | 'stale' | 'busy' | 'invalid-expected' | 'error'
+    message?: string
+  }
+  const [pendingUnpin, setPendingUnpin] = useState<{ journeyId: string; eventId: string | null } | null>(null)
+  /** 同步防重复：React 状态批处理存在渲染间隙，双击保护必须走 ref。 */
+  const pendingUnpinRef = useRef<{ journeyId: string; eventId: string | null } | null>(null)
+  const [unpinFeedback, setUnpinFeedback] = useState<UnpinFeedback | null>(null)
+
+  const eventFeedbackVisible =
+    unpinFeedback !== null &&
+    unpinFeedback.target.canvasId === props.canvasId &&
+    unpinFeedback.target.journeyId === journeyId &&
+    unpinFeedback.target.eventId !== null &&
+    unpinFeedback.target.eventId === eventId
+  const groupFeedbackVisible =
+    unpinFeedback !== null &&
+    unpinFeedback.target.canvasId === props.canvasId &&
+    unpinFeedback.target.journeyId === journeyId &&
+    unpinFeedback.target.eventId === null
+
+  const groupUnpinPending = pendingUnpin?.eventId === null && pendingUnpin.journeyId === journeyId
+  const eventUnpinPending = pendingUnpin?.eventId !== null && pendingUnpin?.eventId === eventId
+
+  /** 统一把 Handler 判别联合映射为反馈；结果目标不匹配当前选择时整体丢弃。 */
+  const settleUnpin = (
+    target: { canvasId: string; journeyId: string; eventId: string | null },
+    result: JourneyUnpinHandlerResult
+  ): void => {
+    const current = selectionRef.current
+    const stillSameTarget =
+      current.canvasId === target.canvasId &&
+      current.journeyId === target.journeyId &&
+      (current.eventId ?? null) === target.eventId
+    if (!stillSameTarget) return
+    let message: string | undefined
+    if (result.status === 'stale' || result.status === 'error') message = result.message
+    else if (result.status === 'invalid-expected') message = result.reason
+    setUnpinFeedback({
+      target,
+      kind:
+        result.status === 'changed'
+          ? result.casSynced
+            ? 'changed-synced'
+            : 'changed-unsynced'
+          : result.status,
+      message
+    })
+  }
+
+  const runEventUnpin = useCallback(async () => {
+    const handler = props.unpinEvent
+    if (!handler || !eventId || pendingUnpinRef.current || props.operationLeaseBusy) return
+    const target = { canvasId: props.canvasId, journeyId, eventId }
+    const pending = { journeyId, eventId }
+    pendingUnpinRef.current = pending
+    setUnpinFeedback(null)
+    setPendingUnpin(pending)
+    try {
+      let result: JourneyUnpinHandlerResult
+      try {
+        result = await handler(journeyId, eventId)
+      } catch (cause) {
+        // Handler 正常路径不 reject（IPC 错误已归类为结果）；防御性兜底按 error 呈现。
+        result = {
+          status: 'error',
+          message: (cause as Error).message,
+          historyRefreshed: false,
+          casSynced: false
+        }
+      }
+      settleUnpin(target, result)
+    } finally {
+      pendingUnpinRef.current = null
+      setPendingUnpin(null)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.unpinEvent, props.operationLeaseBusy, eventId, journeyId, props.canvasId])
+
+  const runGroupUnpin = useCallback(async () => {
+    const handler = props.unpinJourney
+    if (!handler || pendingUnpinRef.current || props.operationLeaseBusy) return
+    // 没有可解除固定内容时禁止操作（按钮层与逻辑层双保险）。
+    if (!unpinSummary.canUnpinJourney) return
+    const scope = t.canvas.journey.unpinConfirmScope(
+      unpinSummary.groupIsManual,
+      unpinSummary.manualEventCount
+    )
+    const confirmed = await confirmAction({
+      title: t.canvas.journey.unpinConfirmTitle,
+      description: scope,
+      confirmLabel: t.canvas.journey.unpinJourney,
+      cancelLabel: t.common.cancel
+    })
+    // 取消确认：零 IPC、零数据库写入、零 History 变化。
+    if (!confirmed) return
+    const target = { canvasId: props.canvasId, journeyId, eventId: null }
+    const pending = { journeyId, eventId: null }
+    pendingUnpinRef.current = pending
+    setUnpinFeedback(null)
+    setPendingUnpin(pending)
+    try {
+      let result: JourneyUnpinHandlerResult
+      try {
+        result = await handler(journeyId)
+      } catch (cause) {
+        result = {
+          status: 'error',
+          message: (cause as Error).message,
+          historyRefreshed: false,
+          casSynced: false
+        }
+      }
+      settleUnpin(target, result)
+    } finally {
+      pendingUnpinRef.current = null
+      setPendingUnpin(null)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    props.unpinJourney,
+    props.operationLeaseBusy,
+    props.canvasId,
+    journeyId,
+    unpinSummary,
+    t
+  ])
+
+  /** 判别联合 → 反馈节点（全部走既有 hint / error 样式与 i18n 键）。 */
+  const unpinFeedbackNode = (kind: UnpinFeedback['kind'], message?: string) => {
+    const { journey: j } = t.canvas
+    switch (kind) {
+      case 'changed-synced':
+        return (
+          <p className="journey-inspector__hint" role="status">
+            ✓ {j.unpinDone}
+          </p>
+        )
+      case 'changed-unsynced':
+        return (
+          <p className="journey-inspector__hint" role="status">
+            ✓ {j.unpinDoneUnsynced}
+          </p>
+        )
+      case 'unchanged':
+        return (
+          <p className="journey-inspector__hint" role="status">
+            {j.unpinUnchanged}
+          </p>
+        )
+      case 'busy':
+        return (
+          <p className="journey-inspector__hint" role="status">
+            {j.unpinBusy}
+          </p>
+        )
+      case 'stale':
+        return <p className="error">{j.unpinStale(message ?? '')}</p>
+      case 'invalid-expected':
+        return <p className="error">{j.unpinInvalidExpected(message ?? '')}</p>
+      case 'error':
+        return <p className="error">{j.unpinError(message ?? '')}</p>
+    }
+  }
+  // ═════════════════════════════════════════════════════════════════════════
 
   const [noteDraft, setNoteDraft] = useState('')
   const [noteState, setNoteState] = useState<'idle' | 'saving' | 'saved'>('idle')
@@ -306,6 +506,23 @@ export function JourneyInspectorBody(props: {
             </span>
           )}
         </div>
+        {/* Batch 6.3.3.4：整组固定摘要与解除入口（摘要来自 summarizeJourneyUnpin）。 */}
+        {unpinSummary.canUnpinJourney && (
+          <div className="journey-inline" style={{ marginTop: 8 }}>
+            <span className="journey-chip">
+              {t.canvas.journey.pinnedSummary(unpinSummary.groupIsManual, unpinSummary.manualEventCount)}
+            </span>
+            <button
+              type="button"
+              className="button"
+              disabled={pendingUnpin !== null || props.operationLeaseBusy}
+              onClick={() => void runGroupUnpin()}
+            >
+              {groupUnpinPending ? t.canvas.journey.unpinPending : t.canvas.journey.unpinJourney}
+            </button>
+          </div>
+        )}
+        {groupFeedbackVisible && unpinFeedback && unpinFeedbackNode(unpinFeedback.kind, unpinFeedback.message)}
         {journey.journey?.goal && <p className="note">{journey.journey.goal}</p>}
       </div>
 
@@ -334,6 +551,22 @@ export function JourneyInspectorBody(props: {
             </span>
             <span className="journey-event__time">{formatDate(event.occurred_at)}</span>
           </div>
+
+          {/* Batch 6.3.3.4：单 Event 固定状态与解除入口（只读 DTO 的 is_position_manual）。 */}
+          {eventPinned && (
+            <div className="journey-inline" style={{ marginTop: 8 }}>
+              <span className="journey-chip">{t.canvas.journey.pinnedBadge}</span>
+              <button
+                type="button"
+                className="button"
+                disabled={pendingUnpin !== null || props.operationLeaseBusy}
+                onClick={() => void runEventUnpin()}
+              >
+                {eventUnpinPending ? t.canvas.journey.unpinPending : t.canvas.journey.unpinEvent}
+              </button>
+            </div>
+          )}
+          {eventFeedbackVisible && unpinFeedback && unpinFeedbackNode(unpinFeedback.kind, unpinFeedback.message)}
 
           <div className="journey-event__title">{event.title}</div>
           {event.summary && <div className="journey-event__summary">{event.summary}</div>}

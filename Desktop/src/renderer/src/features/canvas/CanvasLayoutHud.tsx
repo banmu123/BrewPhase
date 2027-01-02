@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { CanvasActivityMove, CanvasNodeWithRecord } from '@shared/contracts'
 import type { CanvasOperationCoordinator, CanvasOperationLease } from './canvas-operation-coordinator'
+import { createStatusRefreshRequest } from './journey-unpin-handlers'
 import type {
   CanvasLayoutMode,
   CanvasLayoutStatusResult,
@@ -69,6 +70,15 @@ export function CanvasLayoutHud(props: {
    * Journey Unpin 复用同一实例）。HUD 不自行创建第二个 Coordinator。
    */
   operationCoordinator: CanvasOperationCoordinator
+  /**
+   * Batch 6.3.3.3：注册 HUD 权威 History 刷新屏障（Journey Unpin Handler 在
+   * 释放 Lease 前等待它完成）。注册方返回按函数身份保护的注销闭包——旧 HUD
+   * 的 cleanup 绝不误删新 HUD 的注册（G4）。未传时 HUD 不注册，CanvasPage
+   * 的屏障请求立即 false（HUD 未挂载场景 fail-closed 于「无 HUD」语义）。
+   */
+  onRegisterHistoryRefresh?: (
+    refresh: (canvasId: string) => Promise<boolean>
+  ) => (() => void) | void
   onRefresh: () => void
   onTransition: (moves: CanvasActivityMove[]) => void
 }) {
@@ -204,6 +214,37 @@ export function CanvasLayoutHud(props: {
     void fetchStatus(seq)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.historyTick])
+
+  /**
+   * Batch 6.3.3.3：注册 History 刷新屏障（任务书 §八）。refresh 复用本组件的
+   * seqRef 与 fetchStatus：屏障只等待只读 layoutStatus 查询（D5，不等待任何
+   * lease，不会死锁）；Canvas 不匹配立即 false；被更高序列取代返回 false 且
+   * 不 fail-closed（更新请求接管状态）；查询失败 fail-closed 清空 Token（D4）。
+   * canvasId / 注册回调变化时重新注册；G4 注销经 CanvasPage 的身份保护闭包。
+   */
+  useEffect(() => {
+    const register = props.onRegisterHistoryRefresh
+    if (!register) return
+    const refresh = createStatusRefreshRequest({
+      getCanvasId: () => props.canvasId,
+      nextSeq: () => ++seqRef.current,
+      isCurrentSeq: (seq) => seq === seqRef.current,
+      fetchStatus,
+      failClosed: () => {
+        setCanUndo(false)
+        setUndoToken(null)
+        setCanRedo(false)
+        setRedoToken(null)
+      }
+    })
+    const unregister = register(refresh)
+    return () => {
+      if (typeof unregister === 'function') unregister()
+    }
+    // fetchStatus 为每渲染重建的普通函数，不进入依赖（与既有 effect 同约定；
+    // canvasId 变化时本 effect 重跑并以新代次重新注册，闭包一致）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.canvasId, props.onRegisterHistoryRefresh])
 
   const busy =
     phase === 'computing' ||

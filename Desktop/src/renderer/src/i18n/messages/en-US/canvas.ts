@@ -153,6 +153,32 @@ export const canvas = {
     removeFromCanvas: 'Remove from canvas',
     removeFromCanvasHint: 'Only removes the placement — the journey, its notes and links stay.',
     eventCount: (count: number) => `${count} events`,
+    // Batch 6.3.3.4: Inspector journey manual-pin state and unpin entries.
+    pinnedBadge: 'Pinned',
+    pinnedSummary: (group: boolean, count: number) =>
+      group && count > 0
+        ? `Group and ${count} events pinned`
+        : group
+          ? 'Group pinned'
+          : `${count} events pinned`,
+    unpinEvent: 'Unpin',
+    unpinJourney: 'Unpin whole journey',
+    unpinPending: 'Unpinning…',
+    unpinConfirmTitle: 'Unpin the whole journey?',
+    unpinConfirmScope: (group: boolean, count: number) =>
+      group && count > 0
+        ? `This releases the group and ${count} events from manual pinning; positions stay unchanged and can be undone from the canvas toolbar.`
+        : group
+          ? 'This releases the group from manual pinning; positions stay unchanged and can be undone from the canvas toolbar.'
+          : `This releases ${count} events from manual pinning; positions stay unchanged and can be undone from the canvas toolbar.`,
+    unpinDone: 'Unpinned.',
+    unpinDoneUnsynced: 'Unpin was executed, but the canvas data refresh is not confirmed yet.',
+    unpinUnchanged: 'This content was not pinned.',
+    unpinBusy: 'Another canvas operation is in progress. Please try again later.',
+    unpinStale: (reason: string) =>
+      `Canvas data changed, so this was not applied against the old state; latest data has been reloaded: ${reason}`,
+    unpinInvalidExpected: (reason: string) => `Unexpected data, cannot unpin: ${reason}`,
+    unpinError: (reason: string) => `Unpin failed: ${reason}`,
     linkedCount: (count: number) => `${count} links`,
     linkToRecord: 'Link to record',
     linkType: {

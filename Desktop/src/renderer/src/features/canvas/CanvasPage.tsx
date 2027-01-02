@@ -41,6 +41,12 @@ import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { CanvasLayoutHud } from './CanvasLayoutHud'
 import { CanvasOperationCoordinator } from './canvas-operation-coordinator'
+import {
+  createHistoryRefreshRegistry,
+  createJourneyUnpinHandlers,
+  type CanvasContentLoadResult,
+  type JourneyUnpinHandlers
+} from './journey-unpin-handlers'
 import { CanvasSnapGuidesLayer } from './CanvasSnapGuidesLayer'
 import {
   CANVAS_SNAP_SCREEN_THRESHOLD_PX,
@@ -285,6 +291,24 @@ export function CanvasPage() {
    * Coordinator 按 canvasId 隔离 lease）。不使用模块级单例，避免隐式全局状态。
    */
   const [operationCoordinator] = useState(() => new CanvasOperationCoordinator())
+  /**
+   * Batch 6.3.3.4：当前画布在途操作 lease 投影（与 HUD 同一订阅模式）。
+   * getSnapshot 返回 Coordinator 的冻结 lease 或 null——同一租约存续期间引用
+   * 稳定，满足 useSyncExternalStore 的稳定快照要求；canvasId 切换时依赖数组
+   * 变化重新观察新画布。该布尔驱动：Inspector Unpin 入口禁用 + Journey
+   * Group/Event 拖动门控（本批明确接受的 UX 收紧：任意 lease 在途期间
+   * Journey 不可拖动，Record 节点行为不变）。
+   */
+  const subscribeOperationLease = useCallback(
+    (listener: () => void) => operationCoordinator.subscribe(listener),
+    [operationCoordinator]
+  )
+  const getOperationLeaseSnapshot = useCallback(
+    () => operationCoordinator.snapshot(activeId ?? ''),
+    [operationCoordinator, activeId]
+  )
+  const activeOperationLease = useSyncExternalStore(subscribeOperationLease, getOperationLeaseSnapshot)
+  const operationLeaseBusy = activeOperationLease !== null
   /** Batch 5.7.3.3：Record 节点拖拽进行中——期间禁用 Undo / Redo（按钮与快捷键）。 */
   const [nodeDragActive, setNodeDragActive] = useState(false)
   /** Batch 5.7.3.3 Final Gate：Journey Group / Event 拖动进行中（HUD 禁用来源）。 */
@@ -420,6 +444,38 @@ export function CanvasPage() {
   const journeyConfirmed = useRef(new Map<LiveDragKey, JourneyPlacementCasBaseline>())
   const activeIdRef = useRef<string | null>(null)
   activeIdRef.current = activeId
+  /**
+   * Batch 6.3.3.3：页面存活判定（G3）。不能只用 activeIdRef 作为存活证明——
+   * 整个 CanvasPage 卸载后，activeIdRef 仍持有最后一次画布 id，旧请求必须能
+   * 区分「画布切换」与「页面已卸载」。StrictMode 双挂载下 effect 重新置 true，
+   * 真实卸载后置 false，在途闭包据此跳过一切 UI 收尾。
+   */
+  const canvasPageAliveRef = useRef(true)
+  useEffect(() => {
+    canvasPageAliveRef.current = true
+    return () => {
+      canvasPageAliveRef.current = false
+    }
+  }, [])
+  /** 当前已渲染的最新 Journey DTO（Unpin handler 在取得 Lease 后读取，不用旧闭包快照）。 */
+  const journeysRef = useRef<CanvasJourney[]>([])
+  journeysRef.current = journeys
+  /**
+   * Batch 6.3.3.3：Unpin 入口的交互守卫快照——与 HUD disabled 同一来源集合
+   * （播放 / 连线拖出 / 笔记编辑 / 保存中 / 节点拖动 / Journey 拖动 / 弹窗 / 切换器）。
+   * 每次 render 刷新，handler 调用时读取最新值。
+   */
+  const interactionBlockedRef = useRef(false)
+  interactionBlockedRef.current = Boolean(
+    playingNodeId ||
+      linkDrag ||
+      editingNoteId ||
+      saveState === 'saving' ||
+      nodeDragActive ||
+      journeyDragActive ||
+      dialog ||
+      switcherOpen
+  )
 
   /** 参考线状态写入：签名不变不触发 setState（拖动中每帧调用也不重渲染整页）。 */
   const applySnapGuides = useCallback((guides: readonly SnapGuide[]) => {
@@ -760,35 +816,98 @@ export function CanvasPage() {
    *
    * silent（同画布重试/写后刷新）：失败保留上一份有效内容，不把「读不到」画成
    * 空画布；跨画布的切换由 activeId effect 先清空再加载。
+   *
+   * Batch 6.3.3.3：返回明确的完成结果（CanvasContentLoadResult）。过期请求的
+   * 提前 return 同样会让 Promise resolve——Unpin Handler 必须区分「本次请求
+   * 真正应用了数据」（applied）与「被更高序列取代」（superseded）/「画布不
+   * 活动或页面已卸载」（inactive）/「真实失败」（failed）。现有只关注副作用的
+   * 调用方忽略返回值即可，数据读取与状态更新语义不变；入口的存活 / 活动画布
+   * 前置判定让过期请求不再发起 IPC、也不再推进 loadSeq（不会误杀在途的新
+   * 画布加载）。
    */
-  const loadContent = useCallback(async (canvasId: string, silent = false) => {
-    const seq = ++loadSeq.current
-    if (!silent) setLoadState('loading')
-    try {
-      const [nextNodes, nextNotes, nextStrokes, nextJourneys, nextEdges] = await Promise.all([
-        api.canvas.nodes(canvasId),
-        api.canvas.notes(canvasId),
-        api.canvas.strokes(canvasId),
-        api.canvas.journeys(canvasId),
-        api.canvas.edges(canvasId)
-      ])
-      if (seq !== loadSeq.current) return // 过期响应：丢弃
-      syncJourneyConfirmed(nextJourneys)
-      setNodes(nextNodes)
-      setNotes(nextNotes)
-      setStrokes(nextStrokes)
-      setJourneys(nextJourneys)
-      setEdges(nextEdges)
-      // 注意：这里**不清** Journey 选中——loadContent 在每次写入后也会
-      // silent 重取（保存笔记、建连、挪分组都会走到），清了会把刚打开的
-      // Inspector 关掉。换画布时的清态由 [activeId] 的 effect 负责。
-      setLoadState('ready')
-    } catch (cause) {
-      if (seq !== loadSeq.current) return // 过期响应的错误：同样丢弃
-      setError((cause as Error).message)
-      setLoadState('error')
-    }
-  }, [syncJourneyConfirmed])
+  const loadContent = useCallback(
+    async (canvasId: string, silent = false): Promise<CanvasContentLoadResult> => {
+      if (!canvasPageAliveRef.current || activeIdRef.current !== canvasId) {
+        return { status: 'inactive' }
+      }
+      const seq = ++loadSeq.current
+      if (!silent) setLoadState('loading')
+      try {
+        const [nextNodes, nextNotes, nextStrokes, nextJourneys, nextEdges] = await Promise.all([
+          api.canvas.nodes(canvasId),
+          api.canvas.notes(canvasId),
+          api.canvas.strokes(canvasId),
+          api.canvas.journeys(canvasId),
+          api.canvas.edges(canvasId)
+        ])
+        if (seq !== loadSeq.current) return { status: 'superseded' } // 过期响应：丢弃
+        if (!canvasPageAliveRef.current || activeIdRef.current !== canvasId) {
+          return { status: 'inactive' } // 卸载 / 切换：不提交任何状态、不更新 CAS 基线
+        }
+        syncJourneyConfirmed(nextJourneys)
+        setNodes(nextNodes)
+        setNotes(nextNotes)
+        setStrokes(nextStrokes)
+        setJourneys(nextJourneys)
+        setEdges(nextEdges)
+        // 注意：这里**不清** Journey 选中——loadContent 在每次写入后也会
+        // silent 重取（保存笔记、建连、挪分组都会走到），清了会把刚打开的
+        // Inspector 关掉。换画布时的清态由 [activeId] 的 effect 负责。
+        setLoadState('ready')
+        return { status: 'applied' }
+      } catch (cause) {
+        if (seq !== loadSeq.current) return { status: 'superseded' } // 过期响应的错误：同样丢弃
+        if (!canvasPageAliveRef.current || activeIdRef.current !== canvasId) {
+          return { status: 'inactive' }
+        }
+        const message = (cause as Error).message
+        setError(message)
+        setLoadState('error')
+        return { status: 'failed', message }
+      }
+    },
+    [syncJourneyConfirmed]
+  )
+
+  /**
+   * Batch 6.3.3.3：HUD 权威 History 刷新屏障的注册槽（G4 身份保护）。
+   * HUD mount 时注册其刷新函数（复用 HUD seqRef + fetchStatus），cleanup 注销；
+   * 旧 HUD 的 cleanup 绝不误删新 HUD 的注册。HUD 未挂载时 request 立即 false，
+   * 不等待不存在的 UI（切回画布由 HUD mount 的权威查询恢复状态）。
+   */
+  const historyRefreshRegistry = useMemo(() => createHistoryRefreshRegistry(), [])
+
+  /**
+   * Batch 6.3.3.3：Journey Manual Unpin 编排 handler（Inspector UI 由
+   * 6.3.3.4 消费 journeyUnpinHandlersRef）。与 HUD 共享同一个
+   * CanvasOperationCoordinator 实例；changed=true 时先权威重读（applied 才
+   * 确认 journeyConfirmed CAS 基线已应用），再等待 HUD History 刷新屏障，
+   * 最后才在 finally 按原 lease 身份释放。
+   */
+  const journeyUnpinHandlers = useMemo(
+    () =>
+      createJourneyUnpinHandlers({
+        coordinator: operationCoordinator,
+        getCanvasId: () => activeIdRef.current,
+        isActiveCanvas: (canvasId) =>
+          canvasPageAliveRef.current && activeIdRef.current === canvasId,
+        getJourney: (canvasId, journeyId) =>
+          journeysRef.current.find(
+            (candidate) =>
+              candidate.placement.journey_id === journeyId &&
+              candidate.placement.canvas_id === canvasId
+          ) ?? null,
+        unpinEvent: (input) => api.canvas.unpinJourneyEvent(input),
+        unpinJourney: (input) => api.canvas.unpinJourney(input),
+        loadContent,
+        requestHistoryRefresh: (canvasId) => historyRefreshRegistry.request(canvasId),
+        isInteractionBlocked: () => interactionBlockedRef.current
+      }),
+    [operationCoordinator, loadContent, historyRefreshRegistry]
+  )
+  /** 6.3.3.4 Inspector 的稳定取用点；render 期赋值与 activeIdRef 同约定。 */
+  const journeyUnpinHandlersRef = useRef<JourneyUnpinHandlers | null>(null)
+  journeyUnpinHandlersRef.current = journeyUnpinHandlers
 
   /** 删除一条手动连线（removeEdge 幂等；失败以数据库为准回读）。 */
   const removeEdgeById = useCallback(
@@ -1949,7 +2068,11 @@ export function CanvasPage() {
                         ? selectedJourneyEventId
                         : null
                     }
-                    draggable={tool === 'select'}
+                    // Batch 6.3.3.4：任意操作 lease（HUD 布局操作 / Inspector Unpin）在途
+                    // 期间禁止 Journey 拖动。JourneyGroupShape 的 Group 层与 Event 卡片层
+                    // 都读取同一 props.draggable，一处门控同时覆盖两层；Lease 释放后经
+                    // 订阅自动恢复。Record 节点不受影响（其提交由 moveNodes 指纹 CAS 保护）。
+                    draggable={tool === 'select' && !operationLeaseBusy}
                     onGroupDragStart={(x, y, node) => {
                       const key = canvasLiveDragKey.journey(journey.placement.journey_id)
                       beginJourneyDrag(key)
@@ -2082,7 +2205,11 @@ export function CanvasPage() {
                         canvasId,
                         isActiveCanvas: () => activeIdRef.current === canvasId,
                         baselines: journeyConfirmed.current,
-                        resync: () => loadContent(canvasId, true),
+                        // Batch 6.3.3.3：loadContent 现在返回明确完成结果；
+                        // resync 契约仍是 Promise<void>，await 后丢弃返回值。
+                        resync: async () => {
+                          await loadContent(canvasId, true)
+                        },
                         send: (expected) =>
                           api.canvas.moveJourney(
                             canvasId,
@@ -2170,7 +2297,11 @@ export function CanvasPage() {
                         canvasId,
                         isActiveCanvas: () => activeIdRef.current === canvasId,
                         baselines: journeyConfirmed.current,
-                        resync: () => loadContent(canvasId, true),
+                        // Batch 6.3.3.3：loadContent 现在返回明确完成结果；
+                        // resync 契约仍是 Promise<void>，await 后丢弃返回值。
+                        resync: async () => {
+                          await loadContent(canvasId, true)
+                        },
                         send: (expected) =>
                           api.canvas.moveJourneyEvent(
                             canvasId,
@@ -2306,6 +2437,7 @@ export function CanvasPage() {
                 nodes={nodes}
                 historyTick={historyTick}
                 operationCoordinator={operationCoordinator}
+                onRegisterHistoryRefresh={historyRefreshRegistry.register}
                 disabled={Boolean(
                   playingNodeId ||
                     linkDrag ||
@@ -2566,6 +2698,9 @@ export function CanvasPage() {
                 eventId={selectedJourneyEventId}
                 canvasId={activeId!}
                 recordNodes={nodes}
+                operationLeaseBusy={operationLeaseBusy}
+                unpinEvent={journeyUnpinHandlers.unpinEvent}
+                unpinJourney={journeyUnpinHandlers.unpinJourney}
                 onChanged={() => void loadContent(activeId!, true)}
                 onRemove={() => {
                   void withSave(() =>

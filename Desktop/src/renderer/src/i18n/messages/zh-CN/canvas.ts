@@ -156,6 +156,32 @@ export const canvas = {
     removeFromCanvas: '从画布移除',
     removeFromCanvasHint: '只移除画布上的摆位，Journey 本身与笔记、关系都还在。',
     eventCount: (count: number) => `${count} 个事件`,
+    // Batch 6.3.3.4：Inspector Journey 手动固定状态与解除固定（Unpin）入口。
+    pinnedBadge: '已固定',
+    pinnedSummary: (group: boolean, count: number) =>
+      group && count > 0
+        ? `分组与 ${count} 个事件已固定`
+        : group
+          ? '分组已固定'
+          : `${count} 个事件已固定`,
+    unpinEvent: '解除固定',
+    unpinJourney: '解除整组固定',
+    unpinPending: '正在解除固定…',
+    unpinConfirmTitle: '解除整组固定？',
+    unpinConfirmScope: (group: boolean, count: number) =>
+      group && count > 0
+        ? `将解除分组与 ${count} 个事件的手动固定；位置不变，可随时在画布工具栏撤销。`
+        : group
+          ? '将解除分组的手动固定；位置不变，可随时在画布工具栏撤销。'
+          : `将解除 ${count} 个事件的手动固定；位置不变，可随时在画布工具栏撤销。`,
+    unpinDone: '已解除固定。',
+    unpinDoneUnsynced: '已解除固定，但画布数据刷新尚未确认。',
+    unpinUnchanged: '该内容本就没有固定。',
+    unpinBusy: '其他画布操作进行中，请稍后再试。',
+    unpinStale: (reason: string) =>
+      `画布数据已变化，本次未按旧状态提交，已重新读取最新数据：${reason}`,
+    unpinInvalidExpected: (reason: string) => `数据异常，无法解除固定：${reason}`,
+    unpinError: (reason: string) => `解除固定失败：${reason}`,
     linkedCount: (count: number) => `${count} 条关联`,
     linkToRecord: '连接到记录',
     linkType: {
