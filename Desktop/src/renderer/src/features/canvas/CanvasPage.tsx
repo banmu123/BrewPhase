@@ -40,6 +40,7 @@ import { edgePulses, prefersReducedMotion } from './canvas-edge-pulse'
 import { CanvasEdgeItem } from './canvas-edge-item'
 import { CanvasActivityPanel } from './CanvasActivityPanel'
 import { CanvasLayoutHud } from './CanvasLayoutHud'
+import { CanvasOperationCoordinator } from './canvas-operation-coordinator'
 import { CanvasSnapGuidesLayer } from './CanvasSnapGuidesLayer'
 import {
   CANVAS_SNAP_SCREEN_THRESHOLD_PX,
@@ -277,6 +278,13 @@ export function CanvasPage() {
   const [saveState, setSaveState] = useState<SaveState>('idle')
   /** Batch 5.7.3.3：Drop 等写操作完成后自增，通知 HUD 重新查询 Main 权威历史状态。 */
   const [historyTick, setHistoryTick] = useState(0)
+  /**
+   * Batch 6.3.3.2：画布级共享操作协调器。HUD 的 Confirm / Undo / Redo 与后续
+   * Inspector Journey Unpin 共用这一个实例；useState 惰性初始化保证同一组件
+   * 生命周期内只有一个实例、重渲染引用稳定，切换画布不重建（跨 Canvas 由
+   * Coordinator 按 canvasId 隔离 lease）。不使用模块级单例，避免隐式全局状态。
+   */
+  const [operationCoordinator] = useState(() => new CanvasOperationCoordinator())
   /** Batch 5.7.3.3：Record 节点拖拽进行中——期间禁用 Undo / Redo（按钮与快捷键）。 */
   const [nodeDragActive, setNodeDragActive] = useState(false)
   /** Batch 5.7.3.3 Final Gate：Journey Group / Event 拖动进行中（HUD 禁用来源）。 */
@@ -2297,6 +2305,7 @@ export function CanvasPage() {
                 canvasId={active.id}
                 nodes={nodes}
                 historyTick={historyTick}
+                operationCoordinator={operationCoordinator}
                 disabled={Boolean(
                   playingNodeId ||
                     linkDrag ||

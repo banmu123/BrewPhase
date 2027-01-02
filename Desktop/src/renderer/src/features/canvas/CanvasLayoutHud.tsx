@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { CanvasActivityMove, CanvasNodeWithRecord } from '@shared/contracts'
+import type { CanvasOperationCoordinator, CanvasOperationLease } from './canvas-operation-coordinator'
 import type {
   CanvasLayoutMode,
   CanvasLayoutStatusResult,
@@ -39,13 +40,15 @@ type LayoutPhase =
   | 'redo-error'
 
 /**
- * Batch 5.7.3.3 Final Gate：单次历史操作（Confirm / Undo / Redo）的锁身份。
- * 独立于 seqRef（状态查询会改变 seqRef，不能代表操作所有权），并携带 Canvas 归属。
+ * Batch 6.3.3.2：单次历史操作（Confirm / Undo / Redo）的互斥迁移到共享
+ * CanvasOperationCoordinator——HUD 不再维护私有 opLockRef / opIdRef，每次操作
+ * 开始前 `tryAcquire(canvasId, kind)` 获取 lease（kind = layout-confirm /
+ * layout-undo / layout-redo），finally 按对象身份 `release(lease)`。
+ * Coordinator 的 lease 自带 canvasId / id / kind 身份；跨 Canvas 由
+ * Coordinator 按 canvasId 隔离，Canvas 切换不清除其他 Canvas 的 lease。
+ * phaseOwnerRef 继续持有「当前 busy phase 的所有者」（现为 lease 对象），
+ * seqRef 继续负责异步请求新旧判断——二者职责不变。
  */
-type HistoryOperationLock = {
-  canvasId: string
-  id: number
-}
 
 /** 焦点保护：输入控件 / 可编辑内容中不接管 Undo / Redo，保留原生编辑撤销。 */
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -61,6 +64,11 @@ export function CanvasLayoutHud(props: {
   disabled?: boolean
   /** CanvasPage 在 Drop 等画布写操作完成后自增，触发一次 Main 权威历史状态同步。 */
   historyTick?: number
+  /**
+   * Batch 6.3.3.2：CanvasPage 持有并传入的共享操作协调器（后续 Inspector
+   * Journey Unpin 复用同一实例）。HUD 不自行创建第二个 Coordinator。
+   */
+  operationCoordinator: CanvasOperationCoordinator
   onRefresh: () => void
   onTransition: (moves: CanvasActivityMove[]) => void
 }) {
@@ -85,33 +93,51 @@ export function CanvasLayoutHud(props: {
   /** 上次处理过的 historyTick：首次挂载由 canvasId effect 负责同步，不重复查询。 */
   const tickRef = useRef<number | undefined>(props.historyTick)
   /**
-   * 同步操作锁：同一帧内连续触发（双击 / 连按快捷键）时，第二次调用在 React
-   * 重新渲染前仍看到旧的闭包状态——用 ref 在首次调用入口立即上锁，保证
-   * 每次用户操作最多发送一个 IPC 请求。锁带 Canvas 归属与独立身份：Canvas 切换后
-   * 旧锁失去当前 UI 所有权，finally 仅在仍持有同一锁时才释放。
+   * Batch 6.3.3.2：本组件自己持有的操作 lease（对应 Coordinator 中的 lease 对象）。
+   * 同一帧内连续触发（双击 / 连按快捷键）时，第二次调用在 React 重新渲染前仍看到
+   * 旧的闭包状态——但 Coordinator.tryAcquire 在首次调用入口立即上锁并返回 null，
+   * 保证每次用户操作最多发送一个 IPC 请求。lease 带 Coordinator 签发的
+   * canvasId / id / kind 身份：Canvas 切换后旧操作持有的仍是旧 Canvas 的 lease，
+   * finally 按对象身份释放，不会触碰其他 Canvas / 其他组件的 lease。
    */
-  const opLockRef = useRef<HistoryOperationLock | null>(null)
-  const opIdRef = useRef(0)
+  const operationLeaseRef = useRef<CanvasOperationLease | null>(null)
   /**
    * 当前 busy phase（applying / undoing / redoing）的所有者。historyTick 等状态
    * 查询会推进 seqRef 使旧响应失效，但 phase 只能由所属操作的 finally 兜底清理，
    * 且不得覆盖成功/失败反馈 phase，也不得清理新操作/新画布的 phase。
    */
-  const phaseOwnerRef = useRef<HistoryOperationLock | null>(null)
+  const phaseOwnerRef = useRef<CanvasOperationLease | null>(null)
 
-  const acquireOperationLock = (): HistoryOperationLock | null => {
-    const current = opLockRef.current
-    // 同一 Canvas 已有有效操作在执行：拒绝重复发起。
-    if (current && current.canvasId === props.canvasId) return null
-    const lock: HistoryOperationLock = { canvasId: props.canvasId, id: ++opIdRef.current }
-    opLockRef.current = lock
-    return lock
-  }
+  /**
+   * 订阅当前 Canvas 的 lease 变化（Batch 6.3.3.2）：Coordinator.subscribe 是实例
+   * 方法，这里用 useCallback 绑定后再交给 useSyncExternalStore，避免每次 render
+   * 创建新订阅；getSnapshot 绑定当前 canvasId，Canvas 切换时重新观察新 Canvas。
+   * 订阅回调只做「触发 React 更新」这一件事——Coordinator 已有同步通知重入守卫，
+   * 但 HUD 不依赖守卫驱动业务，通知回调内绝不 tryAcquire / release。
+   */
+  const subscribeOperationLease = useCallback(
+    (listener: () => void) => props.operationCoordinator.subscribe(listener),
+    [props.operationCoordinator]
+  )
+  const getOperationLeaseSnapshot = useCallback(
+    () => props.operationCoordinator.snapshot(props.canvasId),
+    [props.operationCoordinator, props.canvasId]
+  )
+  const activeOperationLease = useSyncExternalStore(subscribeOperationLease, getOperationLeaseSnapshot)
+  /**
+   * 外部组件（后续 Inspector Journey Unpin 等）持有当前 Canvas 的 lease：
+   * 作为额外的禁用条件加入历史按钮 / 快捷键 / 预览入口。本组件自己在途操作
+   * 持有的 lease（activeOperationLease === operationLeaseRef.current）不算外部，
+   * 不会因自身订阅更新而意外中止正在执行的操作。
+   */
+  const externalLeaseBusy =
+    activeOperationLease !== null && activeOperationLease !== operationLeaseRef.current
 
-  /** 仅释放本次操作自己的锁与 busy phase；其他操作 / Canvas 持有的状态一律不触碰。 */
-  const releaseOperationLock = (lock: HistoryOperationLock): void => {
-    if (opLockRef.current === lock) opLockRef.current = null
-    if (phaseOwnerRef.current === lock) {
+  /** 仅释放本次操作自己的 lease 与 busy phase；其他操作 / Canvas 持有的状态一律不触碰。 */
+  const releaseOperationLock = (lease: CanvasOperationLease): void => {
+    props.operationCoordinator.release(lease)
+    if (operationLeaseRef.current === lease) operationLeaseRef.current = null
+    if (phaseOwnerRef.current === lease) {
       phaseOwnerRef.current = null
       // 成功/失败路径已写入的 phase 保持不动；仅兜底清理仍挂在 busy 上的旧操作
       //（如 historyTick 使 seq 失配后提前返回、或异常结束时）。
@@ -148,7 +174,9 @@ export function CanvasLayoutHud(props: {
     const seq = ++seqRef.current
     // Canvas 切换：旧 Canvas 的在途操作失去当前 UI 所有权（不取消 Main 已接受的请求），
     // 新 Canvas 立即可发起自己的历史操作；旧操作 finally 因锁身份不匹配不会再清理新状态。
-    opLockRef.current = null
+    // Batch 6.3.3.2：只清本组件的 lease/phase 引用，**绝不清除 Coordinator 中旧
+    // Canvas 的 lease**——旧操作的 finally 会按对象身份释放它自己那份 lease。
+    operationLeaseRef.current = null
     phaseOwnerRef.current = null
     setMenuOpen(false)
     setSummary(null)
@@ -184,14 +212,18 @@ export function CanvasLayoutHud(props: {
     phase === 'redoing'
   const movableCount = props.nodes.filter((node) => !node.isPositionManual).length
   const pinnedCount = props.nodes.length - movableCount
-  /** 历史按钮统一禁用条件：loading/同步中/确认弹窗/外部 disabled（含活动拖动）。 */
+  /**
+   * 历史按钮统一禁用条件：loading/同步中/确认弹窗/外部 disabled（含活动拖动），
+   * Batch 6.3.3.2 新增：外部组件持有当前 Canvas 的 lease 时同样禁用（不替代、
+   * 不减少任何既有条件）。
+   */
   const historyDisabled =
-    Boolean(props.disabled) || busy || syncing || phase === 'confirming'
+    Boolean(props.disabled) || busy || syncing || phase === 'confirming' || externalLeaseBusy
   const undoDisabled = historyDisabled || !canUndo || !undoToken
   const redoDisabled = historyDisabled || !canRedo || !redoToken
 
   const startPreview = async (nextMode: CanvasLayoutMode, nextOverride: boolean): Promise<void> => {
-    if (busy || props.disabled) return
+    if (busy || props.disabled || externalLeaseBusy) return
     const seq = ++seqRef.current
     setMenuOpen(false)
     setMode(nextMode)
@@ -222,9 +254,12 @@ export function CanvasLayoutHud(props: {
   const confirm = async (): Promise<void> => {
     const planId = summary?.planId
     if (!planId || phase !== 'confirming' || busy) return
-    const lock = acquireOperationLock()
-    if (!lock) return
-    phaseOwnerRef.current = lock
+    // Batch 6.3.3.2：先获取 lease（layout-confirm）再发 IPC；获取失败说明本 Canvas
+    // 已有其他操作在途，不执行 IPC、不改 Token、不覆盖 phase。
+    const lease = props.operationCoordinator.tryAcquire(props.canvasId, 'layout-confirm')
+    if (!lease) return
+    operationLeaseRef.current = lease
+    phaseOwnerRef.current = lease
     const seq = ++seqRef.current
     setPhase('applying')
     setMessage(null)
@@ -261,15 +296,17 @@ export function CanvasLayoutHud(props: {
       }
       void fetchStatus(seq)
     } finally {
-      releaseOperationLock(lock)
+      releaseOperationLock(lease)
     }
   }
 
   const undo = async (): Promise<void> => {
-    if (!undoToken || !canUndo || busy || props.disabled || syncing) return
-    const lock = acquireOperationLock()
-    if (!lock) return
-    phaseOwnerRef.current = lock
+    if (!undoToken || !canUndo || busy || props.disabled || syncing || externalLeaseBusy) return
+    // Batch 6.3.3.2：先获取 lease（layout-undo）再发 IPC；快捷键与按钮共用此入口。
+    const lease = props.operationCoordinator.tryAcquire(props.canvasId, 'layout-undo')
+    if (!lease) return
+    operationLeaseRef.current = lease
+    phaseOwnerRef.current = lease
     const seq = ++seqRef.current
     setPhase('undoing')
     setMessage(null)
@@ -297,15 +334,18 @@ export function CanvasLayoutHud(props: {
       void fetchStatus(seq)
       props.onRefresh()
     } finally {
-      releaseOperationLock(lock)
+      releaseOperationLock(lease)
     }
   }
 
   const redo = async (): Promise<void> => {
-    if (!redoToken || !canRedo || busy || props.disabled || syncing) return
-    const lock = acquireOperationLock()
-    if (!lock) return
-    phaseOwnerRef.current = lock
+    if (!redoToken || !canRedo || busy || props.disabled || syncing || externalLeaseBusy) return
+    // Batch 6.3.3.2：先获取 lease（layout-redo）再发 IPC；stale_redo / node_missing
+    // 语义与 Token 清理保持不变。
+    const lease = props.operationCoordinator.tryAcquire(props.canvasId, 'layout-redo')
+    if (!lease) return
+    operationLeaseRef.current = lease
+    phaseOwnerRef.current = lease
     const seq = ++seqRef.current
     setPhase('redoing')
     setMessage(null)
@@ -342,7 +382,7 @@ export function CanvasLayoutHud(props: {
       void fetchStatus(seq)
       props.onRefresh()
     } finally {
-      releaseOperationLock(lock)
+      releaseOperationLock(lease)
     }
   }
 
@@ -468,7 +508,7 @@ export function CanvasLayoutHud(props: {
           aria-label={l.menuLabel}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          disabled={props.disabled || busy}
+          disabled={props.disabled || busy || externalLeaseBusy}
           onClick={() => setMenuOpen((open) => !open)}
         >
           <LayoutIcon size={15} />
@@ -480,7 +520,7 @@ export function CanvasLayoutHud(props: {
             <button
               type="button"
               role="menuitem"
-              disabled={props.disabled || busy || movableCount === 0}
+              disabled={props.disabled || busy || externalLeaseBusy || movableCount === 0}
               onClick={() => void startPreview('tidy', false)}
             >
               {l.tidy}
@@ -488,7 +528,7 @@ export function CanvasLayoutHud(props: {
             <button
               type="button"
               role="menuitem"
-              disabled={props.disabled || busy || props.nodes.length === 0}
+              disabled={props.disabled || busy || externalLeaseBusy || props.nodes.length === 0}
               onClick={() => void startPreview('restore', false)}
             >
               {l.restore}
@@ -497,7 +537,7 @@ export function CanvasLayoutHud(props: {
               <button
                 type="button"
                 role="menuitem"
-                disabled={props.disabled || busy || syncing}
+                disabled={props.disabled || busy || externalLeaseBusy || syncing}
                 onClick={() => void undo()}
               >
                 {l.undoLast}
@@ -559,7 +599,7 @@ export function CanvasLayoutHud(props: {
               <button
                 type="button"
                 className="button button--primary"
-                disabled={busy || !summary.planId || Boolean(summary.layoutError)}
+                disabled={busy || externalLeaseBusy || !summary.planId || Boolean(summary.layoutError)}
                 onClick={() => void confirm()}
               >
                 {l.confirm}
@@ -576,7 +616,7 @@ export function CanvasLayoutHud(props: {
             <button
               type="button"
               className="button button--ghost"
-              disabled={busy || syncing}
+              disabled={busy || externalLeaseBusy || syncing}
               onClick={() => void undo()}
             >
               {l.undoLast}
